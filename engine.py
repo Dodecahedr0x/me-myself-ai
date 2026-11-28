@@ -495,6 +495,17 @@ class Engine:
     def settings(self):
         return self.db.get("config", "settings")
 
+    @staticmethod
+    def activity_parents(connections):
+        """Events of a GitHub repository or Slack channel belong to the account that owns it."""
+        return {c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections}
+
+    def activity_page(self, **filters):
+        return self.db.activity_page(parents=self.activity_parents(self.db.rows("connections")), **filters)
+
+    def activity_report(self, since):
+        return self.db.activity_report(since, self.activity_parents(self.db.rows("connections")))
+
     def state(self):
         with self.db.lock:
             connections = self.db.rows("connections")
@@ -509,13 +520,18 @@ class Engine:
             for c in connections:
                 if c.get("auth_method") == "gh_account":
                     c["repositories"] = inventories.get(c["id"], [])
-            parents = {
-                c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections
-            }
-            activity = self.db.history()
-            for row in activity:
-                row["connection"] = parents.get(row["connection"], row["connection"])
+            parents = self.activity_parents(connections)
+            # The log is unbounded; send only the newest events and a summary.
+            # See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+            activity = self.db.activity_page(limit=50, parents=parents)["events"]
+            activity_meta = self.db.activity_meta(parents)
             tasks = self.db.dashboard_tasks()
+            for t in tasks:
+                # The page polls this every few seconds: leave out what it never shows.
+                t.pop("changes", None)
+                t.pop("discarded", None)
+                if isinstance(t.get("payload"), dict):
+                    t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
             if self.instances.peers():
                 for t in tasks:
                     record = self.instances.owner("task:" + t["id"])
@@ -528,6 +544,7 @@ class Engine:
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
                 activity=activity,
+                activity_meta=activity_meta,
                 connections=[
                     c for c in connections if not c.get("github_parent") and not c.get("slack_parent")
                 ],

@@ -245,17 +245,43 @@ function connectionName(id) {
   const c=state.connections.find(c=>c.id===id);
   return c?(c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label):{"desktop:mac":"This Mac","desktop:claude":"Claude","desktop:chatgpt":"ChatGPT"}[id]||"Disconnected source";
 }
+// The server counts the log in 15-minute slots; the browser groups them into local hours and days.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+let reportData=null, reportFetched=0, reportLoading=false;
+const reportSince=()=>dayStart(reportPeriods[reportPeriod][1]-1);
+async function loadReport(force=false) {
+  const since=reportSince();
+  if (reportLoading || !force && reportData?.since===since && Date.now()-reportFetched<30000) return;
+  reportLoading=true;
+  try {
+    reportData=await request("/api/activity/report?since="+since); reportFetched=Date.now();
+    if (activeView==="overview") renderOverview();
+  } catch { /* the next poll retries */ }
+  finally { reportLoading=false; }
+  if (reportData?.since!==reportSince()) void loadReport();
+}
+function reportCount(from,to=Infinity) {
+  if (!reportData) return 0;
+  let n=0;
+  for (const [i,c] of Object.entries(reportData.counts)) { const at=reportData.since+Number(i)*reportData.slot; if (at>=from && at<to) n+=c; }
+  return n;
+}
+function tally(counts,label) {
+  const merged=new Map();
+  for (const [key,n] of Object.entries(counts||{})) { const name=label(key); if (name!=null) merged.set(name,(merged.get(name)||0)+n); }
+  return merged;
+}
 function activityReport() {
   const [label,days]=reportPeriods[reportPeriod], since=dayStart(days-1), events=lastEvents();
-  const inPeriod=state.activity.filter(a=>Number(a.at)>=since);
+  const data=reportData?.since===since?reportData:null;
   // Hourly bars for today, daily bars otherwise.
   const buckets=days===1?Array.from({length:24},(_,h)=>[since+h*3600,since+(h+1)*3600,String(h).padStart(2,"0")+":00"]):
     Array.from({length:days},(_,i)=>{const from=dayStart(days-1-i);return [from,dayStart(days-2-i),compactDate(from)];});
-  const counts=buckets.map(([from,to])=>inPeriod.filter(a=>Number(a.at)>=from && Number(a.at)<to).length);
+  const counts=buckets.map(([from,to])=>data?reportCount(from,to):0);
   const peak=Math.max(1,...counts);
   const bars=buckets.map(([,,name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" data-tip="'+esc(name+": "+counts[i]+(counts[i]===1?" event":" events"))+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("");
   const axis=[buckets[0][2],buckets[Math.floor(buckets.length/2)][2],buckets[buckets.length-1][2]];
-  const chart='<figure class="report-chart"><figcaption><strong>'+inPeriod.length+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
+  const chart='<figure class="report-chart"><figcaption><strong>'+(data?data.total:"…")+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
     '<ol class="bars" role="img" aria-label="'+esc("Events per "+(days===1?"hour":"day")+": "+buckets.map(([,,n],i)=>n+" "+counts[i]).join(", "))+'">'+bars+'</ol>'+
     '<div class="bar-axis" aria-hidden="true">'+axis.map(a=>'<span>'+esc(a)+'</span>').join("")+'</div></figure>';
   const touched=t=>(events.get(String(t.id))||Number(t.created||0))>=since;
@@ -265,10 +291,8 @@ function activityReport() {
     ["Failed",state.tasks.filter(t=>t.status==="failed" && touched(t)).length,"attention"],
     ["Waiting for you",state.tasks.filter(t=>inboxKind(t)).length,null],
   ].map(([name,n,f])=>'<div><dt>'+esc(name)+'</dt><dd>'+(f?'<button type="button" class="fact-link" data-action="filter" data-filter="'+f+'">'+n+'</button>':'<a class="fact-link" href="#inbox">'+n+'</a>')+'</dd></div>').join("");
-  const top=(key,name)=>{
-    const tally=new Map();
-    for (const a of inPeriod) { const k=key(a); if (k!=null) tally.set(k,(tally.get(k)||0)+1); }
-    const rows=[...tally].sort((a,b)=>b[1]-a[1]).slice(0,5);
+  const top=(counts,name)=>{
+    const rows=[...counts].sort((a,b)=>b[1]-a[1]).slice(0,5);
     return '<div class="report-list"><h3>'+esc(name)+'</h3>'+(rows.length?'<ol>'+rows.map(([k,n])=>'<li><span>'+esc(k)+'</span><b>'+n+'</b></li>').join("")+'</ol>':'<p class="empty">Nothing yet.</p>')+'</div>';
   };
   const periods='<div class="segmented" role="group" aria-label="Report period">'+Object.entries(reportPeriods).map(([key,[name]])=>
@@ -276,14 +300,14 @@ function activityReport() {
   const ask=button("Ask Hermes for a report","chat-report","review","secondary",state.orchestrator?.pending||chatSending?"disabled":"");
   return '<section class="block report"><div class="section-title"><h2>Activity report</h2><div class="entry-actions">'+periods+ask+'</div></div>'+
     '<div class="report-body">'+chart+'<dl class="report-facts">'+facts+'</dl></div>'+
-    '<div class="report-lists">'+top(a=>connectionName(a.connection),"By source")+top(a=>a.project||null,"By project")+top(a=>titleCase(a.kind),"By kind")+'</div></section>';
+    '<div class="report-lists">'+top(tally(data?.by_connection,connectionName),"By source")+top(tally(data?.by_project,k=>k||null),"By project")+top(tally(data?.by_kind,titleCase),"By kind")+'</div></section>';
 }
 function dashboardStats() {
   const events=lastEvents(), week=dayStart(6), o=state.orchestrator;
   const attention=state.tasks.filter(t=>inboxKind(t)).length;
   const progress=state.tasks.filter(t=>groups.progress.includes(t.status)).length;
   const done=state.tasks.filter(t=>t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week).length;
-  const today=state.activity.filter(a=>Number(a.at)>=dayStart()).length;
+  const today=reportData?reportCount(dayStart()):"–";
   const card=(cls,glyph,n,label,attrs)=>'<'+(attrs.startsWith("href")?'a':'button type="button"')+' class="stat '+cls+'" '+attrs+'><span class="stat-top">'+icon(glyph,22)+'<strong>'+n+'</strong></span><span>'+esc(label)+'</span></'+(attrs.startsWith("href")?'a':'button')+'>';
   return '<div class="stats dash-stats">'+card(attention?"attention":"","user",attention,"Need you",'href="#inbox"')+
     card("progress","working",progress,"In progress",'data-action="filter" data-filter="progress"')+
@@ -398,7 +422,7 @@ function selectOptions(values, current) {
   return values.map(([val,label])=>'<option value="'+esc(val)+'" '+(String(val)===String(current)?"selected":"")+'>'+esc(label)+'</option>').join("");
 }
 function projectSelect(id, value) {
-  const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...state.activity.map(a=>a.project),value].filter(Boolean))].sort();
+  const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...(state.activity_meta?.projects||[]),value].filter(Boolean))].sort();
   return '<select aria-label="Filter by project" id="'+id+'">'+selectOptions([["","All projects"],...names.map(n=>[n,n])],value)+'</select>';
 }
 function instanceSelect() {
@@ -431,15 +455,50 @@ function tasksPage() {
     (repo && !connected?button("Connect app repository","connect_app_repo",null,"quiet"):"")));
   return testing+'<div class="filters">'+searchInput("task-search",query,"Search tasks")+projectSelect("task-project",projectFilter)+instanceSelect()+button("Manage ignore list","ignorelist",null,"quiet")+'</div><div class="tabs">'+Object.entries(filters).map(([key,label])=>'<button type="button" data-action="filter" data-filter="'+key+'" aria-pressed="'+(filter===key)+'">'+label+'</button>').join("")+'</div><div id="task-list">'+taskList()+'</div>'+taskSuggestions();
 }
+// The Activity view reads the log from the server a page at a time, so the page never holds or draws it whole.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+let activityView={key:null,events:[],more:false,loading:false,requested:null}, activityTicket=0, activityTimer=null;
+function activityFilters() {
+  const params={};
+  if (activityQuery.trim()) params.q=activityQuery;
+  if (activityConnection) params.connection=activityConnection;
+  if (activityProject) params.projects=JSON.stringify([...new Set([activityProject,...state.projects.map(p=>p.name).filter(n=>inProject(activityProject,n))])]);
+  return new URLSearchParams(params).toString();
+}
+function drawActivity() { const list=$("#activity-list"); if (activeView==="activity" && list) setIfChanged(list,activityList()); }
+async function loadActivity(older=false) {
+  const key=activityFilters(), v=activityView;
+  if (older && (v.loading || !v.more || v.key!==key || !v.events.length)) return;
+  if (!older && v.loading && v.inflight===key) return;
+  const params=new URLSearchParams(key);
+  if (older) params.set("before",String(v.events[v.events.length-1].id));
+  const ticket=++activityTicket; v.inflight=key; v.loading=true;
+  if (older) drawActivity();
+  try {
+    const query=params.toString(), page=await request("/api/activity"+(query?"?"+query:""));
+    if (ticket!==activityTicket) return;
+    if (older) activityView={...v,events:[...v.events,...page.events],more:page.more};
+    else {
+      // A poll prepends what is new and keeps the older pages already shown.
+      const top=v.key===key && v.events.length?v.events[0].id:null, newer=top==null?page.events:page.events.filter(e=>e.id>top);
+      activityView=top==null || newer.length===page.events.length?{...v,key,events:page.events,more:page.more}:{...v,events:[...newer,...v.events]};
+    }
+  } catch(e) { if (ticket===activityTicket) notify(e.message); }
+  finally { if (ticket===activityTicket) { activityView.loading=false; drawActivity(); } }
+}
 function activityList() {
-  const term = activityQuery.trim().toLowerCase();
-  const items = recent(state.activity.filter(a=>(!activityConnection || a.connection===activityConnection)&&inProject(activityProject,a.project)&&[a.kind,a.detail,a.project].some(v=>plain(v).toLowerCase().includes(term))),"at");
-  return items.length?timeline(items):empty(activityConnection && !state.activity.some(a=>a.connection===activityConnection)?"No activity recorded for this connection.":state.activity.length?"No matching events.":"No activity yet.");
+  const key=activityFilters(), v=activityView;
+  if (v.requested!==key) { v.requested=key; setTimeout(()=>void loadActivity(),0); }
+  if (v.key==null) return empty("Loading activity…");
+  const stale=v.key!==key;
+  if (!v.events.length) return empty(stale?"Loading activity…":activityQuery.trim()||activityProject?"No matching events.":activityConnection?"No activity recorded for this connection.":"No activity yet.");
+  const more=v.more?'<div class="load-more">'+button(v.loading?"Loading…":"Show older events","activity-older",null,"secondary",v.loading?"disabled":"")+'</div>':"";
+  return '<div'+(stale?' aria-busy="true" class="loading-list"':'')+'>'+timeline(v.events)+more+'</div>';
 }
 function activityPage() {
   const choices = state.connections.map(c=>[c.id,c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label]);
   for (const [id,name] of [["desktop:mac","This Mac"],["desktop:claude","Claude"],["desktop:chatgpt","ChatGPT"]]) {
-    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity.some(a=>a.connection===id)) choices.push([id,name]);
+    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity_meta?.connections?.includes(id)) choices.push([id,name]);
   }
   if (activityConnection && !choices.some(([id])=>id===activityConnection)) choices.push([activityConnection,"Disconnected source"]);
   const connections = '<select aria-label="Filter by connection" id="activity-connection">'+selectOptions([["","All connections"],...choices],activityConnection)+'</select>';
@@ -886,12 +945,7 @@ function inboxPill(t) {
 }
 const kindGlyph={failed:"alert",decision:"question",blocked:"pause"};
 function lastEvents() {
-  const seen=new Map();
-  for (const a of state.activity) if (a.task!=null) {
-    const key=String(a.task);
-    if (!seen.has(key) || Number(a.at)>seen.get(key)) seen.set(key,Number(a.at));
-  }
-  return seen;
+  return new Map(Object.entries(state.activity_meta?.task_last||{}).map(([id,at])=>[id,Number(at)]));
 }
 function errorLine(t) {
   return plain(t.result||t.reason||"The agent stopped without a message.").split("\n").map(s=>s.trim()).find(Boolean)||"Unknown error";
@@ -998,14 +1052,34 @@ function eventGlyph(kind) {
   if (/start|created|discover|queued|retry/.test(k)) return ["play","good"];
   return ["settings","neutral"];
 }
+// A task's events load on their own when its timeline shows, and again when they are older than one poll.
+const taskEvents=new Map();
+function taskActivity(t) {
+  const id=String(t.id), cached=taskEvents.get(id);
+  if (!cached || !cached.loading && Date.now()-cached.fetched>4000) void loadTaskActivity(id);
+  return taskEvents.get(id);
+}
+async function loadTaskActivity(id) {
+  const previous=taskEvents.get(id);
+  taskEvents.set(id,{events:[],more:false,discovery:null,...previous,loading:true,fetched:previous?.fetched||0});
+  let page;
+  try { page=await request("/api/activity?task="+encodeURIComponent(id)); }
+  catch { page={...taskEvents.get(id)}; }
+  taskEvents.set(id,{...page,loading:false,fetched:Date.now()});
+  if (activeView==="inbox" && String(selectedTask)===id) renderInbox();
+  if (dialogState?.type==="detail" && String(dialogState.task.id)===id) { const panel=$("#panel-activity"); if (panel) panel.innerHTML=detailActivity(dialogState.task); }
+}
+const olderNote=a=>a.more?'<p class="section-note">Showing the latest '+a.events.length+' events. Older events are in the Activity view.</p>':"";
 function taskTimeline(t) {
-  const events=recent(state.activity.filter(a=>a.task!=null && String(a.task)===String(t.id)),"at").reverse();
+  const a=taskActivity(t);
+  if (a.loading && !a.fetched) return empty("Loading activity…");
+  const events=[...a.events].reverse();
   const steps=events.map(a=>{
     const [glyph,tone]=eventGlyph(a.kind);
     return '<li><span class="step-icon '+tone+'">'+icon(glyph,15)+'</span><div><strong>'+esc(titleCase(a.kind))+'</strong><p>'+esc(plain(a.detail))+'</p></div><time title="'+esc(fullDate(a.at))+'">'+esc(relativeDate(a.at))+'</time></li>';
   });
   if (inboxKind(t)) steps.push('<li><span class="step-icon wait">'+icon("user",15)+'</span><div><strong>Waiting for you</strong><p>'+esc(t.status==="review"?"Review the proposal before anything leaves.":t.status==="uncertain"?"Check the destination and record what happened.":t.status==="failed"?"Retry, or instruct the agent how to proceed.":"Answer to unblock the task.")+'</p></div></li>');
-  return steps.length?'<ol class="stepper">'+steps.join("")+'</ol>':empty("No activity recorded yet.");
+  return steps.length?olderNote(a)+'<ol class="stepper">'+steps.join("")+'</ol>':empty("No activity recorded yet.");
 }
 function inboxCallout(t) {
   const id=String(t.id), open=!collapsedCallouts.has(id);
@@ -1046,8 +1120,7 @@ function inboxDetail(t) {
   const chips='<div class="detail-chips"><span class="tag">'+sourceMark(name,15)+esc(repo||t.project||name)+'</span>'+(number?'<span class="tag">#'+esc(number)+'</span>':"")+(t.owner?'<span class="tag" title="Instance that owns this task">'+icon("stack",15)+'On '+esc(ownerLabel(t))+'</span>':"")+'</div>';
   const top='<div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button>'+chips+
     '<div class="detail-icons">'+(t.url?sourceReference(t.url,"Open source"):"")+'<button type="button" class="iconbtn plain" data-action="detail" '+'data-id="'+esc(t.id)+'" aria-label="Open full details" title="Open full details">'+icon("expand",17)+'</button></div></div>';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
-  const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
+  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const results=(present(t.result) && t.status!=="failed"?group("Result & evidence",quote(t.result)):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"")+
     (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
@@ -1150,6 +1223,7 @@ function render() {
   if (view==="overview") renderOverview();
   if (view==="settings") void loadAgents();
   if (view==="setup" || view==="overview") void loadSetup();
+  if (view==="overview") void loadReport();
   document.title=viewNames[view]+" · MeMyselfAI";
   if (switched) { closeMenu(); $("#main").scrollTop=0; window.scrollTo(0,0); }
 }
@@ -1177,6 +1251,8 @@ async function refresh() {
     const result=await request("/api/state");
     if (!Array.isArray(result.tasks)) throw new Error("The local service returned an incomplete workspace.");
     Object.assign(state,result); loaded=true; $("#network").hidden=true; render();
+    if (activeView==="activity") void loadActivity();
+    if (activeView==="overview") void loadReport();
     if (vpsActive() || !setupOpened) void loadSetup();
     if (dialogState?.type==="detail" || dialogState?.type==="review_proposal") {
       const fresh=state.tasks.find(t=>String(t.id)===String(dialogState.task.id));
@@ -1341,10 +1417,18 @@ function approvalButton(t) {
 function staleWarning(t,action) {
   return '<div id="stale" class="policy-note" hidden>This task changed. '+button("View latest",action,"sync","secondary",'data-id="'+esc(t.id)+'"')+'</div>';
 }
+function detailActivity(t) {
+  const a=taskActivity(t), history=taskHistory(t);
+  if (a.loading && !a.fetched) return empty("Loading activity…")+history;
+  return (a.events.length?olderNote(a)+timeline(a.events):"")+history || empty("No activity recorded yet.");
+}
+function taskHistory(t) {
+  return (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
+    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
+}
 function detailTask(t) {
   const id='data-id="'+esc(t.id)+'"';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
-  const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
+  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const context = (present(reason)?group("Why this surfaced",quote(reason)):"")+
     facts([...taskContext(t),["Local checkout",(t.origin?.repository || t.github_repository) && t.repository],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Worktree",t.worktree]])+
     (t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"")+
@@ -1355,8 +1439,6 @@ function detailTask(t) {
     (t.findings?.length?group("Test findings",t.findings.map(id=>button(findTask(id)?.title||id,"detail","tasks","secondary",'data-id="'+esc(id)+'"')).join("")):"")+
     (t.special==="app_finding" && t.milestones?.issue?group("GitHub",sourceReference("https://github.com/"+t.milestones.repository+"/issues/"+t.milestones.issue,"Issue #"+t.milestones.issue)+" "+sourceReference(t.milestones.url,"Pull request #"+t.milestones.pr)+" "+sourceReference(t.receipts.find(r=>r.operation==="submit PR review")?.receipt,"Posted review")):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"");
-  const history = (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
-    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
   const recovery = (Array.isArray(t.recovered)&&t.recovered.length)?group("Recovered tasks",t.recovered.map(id=>{
     const found=findTask(id); return found?button(found.title,"detail","tasks","secondary",'data-id="'+esc(found.id)+'"'):'<p>'+esc(id)+'</p>';
   }).join("")):"";
@@ -1371,7 +1453,7 @@ function detailTask(t) {
       (present(t.question)?group("Agent question",'<div class="markdown-body">'+taskMarkdown.render(t.question)+'</div>'+
         (t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"")+answerChoices(t,true)):"")+actionPreview+results+recovery],
     ["context","Why it surfaced & context",context],
-    ["activity","Task activity",(activity.length?timeline(activity):"")+history || empty("No activity recorded yet.")]
+    ["activity","Task activity",detailActivity(t)]
   ];
   return staleWarning(t,"detail")+
     '<div class="tabs task-tabs" role="tablist" aria-label="Task details">'+tabs.map(([key,label],i)=>
@@ -1653,7 +1735,7 @@ function handleAction(el) {
     }
     case "agents": void loadAgents(true); return;
     case "orchestrator-ask": openForm("orchestrator_prompt","Ask the orchestrator",input("text","Message",{type:"textarea",required:true,placeholder:"What's on my plate this week?"}),"Send",{},"The orchestrator reads your connected accounts through MeMyselfAI and can start tasks. Anything it prepares to send still needs your approval in dry mode."); return;
-    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); return;
+    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); void loadReport(true); return;
     case "chat-report": void sendChat(reportPrompt()); return;
     case "chat-quick": void sendChat(el.dataset.text); return;
     case "chat-focus": $("#chat-text")?.focus(); return;
@@ -1710,6 +1792,7 @@ function handleAction(el) {
         return;
       }
       // A refreshed proposal may already have moved to another state.
+    case "activity-older": void loadActivity(true); return;
     case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return;
     case "pick-checkout":
       void answerWithFolder(id,Number(el.dataset.version)); return;
@@ -1804,7 +1887,7 @@ document.addEventListener("input",event=>{
   if (el.id==="chat-text") chatDraft=el.value;
   if (el.id==="instruct-text") inboxDrafts.set(el.form.dataset.id,el.value);
   if (el.id==="task-search") {query=el.value;setIfChanged($("#task-list"),taskList());}
-  if (el.id==="activity-search") {activityQuery=el.value;setIfChanged($("#activity-list"),activityList());}
+  if (el.id==="activity-search") {activityQuery=el.value;clearTimeout(activityTimer);activityTimer=setTimeout(drawActivity,250);}
   if (el.closest("#editor")) rememberForm();
 });
 document.addEventListener("change",event=>{

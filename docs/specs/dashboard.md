@@ -2,7 +2,7 @@
 
 **Status** — Implementation contract. Covers [US-01 through US-16](../user-stories.md) at the dashboard boundary. The draft [inbox, focus card and board](inbox-experience.md) will replace the Home and Tasks layout described here. Until it ships, this spec describes the implemented app.
 
-Home summarizes the task queue, pending suggestions, recent activity, projects and style reviews. Tasks needing attention appear first. The status counts open the corresponding filtered queue. Home offers task creation and shows the current agent provider and delivery mode. Its Connections section contains a single **Manage connections** button that opens the Connections page, where the user can choose providers and inspect accounts. Tasks also offers suggestions and the full searchable queue. Activity contains the full timeline.
+Home summarizes the task queue, pending suggestions, recent activity, projects and style reviews. Tasks needing attention appear first. The status counts open the corresponding filtered queue. Home offers task creation and shows the current agent provider and delivery mode. Its Connections section contains a single **Manage connections** button that opens the Connections page, where the user can choose providers and inspect accounts. Tasks also offers suggestions and the full searchable queue. Activity contains the full timeline, loaded a page at a time.
 
 Use warm white surfaces, graphite text and green actions throughout the workspace. Task status is written out, with an amber margin marker on rows that need a decision. Keep the task title and preview together. In activity logs, align local event times in a column next to the event description and show the date for earlier days. At narrow widths, filters and actions can wrap. Keyboard focus stays visible on rows, links and controls.
 
@@ -26,7 +26,7 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
   - a bar chart of activity events per hour (Today) or per day, one series in the app's green, with the count on hover and a text alternative listing every bar;
   - New tasks, Completed, Failed and Waiting for you. Completed and Failed count tasks whose last recorded event falls in the period. Waiting for you is the current Inbox count. Each number opens the matching list;
   - the five busiest sources (connection), projects and event kinds in the period.
-  The report is computed in the browser from the activity log and tasks the app already sends. **Ask Hermes for a report** sends Hermes a plain prompt for the same period ("Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me."). Its answer arrives in the chat.
+  The server counts the activity for the report (see [Responsiveness with a large activity log](#responsiveness-with-a-large-activity-log)), and the browser computes the task facts from the tasks it already has. **Ask Hermes for a report** sends Hermes a plain prompt for the same period ("Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me."). Its answer arrives in the chat.
 - **Open tasks, suggestions, recent activity, connections, projects and style reviews** follow the report, as before. Open tasks lists up to eight tasks that need attention or are in progress, attention first.
 - **Chat with Hermes.** The header shows Hermes' status (Idle, Answering…, Paused or Needs attention), when it last swept, **Sweep now** and **Pause**/**Resume**. A recorded error shows in a red strip. The thread shows the last 30 messages: yours on the right, Hermes' replies and digests rendered as Markdown with their task links and an action card per linked task ([message format and actions](hermes-orchestrator.md#message-format-and-actions)), and the app's own notices (such as "Hermes is not installed.") in amber. While Hermes is answering, a typing indicator shows and sending is disabled, because the service accepts one prompt at a time. Two quick prompts ("What's on my plate?", "What's stuck?") send a ready-made question. The message box sends with the button or **⌘↵**. Typed text survives the five-second refresh. The thread stays scrolled to the newest message unless you scrolled up to read.
 - Hermes still has no tool to send anything. A request for work in the chat becomes a dispatched task, and its writes go through review in dry mode.
@@ -38,6 +38,24 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
 - Type in the chat, wait for a refresh, and the text is still there. Send with **⌘↵**. Your message appears, sending is disabled while Hermes answers, and the reply appears in the thread. With Hermes not installed, the reply is the app's notice and sending is available again.
 - **Ask Hermes for a report** sends the prompt for the selected period.
 - At 900 pixels wide every section is readable and the chat follows the dashboard.
+
+## Responsiveness with a large activity log
+
+The activity log grows without limit. A busy workspace records tens of thousands of events a day, and one real workspace held 157,000 events (62 MB as JSON) after a month. The browser runs every render on one thread, so the page must never receive or draw the whole log. Implemented in `store.py` (`activity_page`, `activity_report`, `activity_meta`), `engine.py`, `server.py` (`/api/activity`, `/api/activity/report`) and `ui/app.js`.
+
+- **The state poll stays small.** `/api/state` carries only the 50 newest events (`activity`), plus `activity_meta`: the latest event time per task, the project names and the connections that appear in the log. The server keeps `activity_meta` up to date by reading only rows added since the last poll. The poll never sends the full log. Tasks in the poll leave out the fields the page never shows: the file edits (`changes`), discarded attempts (`discarded`) and the delivery payload apart from its commit.
+- **The Activity view reads pages from the server.** `/api/activity` returns up to 200 events, newest first, filtered by search text, connection, project names and task. `before` asks for the events older than a given event. **Show older events** appends the next page. Search waits until typing pauses. While a page loads, the filters stay usable and the previous list stays on screen. Polling refreshes the newest page without dropping older pages the user has already loaded.
+- **The report is counted on the server.** `/api/activity/report?since=` returns the event count per 15-minute slot and the tallies by connection, project and kind since that time. The browser groups slots into its own local hours and days, so time zones and daylight saving work as before. The Overview fetches the report when it opens, when the period changes and at most every 30 seconds after that.
+- **Task timelines load per task.** A task's Activity tab reads that task's 200 newest events from `/api/activity?task=`, and shows a note when older events exist. **Why it surfaced** uses the task's first Discovery event, which the server returns with the page.
+- **Reads leave the writers alone.** Paged and report reads use their own read-only SQLite connection, so a slow search never holds the lock that agents and sync need to write.
+
+### Acceptance criteria
+
+- With a log of 150,000 events, `/api/state` stays under 1 MB and answers in well under a second, and switching to Activity, Overview or Inbox draws at most 200 events.
+- The Activity filters return the same events as filtering the full log, including child projects of a group, events attributed to a connection through their task, and Unicode text in search.
+- **Show older events** pages through the whole log without repeats or gaps, and disappears after the oldest event.
+- The Overview counts (events today, bars, By source, By project, By kind) match a count over the full log for each period.
+- A task with more than 200 events shows its newest 200 events and says that older events exist.
 
 ## Settings
 

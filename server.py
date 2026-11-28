@@ -13,7 +13,8 @@ import signal
 import subprocess
 import sys
 import threading
-from urllib.parse import urlsplit
+import time
+from urllib.parse import parse_qs, urlsplit
 
 import app_mcp
 import connectors
@@ -131,6 +132,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/setup":
                 refresh = urlsplit(self.path).query == "refresh=1"
                 return self.output(200, json.dumps(s.engine.setup_state(refresh), ensure_ascii=False).encode())
+            if path in {"/api/activity", "/api/activity/report"}:
+                try:
+                    data = self.activity_query(path, parse_qs(urlsplit(self.path).query))
+                except (ValueError, TypeError):
+                    return self.output(400, b'{"error":"The activity filter is not valid."}')
+                return self.output(200, json.dumps(data, ensure_ascii=False).encode())
             if path not in {"/api/state", "/api/connectors"}:
                 return self.output(404)
             data = s.engine.state() if path == "/api/state" else SCHEMAS
@@ -142,6 +149,24 @@ class Handler(BaseHTTPRequestHandler):
         if name == "index.html":
             data = data.replace(b"__APP_TOKEN__", s.csrf.encode())
         return self.output(200, data, mimetypes.guess_type(name)[0] or "application/octet-stream")
+
+    def activity_query(self, path, query):
+        """Paged and counted reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+        arg = lambda name: query.get(name, [""])[0]
+        engine = self.server.engine
+        if path == "/api/activity/report":
+            return engine.activity_report(max(float(arg("since") or 0), time.time() - 40 * 86400))
+        projects = json.loads(arg("projects")) if arg("projects") else None
+        if projects is not None and not (isinstance(projects, list) and all(isinstance(p, str) for p in projects)):
+            raise ValueError
+        return engine.activity_page(
+            query=arg("q"),
+            connection=arg("connection"),
+            projects=projects,
+            task=arg("task"),
+            before=int(arg("before")) if arg("before") else None,
+            limit=min(max(int(arg("limit") or 200), 1), 500),
+        )
 
     def mcp(self):
         """MCP JSON-RPC for agent sessions. Only a session token authorizes, never a browser cookie."""
