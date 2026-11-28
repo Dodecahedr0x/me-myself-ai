@@ -530,6 +530,51 @@ class Engine:
     def settings(self):
         return self.db.get("config", "settings")
 
+    @staticmethod
+    def activity_parents(connections):
+        """Events of a GitHub repository or Slack channel belong to the account that owns it."""
+        return {c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections}
+
+    def activity_page(self, **filters):
+        return self.db.activity_page(parents=self.activity_parents(self.db.rows("connections")), **filters)
+
+    def activity_report(self, since):
+        return self.db.activity_report(since, self.activity_parents(self.db.rows("connections")))
+
+    PREVIEW = 400
+
+    def dashboard_task(self, t, preview=False):
+        """A task as the page shows it. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+        t.pop("changes", None)
+        t.pop("discarded", None)
+        if isinstance(t.get("payload"), dict):
+            t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
+        if preview:
+            cut = sorted(k for k, v in t.items() if isinstance(v, str) and len(v) > self.PREVIEW)
+            if "draft" in cut:
+                # A branch proposal's draft is JSON; rows still name its file count and message.
+                try:
+                    data = json.loads(t["draft"])
+                except ValueError:
+                    data = None
+                if isinstance(data, dict) and isinstance(data.get("files"), list):
+                    t["draft_outline"] = dict(files=len(data["files"]), message=str(data.get("message", ""))[: self.PREVIEW])
+            for k in cut:
+                t[k] = t[k][: self.PREVIEW]
+            if cut:
+                t["truncated"] = cut
+        if self.instances.peers():
+            record = self.instances.owner("task:" + t["id"])
+            t["owner_here"] = bool(record and record["owner"] == self.instances.id)
+            t["owner"] = self.instances.owner_name("task:" + t["id"])
+        return t
+
+    def task_view(self, task_id):
+        """One task with its full text, as opened in the page."""
+        with self.db.lock:
+            found = self.db.dashboard_tasks(str(task_id))
+            return self.dashboard_task(found[0]) if found else None
+
     def state(self):
         with self.db.lock:
             connections = self.db.rows("connections")
@@ -544,18 +589,14 @@ class Engine:
             for c in connections:
                 if c.get("auth_method") == "gh_account":
                     c["repositories"] = inventories.get(c["id"], [])
-            parents = {
-                c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections
-            }
-            activity = self.db.history()
-            for row in activity:
-                row["connection"] = parents.get(row["connection"], row["connection"])
-            tasks = self.db.dashboard_tasks()
+            parents = self.activity_parents(connections)
+            # The log is unbounded; send only the newest events and a summary.
+            # See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+            activity = self.db.activity_page(limit=50, parents=parents)["events"]
+            activity_meta = self.db.activity_meta(parents)
+            # The page polls this every few seconds, so tasks carry previews; /api/task has the full text.
+            tasks = [self.dashboard_task(t, preview=True) for t in self.db.dashboard_tasks()]
             if self.instances.peers():
-                for t in tasks:
-                    record = self.instances.owner("task:" + t["id"])
-                    t["owner_here"] = bool(record and record["owner"] == self.instances.id)
-                    t["owner"] = self.instances.owner_name("task:" + t["id"])
                 for c in connections:
                     if not self.owns("connection:" + c["id"]):
                         c["owner"] = self.instances.owner_name("connection:" + c["id"])
@@ -563,6 +604,7 @@ class Engine:
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
                 activity=activity,
+                activity_meta=activity_meta,
                 connections=[
                     c for c in connections if not c.get("github_parent") and not c.get("slack_parent")
                 ],
