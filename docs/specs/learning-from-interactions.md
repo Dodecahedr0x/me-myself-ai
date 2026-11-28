@@ -1,6 +1,6 @@
 # Learning from the user's interactions
 
-**Status** — Implementation contract for [US-41](../user-stories.md). Builds on the [context store](context-and-schedules.md) and the [writing style and skills](delegation-and-style.md#learning-the-users-writing-style).
+**Status** — Implementation contract for [US-42](../user-stories.md). Builds on the [context store](context-and-schedules.md) and the [writing style and skills](delegation-and-style.md#learning-the-users-writing-style).
 
 Every time the user corrects a draft, answers a question, dismisses or closes a task, or writes to Hermes, they are teaching. MeMyselfAI records each of these **interactions** as it happens. Hermes reviews the ones it has not seen yet and turns the lasting ones into context entries, which every later task agent in scope receives. Writing-style and workflow skills keep learning as before.
 
