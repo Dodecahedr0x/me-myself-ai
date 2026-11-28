@@ -57,6 +57,16 @@ class DesktopHTTPTests(TestCase):
         bad.do_GET()
         self.assertEqual(bad.output.call_args.args[0], 400)
 
+    def test_task_view_returns_one_task_or_not_found(self):
+        req = self.request("/api/task?id=t%201", Cookie="memyself_session=session")
+        req.server.engine.task_view.return_value = {"id": "t 1"}
+        req.do_GET()
+        req.server.engine.task_view.assert_called_once_with("t 1")
+        self.assertEqual(req.output.call_args.args[0], 200)
+        req.server.engine.task_view.return_value = None
+        req.do_GET()
+        self.assertEqual(req.output.call_args.args[0], 404)
+
     def test_valid_mutation_is_handled_once(self):
         body = b'{"op":"sync"}'
         req = self.request(

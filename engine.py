@@ -506,6 +506,32 @@ class Engine:
     def activity_report(self, since):
         return self.db.activity_report(since, self.activity_parents(self.db.rows("connections")))
 
+    PREVIEW = 400
+
+    def dashboard_task(self, t, preview=False):
+        """A task as the page shows it. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+        t.pop("changes", None)
+        t.pop("discarded", None)
+        if isinstance(t.get("payload"), dict):
+            t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
+        if preview:
+            cut = sorted(k for k, v in t.items() if isinstance(v, str) and len(v) > self.PREVIEW)
+            for k in cut:
+                t[k] = t[k][: self.PREVIEW]
+            if cut:
+                t["truncated"] = cut
+        if self.instances.peers():
+            record = self.instances.owner("task:" + t["id"])
+            t["owner_here"] = bool(record and record["owner"] == self.instances.id)
+            t["owner"] = self.instances.owner_name("task:" + t["id"])
+        return t
+
+    def task_view(self, task_id):
+        """One task with its full text, as opened in the page."""
+        with self.db.lock:
+            found = self.db.dashboard_tasks(str(task_id))
+            return self.dashboard_task(found[0]) if found else None
+
     def state(self):
         with self.db.lock:
             connections = self.db.rows("connections")
@@ -525,18 +551,9 @@ class Engine:
             # See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
             activity = self.db.activity_page(limit=50, parents=parents)["events"]
             activity_meta = self.db.activity_meta(parents)
-            tasks = self.db.dashboard_tasks()
-            for t in tasks:
-                # The page polls this every few seconds: leave out what it never shows.
-                t.pop("changes", None)
-                t.pop("discarded", None)
-                if isinstance(t.get("payload"), dict):
-                    t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
+            # The page polls this every few seconds, so tasks carry previews; /api/task has the full text.
+            tasks = [self.dashboard_task(t, preview=True) for t in self.db.dashboard_tasks()]
             if self.instances.peers():
-                for t in tasks:
-                    record = self.instances.owner("task:" + t["id"])
-                    t["owner_here"] = bool(record and record["owner"] == self.instances.id)
-                    t["owner"] = self.instances.owner_name("task:" + t["id"])
                 for c in connections:
                     if not self.owns("connection:" + c["id"]):
                         c["owner"] = self.instances.owner_name("connection:" + c["id"])

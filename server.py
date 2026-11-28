@@ -132,6 +132,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/setup":
                 refresh = urlsplit(self.path).query == "refresh=1"
                 return self.output(200, json.dumps(s.engine.setup_state(refresh), ensure_ascii=False).encode())
+            if path == "/api/task":
+                task = s.engine.task_view(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
+                if task is None:
+                    return self.output(404, b'{"error":"This task no longer exists."}')
+                return self.output(200, json.dumps(task, ensure_ascii=False).encode())
             if path in {"/api/activity", "/api/activity/report"}:
                 try:
                     data = self.activity_query(path, parse_qs(urlsplit(self.path).query))

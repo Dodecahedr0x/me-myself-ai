@@ -351,7 +351,7 @@ function chatActions(ids) {
 }
 function openTaskFromChat(id) {
   const t=findTask(id); if (!t) return;
-  if (!inboxKind(t)) { showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return; }
+  if (!inboxKind(t)) { handleAction({dataset:{action:"detail",id:String(t.id)}}); return; }
   inboxFilter="all";
   if (!inboxScoped(t)) { inboxProject=""; localStorage.setItem("inbox-project",""); }
   // The Inbox renders on hashchange, after this returns; select first so it opens on this task.
@@ -1135,7 +1135,7 @@ function inboxDetail(t) {
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
   const proposal=t.status==="review" || present(t.draft) && t.status!=="done" ? proposalPreview(t) : "";
   return top+'<h2 class="detail-title">'+esc(t.title)+'</h2><div class="detail-status">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    inboxCallout(t)+inboxActions(t)+proposal+
+    (t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+inboxCallout(t)+inboxActions(t)+proposal+
     '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
 }
@@ -1157,7 +1157,12 @@ const inboxSkeleton='<div class="inbox" id="inbox"><section class="inbox-list" a
 function renderInbox() {
   const {all,shown}=inboxTasks();
   if (selectedTask==null || !findTask(selectedTask)) selectedTask=shown[0]?.id ?? null;
-  const t=selectedTask!=null?findTask(selectedTask):null;
+  const summary=selectedTask!=null?findTask(selectedTask):null;
+  let t=summary && fullTask(summary);
+  if (summary && !t) {
+    t=summary;
+    loadFullTask(summary).then(()=>{ if (String(selectedTask)===String(summary.id)) renderInbox(); },()=>{});
+  }
   $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && !!t);
   setIfChanged($("#inbox-head"),inboxHead(all));
   setIfChanged($("#inbox-rows"),inboxList(shown));
@@ -1636,9 +1641,33 @@ async function submitSignIn(form) {
   }
 }
 const findTask=id=>state.tasks.find(t=>String(t.id)===String(id));
-function handleAction(el) {
+// The poll carries a preview of each task's long text (listed in `truncated`); opening a task reads it in full.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+const fullTasks=new Map();
+const taskSignature=t=>JSON.stringify(findTask(t.id)||t);
+function fullTask(t) {
+  if (!t?.truncated?.length) return t;
+  const hit=fullTasks.get(String(t.id));
+  return hit?.task && hit.signature===JSON.stringify(t) ? hit.task : null;
+}
+function loadFullTask(t) {
+  const id=String(t.id), signature=JSON.stringify(t), cached=fullTasks.get(id);
+  if (cached?.signature===signature) return cached.task?Promise.resolve(cached.task):cached.promise;
+  const promise=request("/api/task?id="+encodeURIComponent(id)).then(
+    task=>{ if (fullTasks.get(id)?.promise===promise) fullTasks.set(id,{signature,task}); return task; },
+    e=>{ if (fullTasks.get(id)?.promise===promise) fullTasks.delete(id); throw e; });
+  fullTasks.set(id,{signature,promise});
+  return promise;
+}
+// Dialogs that show a task's text or approve its version wait for the full task.
+const fullTextActions=new Set(["detail","review_proposal","answer","feedback","reconcile"]);
+function handleAction(el, loaded=null) {
   const {action,id,kind,project}=el.dataset;
-  const t=id?findTask(id):null;
+  const summary=id?findTask(id):null;
+  if (summary && !loaded && fullTextActions.has(action) && !fullTask(summary)) {
+    loadFullTask(summary).then(full=>handleAction(el,full),e=>notify(e.message)); return;
+  }
+  const t=loaded || (summary && fullTask(summary)) || summary;
   const selectedProject=projectFilter||state.projects[0]?.name||"";
   switch(action) {
     case "menu": document.body.classList.add("menu-open"); $("#scrim").hidden=false; el.setAttribute("aria-expanded","true"); $("#sidebar nav a")?.focus(); return;
@@ -1787,13 +1816,13 @@ function handleAction(el) {
     case "review_proposal":
       if (!t) return;
       if (t.status==="review") {
-        showDialog(action,t.title,staleWarning(t,action)+proposalPreview(t),{task:t,signature:JSON.stringify(t)},
+        showDialog(action,t.title,staleWarning(t,action)+proposalPreview(t),{task:t,signature:taskSignature(t)},
           '<div class="dialog-footer">'+button("Cancel","close",null,"quiet")+approvalButton(t)+'</div>');
         return;
       }
       // A refreshed proposal may already have moved to another state.
     case "activity-older": void loadActivity(true); return;
-    case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return;
+    case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:taskSignature(t)}); return;
     case "pick-checkout":
       void answerWithFolder(id,Number(el.dataset.version)); return;
     case "answer":

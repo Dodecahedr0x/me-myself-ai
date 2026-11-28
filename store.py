@@ -94,7 +94,7 @@ class Store:
             if self.observer:
                 self.observer.record_activity(row)
 
-    def dashboard_tasks(self):
+    def dashboard_tasks(self, task_id=None):
         """Attach the original source independently of the current delivery target."""
         with self.lock:
             rows = self.conn.execute(
@@ -109,7 +109,8 @@ class Store:
                 LEFT JOIN records AS c ON c.bucket='connections' AND c.id=json_extract(e.data,'$.connection')
                 LEFT JOIN records AS workspace ON workspace.bucket='connections'
                           AND workspace.id=json_extract(c.data,'$.slack_parent')
-                    WHERE t.bucket='tasks'"""
+                    WHERE t.bucket='tasks'""" + (" AND t.id=?" if task_id is not None else ""),
+                () if task_id is None else (task_id,),
             )
             tasks = []
             for data, kind, service, account, repository, channel, label, workspace in rows:

@@ -87,6 +87,22 @@ class EngineTests(unittest.TestCase):
         self.assertCountEqual(kinds(b["id"]), ["Activity read", "Connection"])
         self.assertIn("General", kinds(""))
 
+    def test_state_sends_task_previews_and_task_view_sends_full_text(self):
+        long = "x" * 1000
+        self.db.put("tasks", dict(id="big", title="Big", status="review", created=self.now, body=long, draft=long,
+                                  changes=[{"path": "a", "text": long}], discarded=[long],
+                                  payload={"commit_id": "abc", "body": long}, version=3, receipts=[]))
+        shown = next(t for t in self.engine.state()["tasks"] if t["id"] == "big")
+        self.assertEqual(shown["body"], long[:400])
+        self.assertEqual(shown["truncated"], ["body", "draft"])
+        self.assertEqual(shown["payload"], {"commit_id": "abc"})
+        self.assertNotIn("changes", shown)
+        self.assertNotIn("discarded", shown)
+        full = self.engine.task_view("big")
+        self.assertEqual((full["body"], full["draft"], full["version"]), (long, long, 3))
+        self.assertNotIn("truncated", full)
+        self.assertIsNone(self.engine.task_view("missing"))
+
     def test_dashboard_uses_triggering_event_for_task_origin(self):
         github = dict(self.conn, id="repo", kind="github", config={"repository": "org/client"})
         slack = dict(self.conn, id="channel", label="#release", slack_parent=self.conn["id"])
