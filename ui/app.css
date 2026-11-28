@@ -620,3 +620,10 @@ a.stat:hover {text-decoration:none}
 @media (max-width:560px) {.settings-tabs a {padding:7px 8px;font-size:12px}.settings-panel .entry {flex-wrap:wrap}.settings-panel .entry-text {flex-basis:calc(100% - 40px)}.settings-panel .entry .entry-actions {padding-left:32px;justify-content:flex-start}.choice-row {flex-wrap:wrap}.choice-row .entry-actions {padding:0 0 8px 32px}}
 .load-more {display:flex;justify-content:center;padding:12px 0}
 .loading-list {opacity:.6;transition:opacity .15s}
+/* Learned page: the learning history. See docs/specs/learning-from-interactions.md. */
+.learned-entry {align-items:flex-start;padding:10px 2px}
+.learned-entry .entry-text p {color:var(--ink);font-size:13px;margin-top:3px;white-space:pre-wrap}
+.learned-entry .entry-text p span {color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;margin-right:4px}
+.learned-entry .entry-text p.learned-before {color:var(--muted);text-decoration:line-through;text-decoration-color:var(--line)}
+.learned-entry .entry-text small {display:block;margin-top:4px;color:var(--muted);font-size:12px}
+.learned-entry .text-link {border:0;background:none;padding:0;font:inherit;cursor:pointer;display:inline}
