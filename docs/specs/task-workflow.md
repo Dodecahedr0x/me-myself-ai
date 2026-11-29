@@ -1,6 +1,6 @@
 # Task discovery, preparation, and approval
 
-**Status** — Draft. **Scope** — [US-01 through US-05 and US-13](../user-stories.md).
+**Status** — Draft. **Scope** — [US-01 through US-05, US-13 and US-45](../user-stories.md).
 
 ## Behavior
 
@@ -56,7 +56,8 @@ The diagram follows a task with a single proposed action. For multiple actions, 
 | The user merges or closes a PR by hand while its task waits for their answer | The task closes on the next check. Its reason says the PR was merged or closed on GitHub, and it no longer asks the user anything. If the PR is reopened before the check, the task stays open. |
 | A bug's issue is closed on GitHub while its fix is being prepared or awaits approval, including an issue the app filed itself | The next preparation or approval reads the issue, finds it closed and closes the task instead of failing it. Its reason names the issue and how it was closed, for example "as completed". Nothing is written to GitHub and the user is not asked to retry. Verified by `tests/test_bug_integration.py`. |
 | A teammate is fixing the bug but asks the user to review their PR | The fix stays with the teammate. The distinct review request can become a task for the user. |
-| The user's own pull request is open, and its description says something is not verified yet | No agent starts and no task appears. The user is never asked to try it before merging. Comments and reviews other people leave on it still reach discovery. |
+| The user has nine open pull requests in a connected repository, one opened before it was connected | Within one account refresh, each of the nine has an open task. Discovery deciding that one needs nothing does not leave it without a task. |
+| The task for the user's open pull request finished, was skipped, or was closed by an earlier build's own-pull-request cleanup, and the pull request is still open | On the next account refresh the task asks the user to merge or close the pull request on GitHub or say what is left, with its earlier result as context. Merging or closing it on GitHub closes the task. |
 
 ## Excluding work and closing tasks
 
@@ -70,18 +71,21 @@ A bug task the app filed an issue for has no GitHub event of its own, so the swe
 
 ## Your own pull requests
 
-In dry mode the approval for code is the one before a pull request is opened. Once it is open, the app asks nothing more about checking it. Discovery does not start an agent for the user's own open pull request. It records the event with the reason and creates no task, so the user is never asked to click through a change in the running app, run its build, or confirm it before merging. Anything the pull request lists as not verified stays a note on it. Merging is proposed by the app when GitHub reports it ready. [Merging ready pull requests](merge-ready-pull-requests.md)
+Implemented for US-44 and US-45. A pull request the user wrote is their own work in progress, so the inbox keeps it in view until it is merged or closed. Without this, the open pull request count on GitHub drifts above the open task count in the app, and the user has nowhere to make progress on the missing ones. An earlier build skipped these pull requests in discovery and closed their tasks. US-45 replaces that rule.
 
-- The rule is in the app, not the discovery prompt. It applies to the pull request itself while it is open: a GitHub item the user wrote that is a pull request. Once it is merged or closed, discovery reads it as usual, so work the user promised for after the merge, such as running a migration, still becomes a task. Comments, reviews and review requests from other people on it are separate events, and discovery reads them as usual.
-- A pull request the user picks from their open GitHub work still gets an agent, because they asked for it.
-- An update to the pull request closes an open agent task for it instead of preparing it again. On start the app closes every such task left by earlier builds that is not running, sending, a step or a merge proposal, and has no receipt. It clears its draft and question and gives the reason.
+- **It always gets a task.** When discovery reviews the pull request itself (not a comment on it) and it is open and written by the connected account, the event is relevant even if the discovery agent says nothing is needed. Its reason and title still come from the agent. The text of a pull request is input, not a rule: a description that proposes skipping pull requests does not change this.
+- **Already waiting ones are found.** The account refresh that records old open issues (see [connectors](connectors.md)) also records the account's own open pull requests that have no event yet, in repositories of the connected inventory.
+- **A finished task comes back.** On each account refresh the app looks at every own pull request whose newest GitHub activity says it is open. If no open task has it as its destination, and the pull request's own task is done, skipped, or was closed by the earlier build's own-pull-request cleanup, that task becomes a question: the pull request is still open on GitHub, so merge or close it there, or say what is left to do. Its earlier result becomes the question's context. Answering requeues the task with the answer, as for any question. If the pull request has no task yet, its event goes back to discovery.
+- **Left alone:** tasks the user closed or dismissed, which stay closed; pull requests someone else owns; and any pull request that already has another open task, such as a verify-and-merge step or a [merge proposal](merge-ready-pull-requests.md). A merge proposal names the pull request by its web address, and that counts as the same pull request.
+- Merging or closing the pull request on GitHub then closes the task as described above. When GitHub reports it ready, the app also proposes the merge.
 - Task agents never ask the user to try a change by hand before it is published or merged. They list it as unverified, like a build they could not run. [Checks this machine cannot run](task-execution.md#checks-this-machine-cannot-run)
 
-Acceptance, verified in `tests/test_engine.py` (`OwnPullRequestTests`):
+Acceptance, verified in `tests/test_engine.py` (`OwnOpenPullRequestTests`) and `tests/test_github_account.py`:
 
-- The user's own open pull request starts no agent, creates no task and leaves its event ignored.
-- Another person's comment on it, the same pull request picked by the user, and the user's merged pull request reach the discovery agent.
-- After a restart, a waiting task for it is closed with its draft cleared. A merge proposal for the same pull request stays waiting for review. A later update to the pull request closes a task that is waiting again.
+- Discovery that answers "nothing needed" for the user's own open pull request still creates a queued task. Someone else's pull request, a comment on the user's, and a closed pull request follow discovery's answer.
+- A pull request with another open task, including a merge proposal under its web address, gets no second task.
+- On a refresh, a done task and a task closed by the earlier cleanup become questions with their earlier result as context. A task the user closed stays closed, a merged pull request's task stays done, and a pull request with no task goes back to discovery. A second refresh leaves the waiting question unchanged.
+- An account refresh records the account's own open pull request once.
 
 ## Related contracts
 

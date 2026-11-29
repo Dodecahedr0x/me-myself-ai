@@ -542,20 +542,21 @@ def github_open_work(account, view, page):
 
 
 def github_own_open_issues(account):
-    """Open issues the account wrote or is assigned to, in any repository. See connectors.md."""
+    """Open issues the account wrote or is assigned to, and open pull requests it wrote, in any
+    repository. See connectors.md and task-workflow.md (your own open pull requests)."""
     token = github_credential(account)
     user = account["identity"]
     found = {}
-    for role in ("assignee", "author"):
+    for kind, role in (("issue", "assignee"), ("issue", "author"), ("pr", "author")):
         page = 1
         while True:
             response, _ = _gh(
                 "/search/issues",
                 token,
-                dict(q=f"is:open is:issue {role}:{user}", sort="updated", order="desc", per_page=100, page=page),
+                dict(q=f"is:open is:{kind} {role}:{user}", sort="updated", order="desc", per_page=100, page=page),
             )
             for row in response["items"]:
-                if "pull_request" in row or type(row.get("number")) is not int:
+                if ("pull_request" in row) != (kind == "pr") or type(row.get("number")) is not int:
                     continue
                 repo = validate(
                     "github", {"repository": row["repository_url"].removeprefix("https://api.github.com/repos/")}
