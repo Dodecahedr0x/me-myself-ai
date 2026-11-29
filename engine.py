@@ -15,6 +15,7 @@ from pathlib import Path
 import agents
 import app_mcp
 import bugflow
+import maintenance
 import orchestrator
 import selfcheck
 import sync as instances
@@ -1968,7 +1969,8 @@ class Engine:
         coding = t["kind"].lower() in {"coding", "bug", "code", "bugfix"}
         parent = self.step_parent(t)
         repo_source = self.step_source(t) if parent else conn
-        github_issue = (conn and conn["kind"] == "github"
+        # Maintenance acts through GitHub's API only, so it needs no checkout. See repository-maintenance.md.
+        github_issue = (conn and conn["kind"] == "github" and t.get("task_type") != "github_maintenance"
                         and e["raw"].get("context", {}).get("is_pull_request") is False)
         candidates = None
         if (github_issue or parent) and not location:
@@ -2661,6 +2663,8 @@ class Engine:
                         if conn.get("workspace_profile")
                         else connectors.send(conn, e["raw"], t["draft"])
                     )
+                elif t.get("operation") in maintenance.OPERATIONS:
+                    receipt = maintenance.send(t, conn, connectors.github_request, connectors.github_identity)
                 else:
                     receipt, milestones = bugflow.send(
                         t, conn, connectors.github_request, connectors.github_identity

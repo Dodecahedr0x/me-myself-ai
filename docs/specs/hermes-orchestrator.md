@@ -89,7 +89,7 @@ When Hermes decides that an item needs action, it calls `dispatch_task` with a t
 2. spawns a fresh task agent on the owner, with a session token scoped to that task's evidence and write capability.
 3. reports the outcome back to Hermes when the task finishes, waits for the user, or fails.
 
-This is the same for every task type: email replies, chat replies, calendar responses, bug fixes and follow-ups. Each type's details live in its [declaration](agents-and-app-mcp.md#task-types).
+This is the same for every task type: email replies, chat replies, calendar responses, bug fixes, follow-ups and [repository maintenance](repository-maintenance.md), such as closing an issue a merged PR solved or merging an approved PR. Each type's details live in its [declaration](agents-and-app-mcp.md#task-types).
 
 ## Talking to the orchestrator
 

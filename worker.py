@@ -527,7 +527,10 @@ MCP_NAME = "memyselfai"
 MCP_GUIDE = """The memyselfai tools read this task's own thread and record progress. To send a reply,
 call the send tool for this source with the exact text; the app decides whether the user must review it
 first and returns pending_review, sent, rejected or uncertain. Never resend after uncertain. Still return
-the JSON object at the end, with outcome draft and the same text if you submitted a reply."""
+the JSON object at the end, with outcome draft and the same text if you submitted a reply.
+For a github_maintenance task, read the issue or pull request with read_github, then call close_issue when
+a merged pull request really solves the issue, or merge_pull_request when the pull request is approved at
+its head commit. Call skip_task with the reason when neither holds. Never use a reply for maintenance."""
 
 
 def _mcp_files(mcp, directory):

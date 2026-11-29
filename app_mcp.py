@@ -17,7 +17,9 @@ import time
 import urllib.error
 import urllib.request
 
+import connectors
 import context
+import maintenance
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SESSION_SECONDS = 3600
@@ -31,12 +33,17 @@ TASK_TYPES = {
     "chat_reply": {"kind": "reply", "actions": ("send_message",)},
     "github_comment": {"kind": "reply", "actions": ("comment",)},
     "github_bug": {"kind": "bug", "actions": ()},
+    "github_maintenance": {"kind": "maintenance", "actions": ("read_github", "close_issue", "merge_pull_request")},
     "follow_up": {"kind": "commitment", "actions": ("send_email", "send_message", "comment")},
     "general": {"kind": "task", "actions": ()},
 }
 # Which connection kinds each action tool can deliver to.
 ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "comment": {"github"}}
 REPLY_ACTIONS = tuple(ACTION_SOURCES)
+# Repository maintenance on the task's GitHub item. See docs/specs/repository-maintenance.md.
+MAINTENANCE_TOOLS = ("read_github", "close_issue", "merge_pull_request")
+# Tools a task agent sees only when its type grants them.
+GRANTED = REPLY_ACTIONS + MAINTENANCE_TOOLS
 
 
 def _digest(*values):
@@ -133,6 +140,19 @@ TOOLS = {
                      "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
     "comment": ({TASK}, "Post the exact comment text on this task's GitHub issue or pull request. "
                 "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
+    "read_github": ({TASK}, "Read this task's GitHub issue or pull request as it is now: linked pull requests, "
+                    "reviews and mergeability. Give number to read another one in the same repository.",
+                    _schema(number={"type": "integer", "minimum": 1})),
+    "close_issue": ({TASK}, "Close an issue that a merged pull request already solved, posting text as a comment "
+                    "that names the pull request. One of issue or pull must be this task's item. The app checks "
+                    "both on GitHub and decides whether it needs the user's review first.",
+                    _schema(["issue", "pull", "text"], issue={"type": "integer", "minimum": 1},
+                            pull={"type": "integer", "minimum": 1}, text=_S)),
+    "merge_pull_request": ({TASK}, "Merge this task's pull request at its head commit sha. text says why it is "
+                           "ready. The app checks approval, mergeability and the head on GitHub and decides "
+                           "whether it needs the user's review first.",
+                           _schema(["sha", "text"], sha=_S, text=_S,
+                                   method={"type": "string", "enum": list(maintenance.METHODS)})),
 }
 # Shared context and schedules, curated by the orchestrator. See docs/specs/context-and-schedules.md.
 CONTEXT_TOOLS = tuple(name for name in context.TOOLS if name != "activity_recent")
@@ -161,6 +181,8 @@ def _item(e, connection):
     return dict(
         id=e["id"],
         source=raw.get("context", {}).get("google_service") or (connection or {}).get("kind", ""),
+        **({k: raw.get("context", {}).get(k) for k in ("repository", "number", "state", "is_pull_request", "merged")}
+           if (connection or {}).get("kind") == "github" else {}),
         account=raw.get("account", ""),
         title=raw.get("title", "")[:300],
         body=raw.get("body", "")[:MAX_TEXT],
@@ -183,13 +205,13 @@ class Tools:
         return [
             {"name": name, "description": description, "inputSchema": schema}
             for name, (roles, description, schema) in TOOLS.items()
-            if session.role in roles and (name not in REPLY_ACTIONS or name in session.actions)
+            if session.role in roles and (name not in GRANTED or name in session.actions)
         ]
 
     def call(self, session, name, args):
         if name not in TOOLS or session.role not in TOOLS[name][0]:
             raise Refused(f"{name} is not available to this agent.")
-        if name in REPLY_ACTIONS and name not in session.actions:
+        if name in GRANTED and name not in session.actions:
             raise Refused(f"{name} is not allowed for this task type.")
         if not isinstance(args, dict):
             raise Refused("Arguments must be an object.")
@@ -388,6 +410,24 @@ class Tools:
 
     def _reply(self, session, args, action):
         text = _text(args, "text")
+
+        def change(t, e, c):
+            source = e["raw"].get("context", {}).get("google_service") or c["kind"]
+            if c["kind"] not in ACTION_SOURCES[action] and source not in ACTION_SOURCES[action]:
+                raise Refused(f"{action} cannot deliver to a {c['kind']} source.")
+            subject = e["raw"].get("context", {}).get("subject", "") if c["kind"] == "email" else ""
+            if subject and not subject.casefold().startswith("re:"):
+                subject = "Re: " + subject
+            return dict(
+                status="review", draft=text, subject=subject, account=e["raw"]["account"],
+                destination=e["raw"]["destination"], operation="reply",
+                categories=sorted({"reply", t["kind"]}), question="",
+            ), "Agent proposed " + action
+
+        return self._propose(session, change)
+
+    def _propose(self, session, change):
+        """Record the exact action as a new version, then deliver it if the rules allow, else leave it for review."""
         with self.engine.dispatch_lock:
             with self.db.atomic():
                 t = self.own_task(session)
@@ -395,22 +435,13 @@ class Tools:
                     return {"status": "uncertain",
                             "detail": "The last send has an unknown outcome. It must be reconciled first."}
                 e, c = self._event(t.get("event"))
-                source = e["raw"].get("context", {}).get("google_service") or c["kind"]
-                if c["kind"] not in ACTION_SOURCES[action] and source not in ACTION_SOURCES[action]:
-                    raise Refused(f"{action} cannot deliver to a {c['kind']} source.")
-                subject = e["raw"].get("context", {}).get("subject", "") if c["kind"] == "email" else ""
-                if subject and not subject.casefold().startswith("re:"):
-                    subject = "Re: " + subject
-                t = self._update(session, dict(
-                    status="review", draft=text, subject=subject, account=e["raw"]["account"],
-                    destination=e["raw"]["destination"], operation="reply",
-                    categories=sorted({"reply", t["kind"]}), question="",
-                ), "Agent proposed " + action)
+                update, message = change(t, e, c)
+                t = self._update(session, update, message)
                 version = t["version"]
                 automatic = self.engine.auto(t)
             if not automatic:
                 return {"status": "pending_review", "action_version": version,
-                        "detail": "The user must approve this exact text before it is sent."}
+                        "detail": "The user must approve this exact action before it happens."}
             try:
                 self.engine.deliver(t["id"], version, automatic=True)
             except ValueError as exc:
@@ -429,6 +460,64 @@ class Tools:
 
     def comment(self, session, args):
         return self._reply(session, args, "comment")
+
+    # Repository maintenance. GitHub is read before any lock is taken; the executor checks again before writing.
+
+    def _github(self, session):
+        t = self.own_task(session)
+        e, c = self._event(t.get("event"))
+        context = e["raw"].get("context", {})
+        if (c["kind"] != "github" or type(context.get("number")) is not int
+                or context.get("repository", "").casefold() != c["config"].get("repository", "").casefold()):
+            raise Refused("This task's item is not an issue or pull request in its connected repository.")
+        return t, e, c, context["number"]
+
+    @staticmethod
+    def _checked(check, *args):
+        try:
+            return check(*args)
+        except Refused:
+            raise
+        except Exception as exc:
+            raise Refused(str(exc) or "GitHub could not be read.") from None
+
+    def read_github(self, session, args):
+        _, _, c, number = self._github(session)
+        return self._checked(maintenance.read, c, connectors.github_request, args.get("number", number))
+
+    def _maintain(self, session, e, c, operation, number, draft, payload):
+        repo = c["config"]["repository"]
+
+        def change(t, current, conn):
+            if current["id"] != e["id"] or conn["id"] != c["id"]:
+                raise Refused("This task's item changed.")
+            return dict(
+                status="review", draft=draft, subject="", account=e["raw"]["account"],
+                destination=f"{repo}#{number}", operation=operation, payload=payload, github=c["id"],
+                categories=["maintenance", operation], complete_after_send=True, question="",
+            ), "Agent proposed to " + operation
+
+        return self._propose(session, change)
+
+    def close_issue(self, session, args):
+        _, e, c, number = self._github(session)
+        issue, pull = args.get("issue"), args.get("pull")
+        if number not in (issue, pull):
+            raise Refused(f"One of issue or pull must be this task's item, #{number}.")
+        text = _text(args, "text", 4000)
+        self._checked(maintenance.check_close, c, connectors.github_request, issue, pull)
+        return self._maintain(session, e, c, maintenance.CLOSE, issue, text, dict(issue=issue, pull=pull))
+
+    def merge_pull_request(self, session, args):
+        _, e, c, number = self._github(session)
+        method = args.get("method", "squash")
+        if method not in maintenance.METHODS:
+            raise Refused("Choose merge, squash or rebase.")
+        sha, text = _text(args, "sha", 40), _text(args, "text", 4000)
+        pr = self._checked(maintenance.check_merge, c, connectors.github_request, number, sha)
+        draft = f"Merge #{number} “{pr.get('title', '')}” ({method}) at {sha[:12]}.\n\n{text}"
+        return self._maintain(session, e, c, maintenance.MERGE, number, draft,
+                              dict(pull=number, sha=sha, method=method))
 
 
 def handle(tools, session, message):

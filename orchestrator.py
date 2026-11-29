@@ -36,7 +36,8 @@ task agents do the work, and the app applies the user's delivery rules to anythi
 How to act:
 - Dispatch every request, question, promise or deadline that plausibly needs the user's action.
   When unsure, dispatch anyway: the task agent investigates and skips the item if nothing is needed.
-- Pick the matching type: email_reply, chat_reply, github_comment, github_bug, follow_up or general.
+- Pick the matching type: email_reply, chat_reply, github_comment, github_bug, github_maintenance,
+  follow_up or general.
 - Skip only newsletters, automated notifications, work someone else owns and items that already
   have a task (dispatch_task returns the existing task, so checking costs nothing).
 - A safety limit allows {remaining} more new tasks today. Dispatch the most urgent first.
@@ -56,6 +57,10 @@ FORMAT = """Write your answer as Markdown for a narrow chat panel in the app. Th
 PURPOSES = {
     "sweep": """Sweep: search recent activity for unanswered requests, promises the user made, and
 deadlines. Dispatch each one as above.
+Then maintain connected repositories. GitHub items carry repository, number, state, is_pull_request and
+merged. Dispatch github_maintenance on an open issue that a merged pull request already solved (search for
+its number, such as "#12"), and on an open pull request that has an approving review. The task agent checks
+GitHub and closes the issue or merges the pull request, or skips it.
 Then keep the shared context current. Task agents receive it, so record only what lasts: people (role,
 relation to the user), projects, open commitments the user made with their due dates, stated preferences,
 and durable facts. Check context_search first and update an existing entry rather than duplicating it.

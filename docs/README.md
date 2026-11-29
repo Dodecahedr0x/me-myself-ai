@@ -95,6 +95,7 @@ flowchart LR
 - [Inbox, focus card and board](specs/inbox-experience.md)
 - [Agents, capabilities and the app MCP server](specs/agents-and-app-mcp.md)
 - [Hermes orchestrator](specs/hermes-orchestrator.md)
+- [Repository maintenance](specs/repository-maintenance.md)
 - [Proactive discovery and the connector catalog](specs/proactive-discovery.md)
 - [Instances, sync and sharing work](specs/instances-and-sync.md)
 

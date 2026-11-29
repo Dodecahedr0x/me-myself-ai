@@ -70,6 +70,7 @@ Every kind of work follows the same steps: Hermes dispatches it, an agent prepar
 | `chat_reply` | Slack, Discord, Telegram or social mention or DM | Conversation, linked items | `send_message` | Delivered message in the original thread |
 | `calendar` | Invitation, scheduling request | Calendars, thread | `respond_event`, `create_event` | Provider confirms the response or event |
 | `github_bug` | Bug report | Issue, repository, worktree | `create_issue`, `publish_branch`, `open_pr`, `comment` | As in [task execution](task-execution.md) |
+| `github_maintenance` | Open issue a merged PR solved, or an approved PR | Issue or PR, `read_github` | `close_issue`, `merge_pull_request` | GitHub confirms the close or merge. See [repository maintenance](repository-maintenance.md) |
 | `follow_up` | Promise or deadline | Source and related activity | Any of the above, chosen when it runs | The promised outcome |
 | `general` | User request or anything else | Granted per task by the user | None by default. Hermes or the user can add one. | The user closes it or the agent reports done |
 
@@ -120,7 +121,7 @@ Implemented and tested with fixtures (`tests/test_app_mcp.py`, `tests/test_worke
 - **Settings → Agents** shows Claude Code, Codex CLI and Hermes with Ready, Sign in needed, Not installed or Unsupported version. **Sign in** opens the interactive login in Terminal on macOS, or shows the command to run elsewhere. Settings stores which subscription Hermes uses.
 - Session tokens per role and task, with capabilities, expiry and revocation. Task runs get a session only while the service is running, and it is revoked when the run ends.
 - Tools: `list_tasks`, `read_task`, `search_activity`, `read_item`, `read_thread`, `list_projects`, `read_rules`, `dispatch_task`, `post_update`, `record_progress`, `ask_user`, `complete_task`, `skip_task`, `send_email`, `send_message`, `comment`.
-- Task types: `email_reply`, `chat_reply`, `github_comment`, `github_bug`, `follow_up`, `general`. Without a declared type, a task gets the send tool matching its source.
+- Task types: `email_reply`, `chat_reply`, `github_comment`, `github_bug`, `github_maintenance`, `follow_up`, `general`. Without a declared type, a task gets the send tool matching its source.
 - Action tools hand the exact text to the existing executor. In dry mode they return `pending_review` with the version the user approves. Under an authorizing rule they deliver once and return `sent`. An unknown outcome blocks resends.
 
 Verified live on macOS with Claude Code 2.1.330, Codex CLI 0.166.0 and Hermes 0.13.0, against a temporary workspace and a fixture email. No provider was written to.
