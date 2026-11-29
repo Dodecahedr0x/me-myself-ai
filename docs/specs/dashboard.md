@@ -18,7 +18,7 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
 
 ## Overview dashboard
 
-**Overview** is a dashboard: numbers first, a report on recent activity, and a chat with Hermes beside them. It replaces the Home layout's Orchestrator section and **Ask** dialog. Implemented in `ui/app.js` (`overview`, `renderOverview`).
+**Overview** is a dashboard: numbers first, a report on recent activity, charts of what blocks tasks and where they sit, and a chat with Hermes beside them. It replaces the Home layout's Orchestrator section and **Ask** dialog. Implemented in `ui/app.js` (`overview`, `renderOverview`).
 
 - **Layout.** Two columns: the dashboard on the left, the Hermes chat on the right. The chat is pinned to the window height so its message box stays visible while the left column scrolls. Under 1180 pixels the chat moves below the dashboard. The left column's sections stack when it is narrower than 820 pixels.
 - **Stats.** Need you (opens Inbox), In progress and Done in 7 days (open Tasks with that filter), Hermes started today against the daily safety limit (focuses the chat), and Events today (opens Activity). The setup card, when shown, sits above them.
@@ -27,7 +27,12 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
   - New tasks, Completed, Failed and Waiting for you. Completed and Failed count tasks whose last recorded event falls in the period. Waiting for you is the current Inbox count. Each number opens the matching list;
   - the five busiest sources (connection), projects and event kinds in the period.
   The report is computed in the browser from the activity log and tasks the app already sends. **Ask Hermes for a report** sends Hermes a plain prompt for the same period ("Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me."). Its answer arrives in the chat.
-- **Open tasks, suggestions, recent activity, connections, projects and style reviews** follow the report, as before. Open tasks lists up to eight tasks that need attention or are in progress, attention first.
+- **No task list.** Overview shows no task rows. Every number and bar opens the list it counts, in Inbox or Tasks. Implemented in `ui/app.js` (`blockersPanel`, `waitingPanel`, `projectsPanel`, `housekeeping`).
+- **What's blocking tasks.** Every task waiting on you, by blocker type: Awaiting approval (a proposal to review), Needs an answer (a question), Checkout or folder access (a question that needs a checkout chosen or a folder the agent cannot open), Failed, and Delivery uncertain. The headline counts them, a share bar shows the mix, and one labelled bar per type shows its count. Clicking a type opens the Inbox on its filter (Decision, Blocked or Failed) with the project filter cleared, so the Inbox shows the same tasks. When tasks failed, the three most common failure causes follow, grouped by the same first error line the Inbox's Auto-group uses. With nothing waiting, the panel says so.
+- **How long tasks wait on you.** The same waiting tasks bucketed by time since their last recorded event: under 1 hour, 1–24 hours, 1–7 days, over a week. The two older buckets are red when not empty. The headline is the longest wait.
+- **Tasks by project.** One stacked bar per project, on a shared scale, split into Failed, Needs you, In progress and Done in 7 days, with a legend and the total. Tasks without a project share a "No project" bar. Projects with the most unfinished tasks come first. After eight, the rest fold into one "N more projects" bar. Clicking a named project opens Tasks on All with that project filter.
+- **Small counts.** Suggested tasks (opens Tasks, where suggestions are listed), Style to review (Skills & style), Connections and Projects. Each opens its view.
+- Every chart has a text alternative and every bar its count on hover. Colors are never the only cue: each bar is labelled.
 - **Chat with Hermes.** The header shows Hermes' status (Idle, Answering…, Paused or Needs attention), when it last swept, **Sweep now** and **Pause**/**Resume**. A recorded error shows in a red strip. The thread shows the last 30 messages: yours on the right, Hermes' replies and digests rendered as Markdown with their task links and an action card per linked task ([message format and actions](hermes-orchestrator.md#message-format-and-actions)), and the app's own notices (such as "Hermes is not installed.") in amber. While Hermes is answering, a typing indicator shows and sending is disabled, because the service accepts one prompt at a time. Two quick prompts ("What's on my plate?", "What's stuck?") send a ready-made question. The message box sends with the button or **⌘↵**. Typed text survives the five-second refresh. The thread stays scrolled to the newest message unless you scrolled up to read.
 - Hermes still has no tool to send anything. A request for work in the chat becomes a dispatched task, and its writes go through review in dry mode.
 
@@ -37,6 +42,9 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
 - Switch the report period. The chart, numbers and lists change to that period, and the choice survives a reload. Hovering a bar shows its count.
 - Type in the chat, wait for a refresh, and the text is still there. Send with **⌘↵**. Your message appears, sending is disabled while Hermes answers, and the reply appears in the thread. With Hermes not installed, the reply is the app's notice and sending is available again.
 - **Ask Hermes for a report** sends the prompt for the selected period.
+- Overview lists no task rows. With the sample workspace, the blocker counts add up to the Inbox's All count, and clicking each type opens the Inbox on the filter that shows those tasks.
+- Tasks by project shows a bar per project whose segments match that project's failed, waiting, in-progress and recently done tasks. Clicking a project opens Tasks filtered to it.
+- With no tasks, the blocker and project panels show their empty states and the wait chart shows zero bars.
 - At 900 pixels wide every section is readable and the chat follows the dashboard.
 
 ## Settings
