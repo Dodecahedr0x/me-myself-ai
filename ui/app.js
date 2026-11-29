@@ -163,7 +163,9 @@ function taskActionNames(t) {
   return actions;
 }
 function answerChoices(t, detailed=false) {
-  if (t.status!=="question") return "";
+  // A review's alternatives are the other actions the agent considered: picking one replaces the proposal.
+  if (t.status==="review" && t.answer_choices?.length) detailed=false;
+  else if (t.status!=="question") return "";
   if (!t.answer_choices?.length || t.checkout_inaccessible) {
     if (detailed || !t.answer_choices && !t.checkout_inaccessible) return "";
     const attrs='data-id="'+esc(t.id)+'"';
@@ -177,7 +179,8 @@ function answerChoices(t, detailed=false) {
     const pick=button(choice.label,"pick-answer",null,"secondary",attrs);
     return detailed?'<div>'+pick+'<p>'+esc(choice.detail)+'</p></div>':pick;
   }).join("");
-  return '<div class="'+(detailed?"answer-details":"queue-answers")+'" role="group" aria-label="Suggested answers">'+choices+'</div>';
+  const label=t.status==="review"?"Instead of this proposal":"Suggested answers";
+  return '<div class="'+(detailed?"answer-details":"queue-answers")+'" role="group" aria-label="'+label+'">'+(t.status==="review"?'<span class="answers-label">Or instead:</span>':"")+choices+'</div>';
 }
 function rows(tasks) {
   return tasks.map(t=>{
@@ -1062,7 +1065,7 @@ function inboxDetail(t) {
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
   const proposal=t.status==="review" || present(t.draft) && t.status!=="done" ? proposalPreview(t) : "";
   return top+'<h2 class="detail-title">'+esc(t.title)+'</h2><div class="detail-status">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    inboxCallout(t)+inboxActions(t)+proposal+
+    inboxCallout(t)+inboxActions(t)+(t.status==="review"?answerChoices(t):"")+proposal+
     '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
 }

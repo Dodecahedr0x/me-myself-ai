@@ -29,13 +29,14 @@ TASK = "task"
 TASK_TYPES = {
     "email_reply": {"kind": "reply", "actions": ("send_email",)},
     "chat_reply": {"kind": "reply", "actions": ("send_message",)},
-    "github_comment": {"kind": "reply", "actions": ("comment",)},
+    "github_comment": {"kind": "reply", "actions": ("comment", "close")},
     "github_bug": {"kind": "bug", "actions": ()},
-    "follow_up": {"kind": "commitment", "actions": ("send_email", "send_message", "comment")},
+    "follow_up": {"kind": "commitment", "actions": ("send_email", "send_message", "comment", "close")},
     "general": {"kind": "task", "actions": ()},
 }
 # Which connection kinds each action tool can deliver to.
-ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "comment": {"github"}}
+ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "comment": {"github"},
+                  "close": {"github"}}
 REPLY_ACTIONS = tuple(ACTION_SOURCES)
 
 
@@ -101,6 +102,12 @@ def _schema(required=(), **properties):
 _S = {"type": "string"}
 _N = {"type": "integer", "minimum": 1, "maximum": 50}
 _IDS = {"type": "array", "items": {"type": "string"}, "maxItems": 12}
+MAX_CHOICES = 3
+MAX_CHOICE = 60
+_CHOICES = {"type": "array", "items": {"type": "string", "maxLength": MAX_CHOICE}, "maxItems": MAX_CHOICES}
+_ALTERNATIVES = (" When other actions are also reasonable, do not ask which to take: call this with your "
+                 "default and name up to three others in alternatives, short labels such as \"Leave it open\". "
+                 "The user approves the default or picks one of them.")
 
 # name: (roles, description, input schema)
 TOOLS = {
@@ -122,17 +129,25 @@ TOOLS = {
                               title=_S, body=_S, project=_S, evidence=_S)),
     "post_update": ({ORCHESTRATOR}, "Post an update for the user in the activity log.", _schema(["text"], text=_S)),
     "record_progress": ({TASK}, "Record a progress note on this task.", _schema(["note"], note=_S)),
-    "ask_user": ({TASK}, "Ask the user one specific question. The task waits for the answer.",
-                 _schema(["question"], question=_S)),
+    "ask_user": ({TASK}, "Ask the user one specific question the task cannot settle itself, such as a missing "
+                 "fact. Offer likely answers in choices. Never use it to ask which action to take: call your "
+                 "default action with alternatives instead. The task waits for the answer.",
+                 _schema(["question"], question=_S, choices=_CHOICES)),
     "complete_task": ({TASK}, "Finish this task with a local result.", _schema(["summary"], summary=_S)),
     "skip_task": ({TASK}, "Skip this task, for example because someone else owns it.",
                   _schema(["reason"], reason=_S)),
     "send_email": ({TASK}, "Send the exact email reply text to this task's source thread. "
-                   "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
+                   "The app decides whether it needs the user's review first." + _ALTERNATIVES,
+                   _schema(["text"], text=_S, alternatives=_CHOICES)),
     "send_message": ({TASK}, "Send the exact chat reply text to this task's source thread. "
-                     "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
+                     "The app decides whether it needs the user's review first." + _ALTERNATIVES,
+                     _schema(["text"], text=_S, alternatives=_CHOICES)),
     "comment": ({TASK}, "Post the exact comment text on this task's GitHub issue or pull request. "
-                "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
+                "The app decides whether it needs the user's review first." + _ALTERNATIVES,
+                _schema(["text"], text=_S, alternatives=_CHOICES)),
+    "close": ({TASK}, "Close this task's GitHub issue or pull request, posting the exact closing comment "
+              "first so the thread sees why. The app decides whether it needs the user's review first."
+              + _ALTERNATIVES, _schema(["text"], text=_S, alternatives=_CHOICES)),
 }
 # Shared context and schedules, curated by the orchestrator. See docs/specs/context-and-schedules.md.
 CONTEXT_TOOLS = tuple(name for name in context.TOOLS if name != "activity_recent")
@@ -145,6 +160,16 @@ def _text(args, key, limit=MAX_TEXT, empty=False):
     if not isinstance(value, str) or (not empty and not value.strip()) or len(value) > limit:
         raise Refused(f"Invalid {key}.")
     return value
+
+
+def _choices(args, key):
+    """Short answer labels offered to the user, as stored answer_choices."""
+    values = args.get(key) or []
+    if (not isinstance(values, list) or len(values) > MAX_CHOICES
+            or not all(isinstance(v, str) and v.strip() and len(v) <= MAX_CHOICE for v in values)):
+        raise Refused(f"Invalid {key}: up to {MAX_CHOICES} labels of at most {MAX_CHOICE} characters.")
+    labels = list(dict.fromkeys(" ".join(v.split()) for v in values))
+    return [dict(label=label, detail="", value=label) for label in labels]
 
 
 def _limit(args):
@@ -364,8 +389,10 @@ class Tools:
 
     def ask_user(self, session, args):
         question = _text(args, "question", 4000)
+        choices = _choices(args, "choices")
         t = self.own_task(session)
-        change = dict(status="question", question=question, decision_kind=t["kind"] or "decision",
+        change = dict(status="question", question=question, answer_choices=choices,
+                      decision_kind=t["kind"] or "decision",
                       reason="Waiting for your answer",
                       decision_id=_digest(t["project"], " ".join(question.casefold().split())))
         t = self._update(session, change, question)
@@ -388,6 +415,7 @@ class Tools:
 
     def _reply(self, session, args, action):
         text = _text(args, "text")
+        alternatives = _choices(args, "alternatives")
         with self.engine.dispatch_lock:
             with self.db.atomic():
                 t = self.own_task(session)
@@ -403,8 +431,9 @@ class Tools:
                     subject = "Re: " + subject
                 t = self._update(session, dict(
                     status="review", draft=text, subject=subject, account=e["raw"]["account"],
-                    destination=e["raw"]["destination"], operation="reply",
-                    categories=sorted({"reply", t["kind"]}), question="",
+                    destination=e["raw"]["destination"], operation="close" if action == "close" else "reply",
+                    categories=sorted({"close" if action == "close" else "reply", t["kind"]}), question="",
+                    answer_choices=alternatives,
                 ), "Agent proposed " + action)
                 version = t["version"]
                 automatic = self.engine.auto(t)
@@ -429,6 +458,9 @@ class Tools:
 
     def comment(self, session, args):
         return self._reply(session, args, "comment")
+
+    def close(self, session, args):
+        return self._reply(session, args, "close")
 
 
 def handle(tools, session, message):

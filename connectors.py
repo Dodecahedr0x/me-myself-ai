@@ -846,10 +846,15 @@ def github_request(conn, method, suffix, data=None):
     return result
 
 
-def send(conn, event, text):
-    """Submit once. Rejected means no delivery; any other failure may be ambiguous."""
+def send(conn, event, text, close=False):
+    """Submit once. Rejected means no delivery; any other failure may be ambiguous.
+
+    With close, a GitHub issue or pull request gets the text as its closing comment and is then closed.
+    """
     kind = conn["kind"]
     try:
+        if close and kind != "github":
+            raise Rejected("Only a GitHub issue or pull request can be closed.")
         config = validate(kind, conn["config"])
         secret = _transport_secret(conn, config)
         ctx = event["context"]
@@ -897,5 +902,13 @@ def send(conn, event, text):
         return f"Slack {result['channel']} / {result['ts']}"
     if kind == "github":
         result, _ = _gh(f"/repos/{repo}/issues/{number}/comments", secret, body={"body": text})
-        return result["html_url"]
+        if not close:
+            return result["html_url"]
+        try:
+            _http(f"https://api.github.com/repos/{repo}/issues/{number}", secret,
+                  body={"state": "closed"}, method="PATCH")
+        except Exception as exc:
+            # The comment is already posted, so this is never a clean rejection that allows a resend.
+            raise RuntimeError(f"Posted {result['html_url']} but closing {repo}#{number} failed.") from exc
+        return f"Closed {repo}#{number} with {result['html_url']}"
     return _mail_send(config, secret, event, text)

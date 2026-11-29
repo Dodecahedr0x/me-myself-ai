@@ -101,6 +101,7 @@ svg {display:inline-block;vertical-align:middle;flex-shrink:0}
 .row-mobile {display:none}
 .queue-answers {display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
 .queue-answers .btn {position:relative;z-index:1;padding:3px 8px;min-height:26px}
+.queue-answers .answers-label {align-self:center;font-size:12px;color:var(--muted);margin-right:2px}
 .answer-details {display:grid;gap:10px;margin-top:12px}
 .answer-details p {margin:3px 0 0;overflow-wrap:anywhere;color:var(--muted)}
 

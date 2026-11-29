@@ -526,8 +526,10 @@ def _codex_schema(role):
 MCP_NAME = "memyselfai"
 MCP_GUIDE = """The memyselfai tools read this task's own thread and record progress. To send a reply,
 call the send tool for this source with the exact text; the app decides whether the user must review it
-first and returns pending_review, sent, rejected or uncertain. Never resend after uncertain. Still return
-the JSON object at the end, with outcome draft and the same text if you submitted a reply."""
+first and returns pending_review, sent, rejected or uncertain. Never resend after uncertain. On GitHub you
+can also close the issue or pull request with a closing comment. When several actions are reasonable, do not
+ask the user which one: take the one you would defend as the default and list the others in alternatives.
+Still return the JSON object at the end, with outcome draft and the same text if you submitted a reply."""
 
 
 def _mcp_files(mcp, directory):

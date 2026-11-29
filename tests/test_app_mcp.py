@@ -225,6 +225,96 @@ class TaskAgentTests(Fixture):
         self.assertEqual(self.db.get("tasks", task)["status"], "skipped")
 
 
+class GithubCloseTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.github = dict(id="gh", kind="github", label="repo", config={"repository": "org/app"}, status="Connected")
+        self.db.put("connections", self.github)
+        self.pr = self.event(self.github, "14", "Old fix", "Superseded by #15.", destination="org/app#14",
+                             context={"repository": "org/app", "number": 14, "is_pull_request": True})
+
+    def test_github_task_can_close_and_email_task_cannot(self):
+        session = self.task_session(self.dispatch("github_comment", self.pr))
+        tools = {t["name"] for t in self.tools.visible(session)}
+        self.assertLessEqual({"comment", "close"}, tools)
+        email = self.task_session(self.dispatch())
+        self.assertNotIn("close", {t["name"] for t in self.tools.visible(email)})
+        self.assertTrue(self.call(email, "close", text="Done.")[1])
+
+    def test_dry_mode_close_is_reviewed_then_comments_and_closes(self):
+        task = self.dispatch("github_comment", self.pr)
+        session = self.task_session(task)
+        with patch.object(connectors, "_http") as http:
+            out, error = self.call(session, "close", text="Superseded by #15.",
+                                   alternatives=["Comment only", "Leave it open"])
+        self.assertFalse(error, out)
+        self.assertEqual(out["status"], "pending_review")
+        http.assert_not_called()
+        t = self.db.get("tasks", task)
+        self.assertEqual((t["operation"], t["draft"], t["destination"]), ("close", "Superseded by #15.", "org/app#14"))
+        self.assertEqual([c["label"] for c in t["answer_choices"]], ["Comment only", "Leave it open"])
+        self.assertIn("close", t["categories"])
+        calls = []
+
+        def api(url, token, params=None, body=None, method=None):
+            calls.append((url, body, method))
+            return ({"login": "me@example.com"} if url.endswith("/user") else {"html_url": "https://c/1"}), {}
+
+        with patch.object(connectors, "_http", side_effect=api), \
+                patch.object(connectors, "github_credential", return_value="token"):
+            self.engine.deliver(task, out["action_version"])
+        self.assertEqual(calls[1:], [
+            ("https://api.github.com/repos/org/app/issues/14/comments", {"body": "Superseded by #15."}, None),
+            ("https://api.github.com/repos/org/app/issues/14", {"state": "closed"}, "PATCH"),
+        ])
+        t = self.db.get("tasks", task)
+        self.assertEqual((t["status"], t["receipts"][-1]["operation"]), ("done", "close"))
+
+    def test_close_failing_after_the_comment_is_uncertain(self):
+        task = self.dispatch("github_comment", self.pr)
+        out, _ = self.call(self.task_session(task), "close", text="Superseded.")
+
+        def api(url, token, params=None, body=None, method=None):
+            if method == "PATCH":
+                raise TimeoutError("timed out")
+            return ({"login": "me@example.com"} if url.endswith("/user") else {"html_url": "https://c/1"}), {}
+
+        with patch.object(connectors, "_http", side_effect=api), \
+                patch.object(connectors, "github_credential", return_value="token"), self.assertRaises(ValueError):
+            self.engine.deliver(task, out["action_version"])
+        self.assertEqual(self.db.get("tasks", task)["status"], "uncertain")
+
+    def test_reply_rule_does_not_authorize_closing(self):
+        self.engine.action({"op": "settings", "dry": False})
+        self.engine.action({"op": "rule", "project": "A", "kind": "reply", "mode": "auto"})
+        task = self.dispatch("github_comment", self.pr)
+        with patch.object(connectors, "send") as send:
+            out, _ = self.call(self.task_session(task), "close", text="Superseded.")
+        self.assertEqual(out["status"], "pending_review")
+        send.assert_not_called()
+
+    def test_picking_an_alternative_replaces_the_proposal(self):
+        task = self.dispatch("github_comment", self.pr)
+        out, _ = self.call(self.task_session(task), "close", text="Superseded.", alternatives=["Comment only"])
+        with self.assertRaises(ValueError):
+            self.engine.action({"op": "answer", "id": task, "choice": 0, "version": out["action_version"] - 1})
+        with patch.object(connectors, "send") as send:
+            self.engine.action({"op": "answer", "id": task, "choice": 0, "version": out["action_version"]})
+        send.assert_not_called()
+        t = self.db.get("tasks", task)
+        self.assertEqual((t["status"], t["draft"]), ("queued", ""))
+        self.assertEqual(t["feedback"][-1]["answer"], "Comment only")
+        self.assertNotIn("answer_choices", t)
+
+    def test_alternatives_and_choices_are_validated(self):
+        session = self.task_session(self.dispatch("github_comment", self.pr))
+        self.assertTrue(self.call(session, "close", text="x", alternatives=["a", "b", "c", "d"])[1])
+        self.assertTrue(self.call(session, "comment", text="x", alternatives=["x" * 61])[1])
+        out, error = self.call(session, "ask_user", question="Which release?", choices=["1.2", "1.3"])
+        self.assertFalse(error, out)
+        self.assertEqual([c["value"] for c in self.db.get("tasks", session.task)["answer_choices"]], ["1.2", "1.3"])
+
+
 class EngineWiringTests(Fixture):
     def test_task_runs_get_a_scoped_session_only_with_a_running_server(self):
         task = self.dispatch()

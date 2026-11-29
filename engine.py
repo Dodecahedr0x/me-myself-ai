@@ -573,8 +573,9 @@ class Engine:
     def save(self, t, message, connection=""):
         if t["status"] not in TERMINAL | BUSY and self.scope.task(t):
             t.update(status="paused", reason="Paused by the workspace ignore list", draft="", question="")
-        if t["status"] != "question" or t.get("checkout_inaccessible"):
+        if t["status"] not in {"question", "review"} or t.get("checkout_inaccessible"):
             t.pop("answer_choices", None)
+        if t["status"] != "question" or t.get("checkout_inaccessible"):
             t.pop("question_context", None)
         t["version"] += 1
         self.db.put("tasks", t)
@@ -2607,7 +2608,7 @@ class Engine:
                 conn = self.db.get("connections", e["connection"]) if e else None
                 if t.get("operation") == "calendar_event":
                     conn = self.db.get("connections", t.get("google", ""))
-                elif t.get("operation", "reply") != "reply":
+                elif t.get("operation", "reply") not in {"reply", "close"}:
                     conn = self.db.get("connections", t.get("github", ""))
                 if self.scope.connection(conn) or self.scope.checkout(t.get("repository") or t.get("worktree")):
                     raise ValueError("This repository is ignored.")
@@ -2634,7 +2635,7 @@ class Engine:
                         if conn.get("workspace_profile")
                         else google_workspace.create_event(conn, t)
                     )
-                elif t.get("operation", "reply") == "reply":
+                elif t.get("operation", "reply") in {"reply", "close"}:
                     if e["raw"]["account"] != t["account"] or e["raw"]["destination"] != t["destination"]:
                         raise connectors.Rejected(
                             "Source no longer matches the account and destination preview."
@@ -2656,11 +2657,14 @@ class Engine:
                             raise connectors.Rejected(
                                 "Reporter notification must include the verified pull request."
                             )
-                    receipt = (
-                        workspace_bridge.reply(self.db.root, conn, e["raw"], t["draft"])
-                        if conn.get("workspace_profile")
-                        else connectors.send(conn, e["raw"], t["draft"])
-                    )
+                    if t.get("operation") == "close":
+                        receipt = connectors.send(conn, e["raw"], t["draft"], close=True)
+                    else:
+                        receipt = (
+                            workspace_bridge.reply(self.db.root, conn, e["raw"], t["draft"])
+                            if conn.get("workspace_profile")
+                            else connectors.send(conn, e["raw"], t["draft"])
+                        )
                 else:
                     receipt, milestones = bugflow.send(
                         t, conn, connectors.github_request, connectors.github_identity
@@ -2679,7 +2683,7 @@ class Engine:
         event = self.db.get("events", t.get("event", ""))
         connection_id = (
             (event["connection"] if event else "")
-            if t.get("operation", "reply") == "reply"
+            if t.get("operation", "reply") in {"reply", "close"}
             else t.get("google")
             if t.get("operation") == "calendar_event"
             else t.get("github", "")
@@ -3057,7 +3061,9 @@ class Engine:
                     t.pop("agent_retries", None)
                     self.save(t, "Retry requested")
                 else:
-                    if op == "answer" and t["status"] != "question":
+                    # A review's alternatives are answers too: picking one replaces the proposal.
+                    alternative = op == "answer" and t["status"] == "review" and "choice" in d and t.get("answer_choices")
+                    if op == "answer" and t["status"] != "question" and not alternative:
                         raise ValueError("Question has already been answered.")
                     if op == "answer" and ("version" in d or "choice" in d) and d.get("version") != t["version"]:
                         raise ValueError("The question changed. Open the latest question before answering.")
@@ -3118,13 +3124,15 @@ class Engine:
                         self.save(t, "Selected repository: " + text)
                         self.wake.set()
                         return
-                    entry = {"question": t["question"], "answer": text} if op == "answer" else {"text": text}
+                    question = ("Instead of the proposed " + t.get("operation", "reply") + ", what should happen?"
+                                if alternative else t["question"])
+                    entry = {"question": question, "answer": text} if op == "answer" else {"text": text}
                     if choice:
                         entry["detail"] = choice["detail"]
                     t["feedback"].append(entry)
                     t.update(status="queued", draft="", question="", due=0, new_feedback="" if choice else text)
                     self.save(t, text)
-                    if op == "answer" and t.get("decision_id"):
+                    if op == "answer" and t.get("decision_id") and not alternative:
                         for dependent in self.db.rows("tasks"):
                             if (
                                 dependent["status"] == "question"
