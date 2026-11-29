@@ -2520,9 +2520,10 @@ class Engine:
         if moved:
             update["base_moved"] = None
         update["partial_changes"] = False
-        if not bug and outcome in ("done", "draft") and github_issue and coding and t.get("changes"):
+        if not bug and outcome in ("done", "draft") and github_issue and location and t.get("changes"):
             # Finished edits for an open issue ship as a fix branch and PR, never as a silent "done" and
-            # never as an issue comment describing the PR. See task-execution.md.
+            # never as an issue comment describing the PR. Saved edits decide this, not the task's label:
+            # an agent may have relabeled it (say, "pull_request"). See task-execution.md.
             bug = True
             update["kind"] = "bug"
         if bug:
