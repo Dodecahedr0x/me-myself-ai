@@ -1,5 +1,6 @@
 """Run the desktop bug workflow with local Git and fixture provider transports."""
 
+import hashlib
 import subprocess
 import tempfile
 import unittest
@@ -150,6 +151,9 @@ class BugIntegrationTests(unittest.TestCase):
                 self.assertEqual(body["sha"], "newcommit")
                 return {"ref": body["ref"]}, {}
             if suffix == "/pulls":
+                if getattr(self, "pull_failure", None):
+                    failure, self.pull_failure = self.pull_failure, None
+                    raise failure
                 self.assertIn("Fixes #7", body["body"])
                 self.pr = dict(
                     state="open",
@@ -168,12 +172,18 @@ class BugIntegrationTests(unittest.TestCase):
                             user={"login":"fixture-coder"},
                             html_url=self.pr_url + "#pullrequestreview-1"), {}
             self.fail("Unexpected fixture write: " + suffix)
+        if suffix.startswith("/git/matching-refs/heads/"):
+            return ([{"ref": "refs/heads/" + self.branch}] if self.branch else []), {}
         reads = {
             "": {"full_name": "fixture/report", "default_branch": "main"},
             "/issues/7": {"state": "open", "assignees": []},
             "/git/ref/heads/main": {"object": {"sha": self.base}},
             "/git/commits/" + self.base: {"tree": {"sha": "oldtree"}},
             "/git/ref/heads/" + self.branch: {"object": {"sha": "newcommit"}},
+            "/git/commits/newcommit": dict(parents=[{"sha": self.base}], message="Empty report fails", tree={"sha": "newtree"}),
+            "/git/trees/oldtree": {"tree": [dict(path="report.py", mode="100644", type="blob", sha="old")]},
+            "/git/trees/newtree": {"tree": [dict(path="report.py", mode="100644", type="blob",
+                                                 sha=hashlib.sha1(f"blob {len(self.fixed)}\0{self.fixed}".encode()).hexdigest())]},
             "/pulls/8": self.pr,
             "/pulls/8/files": [dict(filename="report.py", status="modified", additions=1, deletions=1,
                                     patch="@@ -2 +2 @@\n-    return values[0]\n+    return sum(values)")],
@@ -206,7 +216,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.engine.sync(self.slack)
         self.engine.discover(self.key)
         self.assertEqual(self.row()["kind"], "bug")
-        for expected, count in [("create issue", 1), ("publish branch", 4), ("create pull request", 5)]:
+        for expected, count in [("create issue", 1), ("open pull request", 5)]:
             task = self.prepare(expected)
             if expected == "create issue":
                 self.assertEqual((Path(task["worktree"]) / "report.py").read_text(), self.fixed)
@@ -215,10 +225,10 @@ class BugIntegrationTests(unittest.TestCase):
             self.approve(task)
             self.assertEqual(len(self.writes), count)
             self.assertEqual(self.row()["status"], "queued")
-            if expected == "create pull request":
+            if expected == "open pull request":
                 self.engine.close()
                 self.engine = Engine(self.state_dir, lambda: self.now)
-                self.assertEqual(len(self.row()["receipts"]), 3)
+                self.assertEqual(len(self.row()["receipts"]), 2)
         notification = self.prepare("reply")
         self.assertEqual(notification["account"], "T01/U2")
         self.assertIn("C01", notification["destination"])
@@ -226,16 +236,44 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertIn(self.pr_url, notification["draft"])
         return notification
 
-    def test_four_approvals_complete_bug_and_notify_reporter(self):
+    def test_uncertain_pull_request_reuses_its_pushed_branch(self):
+        self.engine.sync(self.slack)
+        self.engine.discover(self.key)
+        self.approve(self.prepare("create issue"))
+        proposal = self.prepare("open pull request")
+        self.pull_failure = RuntimeError("Provider returned HTTP 502.")
+        with self.assertRaisesRegex(ValueError, "uncertain"):
+            self.engine.action(dict(op="approve", id=self.key, version=proposal["version"]))
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["issues", "trees", "commits", "refs", "pulls"])
+        # The user checks GitHub and finds no pull request: approving again opens it on the branch already pushed.
+        self.engine.action(dict(op="reconcile", id=self.key, version=self.row()["version"], delivered=False))
+        self.assertEqual(self.row()["status"], "review")
+        self.engine.action(dict(op="approve", id=self.key, version=self.row()["version"]))
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["issues", "trees", "commits", "refs", "pulls", "pulls"])
+        self.assertEqual((self.row()["milestones"]["pr"], self.row()["milestones"]["revision"]), (8, "newcommit"))
+
+    def test_uncertain_pull_request_recorded_as_delivered(self):
+        self.engine.sync(self.slack)
+        self.engine.discover(self.key)
+        self.approve(self.prepare("create issue"))
+        proposal = self.prepare("open pull request")
+        self.pull_failure = RuntimeError("Provider returned HTTP 502.")
+        with self.assertRaisesRegex(ValueError, "uncertain"):
+            self.engine.action(dict(op="approve", id=self.key, version=proposal["version"]))
+        self.engine.action(dict(op="reconcile", id=self.key, version=self.row()["version"], delivered=True, number=8))
+        m = self.row()["milestones"]
+        self.assertEqual((m["pr"], m["branch"], m["revision"], m["url"]), (8, self.branch, "newcommit", self.pr_url))
+
+    def test_three_approvals_complete_bug_and_notify_reporter(self):
         self.approve(self.run_to_notification())
         task = self.row()
         self.assertEqual(task["status"], "done")
         self.assertEqual(
             [r["operation"] for r in task["receipts"]],
-            ["create issue", "publish branch", "create pull request", "reply"],
+            ["create issue", "open pull request", "reply"],
         )
         self.assertEqual(
-            [r["connection"] for r in task["receipts"]], [self.github["id"]] * 3 + [self.slack["id"]]
+            [r["connection"] for r in task["receipts"]], [self.github["id"]] * 2 + [self.slack["id"]]
         )
         self.assertEqual(
             [p.rsplit("/", 1)[-1] for p, _ in self.writes],
@@ -254,8 +292,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.engine.close()
         self.engine = Engine(self.state_dir, lambda: self.now)
         self.engine.add_project(selfcheck.PROJECT, [str(self.repo)])
-        self.approve(self.prepare("publish branch"))
-        self.approve(self.prepare("create pull request"))
+        self.approve(self.prepare("open pull request"))
         review = self.prepare("submit PR review")
         self.assertEqual(review["destination"], self.pr_url)
         self.assertEqual(review["payload"]["commit_id"], "newcommit")
@@ -345,10 +382,9 @@ class BugIntegrationTests(unittest.TestCase):
         coded = dict(outcome="done", kind="coding", text="Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
         with patch("engine.worker.run_agent", return_value=coded):
-            branch = self.prepare("publish branch")
+            proposal = self.prepare("open pull request")
         self.assertEqual(self.row()["kind"], "bug")
-        self.approve(branch)
-        self.approve(self.prepare("create pull request"))
+        self.approve(proposal)
         self.engine.process(self.key)
         done = self.row()
         # The user wrote the issue, so the verified PR finishes it without a notice to themselves.
@@ -719,5 +755,5 @@ class BugIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflict"):
             self.engine.action(dict(op="approve", id=self.key, version=task["version"]))
         self.assertEqual(self.row()["status"], "failed")
-        self.assertEqual(len(self.row()["receipts"]), 3)
+        self.assertEqual(len(self.row()["receipts"]), 2)
         self.assertFalse(any(path == "/api/chat.postMessage" for path, _ in self.writes))

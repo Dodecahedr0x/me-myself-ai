@@ -1315,6 +1315,7 @@ function actionName(t) {
     case "calendar_event": return "Add “"+(t.calendar_payload?.summary||t.subject||"an event")+"” to your calendar";
     case "create issue": return "Open an issue in "+repo;
     case "publish branch": return "Push branch "+(data.branch||"")+" to "+repo;
+    case "open pull request":
     case "create pull request": return "Open a pull request in "+repo;
     case "submit PR review": return "Post a review comment on pull request "+(pr?"#"+pr:"");
     default: return titleCase(t.operation);
@@ -1323,6 +1324,7 @@ function actionName(t) {
 function actionSummary(t) {
   const data=structuredDraft(t)||{}, files=Array.isArray(data.files)?data.files.length:0;
   if (t.operation==="publish branch") return files+" changed file"+(files===1?"":"s")+": "+(data.message||"");
+  if (t.operation==="open pull request") return (data.pr?.title||"")+" · "+files+" changed file"+(files===1?"":"s");
   if (t.operation==="create pull request") return data.title||"";
   if (t.operation==="create issue") return t.title||"";
   return plain(t.draft).split("\n").find(line=>line.trim())||"";
@@ -1333,7 +1335,7 @@ function actionLinks(t) {
   if (t.operation==="submit PR review") links.push([t.destination,"Open the pull request"]);
   else if (t.milestones?.url) links.push([t.milestones.url,"Open the pull request"]);
   if (t.operation==="create pull request" && data.head) links.push([github+"/compare/"+encodeURIComponent(data.base)+"..."+encodeURIComponent(data.head),"See the changes on GitHub"]);
-  if (issue && repo && ["publish branch","create pull request","submit PR review"].includes(t.operation)) links.push([github+"/issues/"+issue,"Issue #"+issue]);
+  if (issue && repo && ["publish branch","open pull request","create pull request","submit PR review"].includes(t.operation)) links.push([github+"/issues/"+issue,"Issue #"+issue]);
   if ((t.operation||"reply")==="reply" && t.url) links.push([t.url,"Open the thread"]);
   const html=links.map(([url,label])=>sourceReference(url,label)).filter(Boolean).join(" ");
   return html?'<p class="action-links">'+html+'</p>':"";
@@ -1349,6 +1351,11 @@ function draftPreview(t) {
   if (t.operation==="publish branch" && Array.isArray(data?.files)) {
     const count=data.files.length+" changed file"+(data.files.length===1?"":"s");
     return facts([["Commit message",data.message],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],[count,data.files.map(f=>f.path).join("\n")]]);
+  }
+  if (t.operation==="open pull request" && data?.pr) {
+    const count=data.files.length+" changed file"+(data.files.length===1?"":"s");
+    return facts([["Title",data.pr.title],["Merges",data.branch+" into "+data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],[count,data.files.map(f=>f.path).join("\n")]])+
+      '<details><summary>Description</summary>'+quote(data.pr.body)+'</details>';
   }
   if (t.operation==="create pull request" && data?.head) return facts([["Title",data.title],["Merges",data.head+" into "+data.base]])+'<details><summary>Description</summary>'+quote(data.body)+'</details>';
   if (t.operation==="create issue") return facts([["Title",t.title]])+'<details><summary>Issue text</summary>'+quote(t.draft)+'</details>';
@@ -1757,7 +1764,7 @@ function handleAction(el) {
     case "feedback": if (t) openForm(action,action==="answer"?"Answer agent question":"Give task feedback",input("text",action==="answer"?"Your answer":"Feedback",{type:"textarea",required:true}),action==="answer"?"Submit answer":"Submit feedback",{id,version:t.version},action==="answer"?(t.question||t.title):t.title); return;
     case "pick-answer":
       void mutate({op:"answer",id,choice:Number(el.dataset.choice),version:Number(el.dataset.version)},"Answer recorded."); return;
-    case "reconcile": if (t) openForm(action,"Record delivery outcome",facts([["Operation",t.operation||"reply"],["Account",t.account],["Destination",t.destination],["Subject",t.subject],["Version",t.version]])+draftPreview(t)+selectField("outcome","Verified provider outcome",[["","Choose the verified outcome"],["yes","I verified it was delivered"],["no","I verified it was not delivered"]],"")+(["create issue","create pull request","submit PR review"].includes(t.operation)?input("number",t.operation==="submit PR review"?"GitHub review ID":t.operation==="create issue"?"Verified issue number":"Verified pull request number",{type:"number",help:"Required when recording a verified delivery."}):""),"Record outcome",{id,version:t.version},"Check the destination before recording the outcome of this version."); return;
+    case "reconcile": if (t) openForm(action,"Record delivery outcome",facts([["Operation",t.operation||"reply"],["Account",t.account],["Destination",t.destination],["Subject",t.subject],["Version",t.version]])+draftPreview(t)+selectField("outcome","Verified provider outcome",[["","Choose the verified outcome"],["yes","I verified it was delivered"],["no","I verified it was not delivered"]],"")+(["create issue","create pull request","open pull request","submit PR review"].includes(t.operation)?input("number",t.operation==="submit PR review"?"GitHub review ID":t.operation==="create issue"?"Verified issue number":"Verified pull request number",{type:"number",help:"Required when recording a verified delivery."}):""),"Record outcome",{id,version:t.version},"Check the destination before recording the outcome of this version."); return;
     case "skill": {
       const s=state.skills.find(k=>String(k.id)===id); if (!s) return;
       const previous=recent(state.skills.filter(x=>x.kind===s.kind&&Number(x.at)<Number(s.at)),"at")[0];

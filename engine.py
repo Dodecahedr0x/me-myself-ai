@@ -3019,13 +3019,16 @@ class Engine:
                         if t.get("operation") == "publish branch":
                             conn = self.db.get("connections", t["github"])
                             milestones = bugflow.reconcile_branch(t, conn, connectors.github_request)
-                        elif t.get("operation") in {"create issue", "create pull request"}:
+                        elif t.get("operation") in {"create issue", "create pull request", "open pull request"}:
                             number = int(d.get("number") or 0)
                             if number <= 0:
                                 raise ValueError("Enter the verified issue or pull request number.")
                             conn = self.db.get("connections", t["github"])
                             typ = "issue" if t["operation"] == "create issue" else "pr"
-                            milestones = {typ: number, "repository": conn["config"]["repository"]}
+                            if t["operation"] == "open pull request":
+                                # The pull request exists only on top of the reviewed branch.
+                                milestones = bugflow.reconcile_branch(t, conn, connectors.github_request)
+                            milestones.update({typ: number, "repository": conn["config"]["repository"]})
                             if typ == "pr":
                                 milestones["url"] = (
                                     f"https://github.com/{conn['config']['repository']}/pull/{number}"

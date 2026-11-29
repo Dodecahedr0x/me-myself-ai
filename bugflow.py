@@ -214,8 +214,20 @@ def verify_fix(t, conn, api):
 def reconcile_branch(t, conn, api):
     """Recover an uncertain ref write only if its parent and full tree match the preview."""
     p, repo = t["payload"], repo_name(conn)
-    if t["destination"] != repo + "/" + p["branch"]:
+    expected = repo if t["operation"] == "open pull request" else repo + "/" + p["branch"]
+    if t["destination"] != expected:
         raise Rejected("The repository differs from the reviewed destination.")
+    return _verify_branch(t, conn, api)
+
+
+def _remote_branch(conn, api, branch):
+    """The branch's ref when it already exists on GitHub, else None. Prefix matches are ignored."""
+    ref = "refs/heads/" + branch
+    return next((item for item in api(conn, "GET", "git/matching-refs/heads/" + branch) if item["ref"] == ref), None)
+
+
+def _verify_branch(t, conn, api):
+    p, repo = t["payload"], repo_name(conn)
     sha = api(conn, "GET", "git/ref/heads/" + p["branch"])["object"]["sha"]
     revision = api(conn, "GET", "git/commits/" + sha)
     if [item["sha"] for item in revision["parents"]] != [p["sha"]] or revision["message"] != p["message"]:
@@ -292,15 +304,13 @@ def prepare(t, event, conn, api, identity):
     if not _issue(conn, number, account, api):
         return dict(status="skipped", reason="Another person is assigned to this issue.")
     if not m.get("branch"):
+        # One approval pushes the fix branch and opens its pull request.
         data = _branch_data(t, conn, api, number)
-        preview = json.dumps(data, indent=2, ensure_ascii=False)
-        return action("publish branch", account, repo + "/" + data["branch"], data, preview)
+        data["pr"] = _pull_request(t, data["branch"], data["base"], number)
+        return action("open pull request", account, repo, data, json.dumps(data, indent=2, ensure_ascii=False))
     if not m.get("pr"):
-        data = dict(
-            head=m["branch"], base=m["base"], title=t["title"],
-            body=f"Fixes #{number}\n\n" + t["result"]
-            + verification(t.get("verification"), t.get("unverified") or ()),
-        )
+        # A branch pushed by an earlier build, or a pull request that failed after its branch was pushed.
+        data = _pull_request(t, m["branch"], m["base"], number)
         return action(
             "create pull request", account, repo, data, json.dumps(data, indent=2, ensure_ascii=False)
         )
@@ -309,6 +319,13 @@ def prepare(t, event, conn, api, identity):
             status="scheduled", due=time.time() + 45, reason="Waiting for GitHub to calculate mergeability"
         )
     return None
+
+
+def _pull_request(t, head, base, number):
+    return dict(
+        head=head, base=base, title=t["title"],
+        body=f"Fixes #{number}\n\n" + t["result"] + verification(t.get("verification"), t.get("unverified") or ()),
+    )
 
 
 def review_patch(t, conn, api):
@@ -352,7 +369,7 @@ def review_receipt(t, result):
 
 def send(t, conn, api, identity):
     p, op, repo = t["payload"], t["operation"], repo_name(conn)
-    if op not in ("create issue", "create pull request", "publish branch", "submit PR review"):
+    if op not in ("create issue", "open pull request", "create pull request", "publish branch", "submit PR review"):
         raise Rejected("Unknown GitHub operation.")
     target = repo + "/" + p["branch"] if op == "publish branch" else repo
     if op == "submit PR review":
@@ -365,7 +382,16 @@ def send(t, conn, api, identity):
             raise Rejected("The configured repository changed.")
         if op != "create issue" and not _issue(conn, p.get("issue") or m["issue"], t["account"], api):
             raise Rejected("Another person is assigned to this issue.")
-        if op == "publish branch":
+        pushed = None
+        if op == "open pull request":
+            pr = p["pr"]
+            if (pr["head"], pr["base"]) != (p["branch"], p["base"]) or not re.search(
+                    r"(?im)^fixes\s+#" + str(p["issue"]) + r"\s*$", pr["body"]):
+                raise Rejected("The pull request differs from the reviewed branch and issue.")
+            # A retry after a failed pull request reuses the branch it already pushed, if it is the reviewed one.
+            if _remote_branch(conn, api, p["branch"]):
+                pushed = _verify_branch(t, conn, api)
+        if op in ("publish branch", "open pull request") and not pushed:
             if _remote_base(conn, api) != (p["base"], p["sha"]):
                 raise Rejected("The default branch changed after preparation.")
             commit = api(conn, "GET", f"git/commits/{p['sha']}")
@@ -390,23 +416,32 @@ def send(t, conn, api, identity):
     if op == "submit PR review":
         result = api(conn, "POST", f"pulls/{m['pr']}/reviews", p)
         return review_receipt(t, result), {}
+    if op == "open pull request":
+        pushed = pushed or _push_branch(t, conn, api, commit)
+        result = api(conn, "POST", "pulls", p["pr"])
+        return result["html_url"], dict(pushed, pr=result["number"], url=result["html_url"])
     if op == "publish branch":
-        entries = [dict(f, type="blob") for f in p["files"]]
-        tree = api(conn, "POST", "git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
-        revision = api(
-            conn,
-            "POST",
-            "git/commits",
-            {"message": p["message"], "tree": tree["sha"], "parents": [p["sha"]]},
-        )
-        ref = api(conn, "POST", "git/refs", {"ref": "refs/heads/" + p["branch"], "sha": revision["sha"]})
-        return ref["ref"], dict(
-            branch=p["branch"],
-            base=p["base"],
-            issue=p["issue"],
-            revision=revision["sha"],
-            repository=repo,
-            github_account=t["account"],
-        )
+        return "refs/heads/" + p["branch"], _push_branch(t, conn, api, commit)
     result = api(conn, "POST", "pulls", p)
     return result["html_url"], dict(pr=result["number"], url=result["html_url"], repository=repo)
+
+
+def _push_branch(t, conn, api, commit):
+    p, repo = t["payload"], repo_name(conn)
+    entries = [dict(f, type="blob") for f in p["files"]]
+    tree = api(conn, "POST", "git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
+    revision = api(
+        conn,
+        "POST",
+        "git/commits",
+        {"message": p["message"], "tree": tree["sha"], "parents": [p["sha"]]},
+    )
+    api(conn, "POST", "git/refs", {"ref": "refs/heads/" + p["branch"], "sha": revision["sha"]})
+    return dict(
+        branch=p["branch"],
+        base=p["base"],
+        issue=p["issue"],
+        revision=revision["sha"],
+        repository=repo,
+        github_account=t["account"],
+    )
