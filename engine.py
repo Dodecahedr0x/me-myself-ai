@@ -624,6 +624,7 @@ class Engine:
             return dict(
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
+                app_version=os.environ.get("MEMYSELFAI_APP_VERSION", ""),
                 activity=activity,
                 activity_meta=activity_meta,
                 connections=[

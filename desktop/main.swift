@@ -294,6 +294,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         process.arguments = ["-I", "-B", resources.appendingPathComponent("launch_service.py").path, "--data", data]
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+        // The dashboard shows this under its logo. See docs/specs/app-updates.md.
+        env["MEMYSELFAI_APP_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         process.environment = env
         let output = Pipe()
         let life = Pipe()
