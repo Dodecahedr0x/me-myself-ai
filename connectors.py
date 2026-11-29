@@ -567,6 +567,32 @@ def github_own_open_issues(account):
     return list(found.values())
 
 
+def github_merge_candidates(account):
+    """Open, non-draft pull requests the account wrote or reviewed, in any repository.
+
+    Only the search hit; mergeflow.proposal decides whether each can be merged now.
+    See docs/specs/merge-ready-pull-requests.md."""
+    token = github_credential(account)
+    user = account["identity"]
+    found = {}
+    for role in ("author", "reviewed-by"):
+        response, _ = _gh(
+            "/search/issues",
+            token,
+            dict(q=f"is:open is:pr draft:false {role}:{user}", sort="updated", order="desc", per_page=100),
+        )
+        if response.get("incomplete_results"):
+            raise ValueError("GitHub returned incomplete search results.")
+        for row in response["items"]:
+            if "pull_request" not in row or type(row.get("number")) is not int or row["number"] < 1:
+                continue
+            repo = validate(
+                "github", {"repository": row["repository_url"].removeprefix("https://api.github.com/repos/")}
+            )["repository"]
+            found[(repo.casefold(), row["number"])] = dict(repo=repo, number=row["number"])
+    return list(found.values())
+
+
 def github_selected_issue(source, number):
     if type(number) is not int or number < 1:
         raise ValueError("Choose an open GitHub item.")
