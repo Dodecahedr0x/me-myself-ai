@@ -14,7 +14,9 @@ final class Updater {
 
     /// The status line shown in the menu bar menu.
     private(set) var line = ""
-    var onChange: ((String) -> Void)?
+    /// True while a check, download or install is in progress, so the toast knows when the outcome is in.
+    private(set) var working = false
+    var onChange: ((String, Bool) -> Void)?
     /// Called once the new bundle is in place. The app quits and the helper reopens it.
     var onInstalled: (() -> Void)?
 
@@ -57,7 +59,7 @@ final class Updater {
         }
         guard !busy else { return }
         busy = true
-        set("Version \(current) · checking for updates…")
+        set("Version \(current) · checking for updates…", working: true)
         Task {
             do {
                 try await update()
@@ -68,9 +70,10 @@ final class Updater {
         }
     }
 
-    private func set(_ text: String) {
+    private func set(_ text: String, working: Bool = false) {
         line = text
-        onChange?(text)
+        self.working = working
+        onChange?(text, working)
     }
 
     private static func allowed(_ url: URL) -> Bool {
@@ -139,7 +142,7 @@ final class Updater {
         guard Updater.allowed(asset.browser_download_url) else { throw Failure("unexpected download address") }
         let expected = try await digest(of: asset, in: release)
 
-        set("Downloading version \(version)…")
+        set("Downloading version \(version)…", working: true)
         let staging = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: bundle, create: true)
         defer { try? fm.removeItem(at: staging) }
         let (download, downloadResponse) = try await URLSession.shared.download(for: request(asset.browser_download_url))
@@ -149,7 +152,7 @@ final class Updater {
         let zip = staging.appendingPathComponent(asset.name)
         try fm.moveItem(at: download, to: zip)
 
-        set("Installing version \(version)…")
+        set("Installing version \(version)…", working: true)
         let fresh = try await Task.detached { () throws -> URL in
             guard try Updater.sha256(zip) == expected else { throw Failure("the download doesn't match its published hash") }
             let expanded = staging.appendingPathComponent("expanded")
@@ -169,7 +172,7 @@ final class Updater {
             return app
         }.value
         _ = try fm.replaceItemAt(bundle, withItemAt: fresh)
-        set("Restarting into version \(version)…")
+        set("Restarting into version \(version)…", working: true)
         relaunch()
         onInstalled?()
     }

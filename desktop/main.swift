@@ -22,6 +22,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     // Installed copies update themselves from GitHub releases. See app-updates.md.
     private var updater: Updater!
     private var updateItem: NSMenuItem!
+    private let toast = Toast()
     // Sleep is held for up to 25 seconds while the service hands work to a paired instance.
     private var powerPort: io_connect_t = 0
     private var powerNotify: IONotificationPortRef?
@@ -43,7 +44,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         updater = Updater()
         installMenus()
         installStatusItem()
-        updater.onChange = { [weak self] text in self?.updateItem.title = text }
+        updater.onChange = { [weak self] text, working in
+            guard let self = self else { return }
+            self.updateItem.title = text
+            // Only a check the user asked for shows a toast; it follows that check until it ends.
+            if self.toast.isShown { self.toast.show(text, working: working, over: self.window) }
+        }
         // Quit from the run loop, not from inside the updater's main-actor task. A quit that waits for the
         // service runs a nested event loop, and main-queue work (the service's exit) can't run inside a main-queue job.
         updater.onInstalled = { RunLoop.main.perform { NSApp.terminate(nil) } }
@@ -509,6 +515,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     @objc private func checkForUpdates() {
         updater.check()
+        toast.show(updater.line, working: updater.working, over: window)
     }
 
     @objc private func showDashboard() {
