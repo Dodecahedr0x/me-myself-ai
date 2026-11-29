@@ -4,7 +4,7 @@ const $ = selector => document.querySelector(selector);
 const esc = (value = "") => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plain = value => typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
 const titleCase = text => String(text ?? "").replace(/[_-]/g, " ").replace(/^./, c => c.toUpperCase());
-const viewNames = {inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
+const viewNames = {inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", learned:"Learned", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
 const paths = {
   ignore:'<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
   overview:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -12,6 +12,7 @@ const paths = {
   activity:'<path d="M2 12h5l3-7 4 14 3-7h5"/>', connections:'<path d="m9 15 6-6m-4-2 2-2a4.2 4.2 0 0 1 6 6l-3 3m-3 3-2 2a4.2 4.2 0 0 1-6-6l3-3"/>',
   projects:'<path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   policies:'<path d="M4 6h4m5 0h7M4 12h9m5 0h2M4 18h2m5 0h9"/><circle cx="10.5" cy="6" r="2.2"/><circle cx="15.5" cy="12" r="2.2"/><circle cx="8.5" cy="18" r="2.2"/>',
+  learned:'<path d="M12 3a6 6 0 0 0-3.5 10.9V17h7v-3.1A6 6 0 0 0 12 3Zm-2.5 17h5"/>',
   skills:'<path d="M3 5c4-1 6 0 9 2 3-2 5-3 9-2v14c-4-1-6 0-9 2-3-2-5-3-9-2Zm9 2v14"/>',
   settings:'<path d="m9.2 4 .7-2h4.2l.7 2 2 .9 2.1-.4 2.1 3.6-1.4 1.6.2 2.3 1.2 1.7-2.1 3.6-2-.3-2 1-.8 2h-4l-.8-2-2-1-2 .3-2.1-3.6 1.3-1.7.1-2.3-1.4-1.6L5.3 4.5l2 .4Z"/><circle cx="12" cy="11.5" r="3"/>',
   setup:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11"/><circle cx="5" cy="18" r="1.6"/>',
@@ -101,7 +102,7 @@ function shell(view) {
     (key==="inbox" && waiting?'<b class="badge" aria-label="'+waiting+' need you">'+waiting+'</b>':"")+'</a>';
   const who=providerNames[state.settings.provider]||"Choose an agent";
   const account='<a class="account" href="#settings?tab=agents" aria-label="Settings: '+esc(who)+'"><span class="avatar" aria-hidden="true">'+esc(who[0])+'</span><span><strong>'+esc(who)+'</strong><small>'+(loaded?(state.settings.dry?"Dry mode":"Live mode"):"Connecting…")+'</small></span>'+icon("chevron",14)+'</a>';
-  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small>'+(state.app_version?'<small class="brand-version">Version '+esc(state.app_version)+'</small>':"")+'</span></div><nav><div class="navgroup">'+["overview","inbox","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
+  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small>'+(state.app_version?'<small class="brand-version">Version '+esc(state.app_version)+'</small>':"")+'</span></div><nav><div class="navgroup">'+["overview","inbox","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","learned","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
   document.body.dataset.view=view;
   const buttons = {
     overview:["New task","task","add"], tasks:["New task","task","add"],
@@ -181,8 +182,8 @@ function answerChoices(t, detailed=false) {
 }
 function rows(tasks) {
   return tasks.map(t=>{
-    const branch=t.operation==="publish branch"&&structuredDraft(t);
-    const proposal=Array.isArray(branch?.files)?"Publish "+branch.files.length+" changed files: "+branch.message:t.draft;
+    const branch=t.operation==="publish branch"&&structuredDraft(t), outline=t.operation==="publish branch"&&t.draft_outline;
+    const proposal=Array.isArray(branch?.files)?"Publish "+branch.files.length+" changed files: "+branch.message:outline?"Publish "+outline.files+" changed files: "+outline.message:t.draft;
     const preview = (t.status==="review"?proposal:t.status==="question"?t.question:"") || t.result || t.reason || t.body || "";
     const shortcuts=taskActionNames(t).map(action=>{
       const [label,glyph,key]=taskShortcuts[action];
@@ -245,17 +246,43 @@ function connectionName(id) {
   const c=state.connections.find(c=>c.id===id);
   return c?(c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label):{"desktop:mac":"This Mac","desktop:claude":"Claude","desktop:chatgpt":"ChatGPT"}[id]||"Disconnected source";
 }
+// The server counts the log in 15-minute slots; the browser groups them into local hours and days.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+let reportData=null, reportFetched=0, reportLoading=false;
+const reportSince=()=>dayStart(reportPeriods[reportPeriod][1]-1);
+async function loadReport(force=false) {
+  const since=reportSince();
+  if (reportLoading || !force && reportData?.since===since && Date.now()-reportFetched<30000) return;
+  reportLoading=true;
+  try {
+    reportData=await request("/api/activity/report?since="+since); reportFetched=Date.now();
+    if (activeView==="overview") renderOverview();
+  } catch { /* the next poll retries */ }
+  finally { reportLoading=false; }
+  if (reportData?.since!==reportSince()) void loadReport();
+}
+function reportCount(from,to=Infinity) {
+  if (!reportData) return 0;
+  let n=0;
+  for (const [i,c] of Object.entries(reportData.counts)) { const at=reportData.since+Number(i)*reportData.slot; if (at>=from && at<to) n+=c; }
+  return n;
+}
+function tally(counts,label) {
+  const merged=new Map();
+  for (const [key,n] of Object.entries(counts||{})) { const name=label(key); if (name!=null) merged.set(name,(merged.get(name)||0)+n); }
+  return merged;
+}
 function activityReport() {
   const [label,days]=reportPeriods[reportPeriod], since=dayStart(days-1), events=lastEvents();
-  const inPeriod=state.activity.filter(a=>Number(a.at)>=since);
+  const data=reportData?.since===since?reportData:null;
   // Hourly bars for today, daily bars otherwise.
   const buckets=days===1?Array.from({length:24},(_,h)=>[since+h*3600,since+(h+1)*3600,String(h).padStart(2,"0")+":00"]):
     Array.from({length:days},(_,i)=>{const from=dayStart(days-1-i);return [from,dayStart(days-2-i),compactDate(from)];});
-  const counts=buckets.map(([from,to])=>inPeriod.filter(a=>Number(a.at)>=from && Number(a.at)<to).length);
+  const counts=buckets.map(([from,to])=>data?reportCount(from,to):0);
   const peak=Math.max(1,...counts);
   const bars=buckets.map(([,,name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" data-tip="'+esc(name+": "+counts[i]+(counts[i]===1?" event":" events"))+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("");
   const axis=[buckets[0][2],buckets[Math.floor(buckets.length/2)][2],buckets[buckets.length-1][2]];
-  const chart='<figure class="report-chart"><figcaption><strong>'+inPeriod.length+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
+  const chart='<figure class="report-chart"><figcaption><strong>'+(data?data.total:"…")+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
     '<ol class="bars" role="img" aria-label="'+esc("Events per "+(days===1?"hour":"day")+": "+buckets.map(([,,n],i)=>n+" "+counts[i]).join(", "))+'">'+bars+'</ol>'+
     '<div class="bar-axis" aria-hidden="true">'+axis.map(a=>'<span>'+esc(a)+'</span>').join("")+'</div></figure>';
   const touched=t=>(events.get(String(t.id))||Number(t.created||0))>=since;
@@ -265,10 +292,8 @@ function activityReport() {
     ["Failed",state.tasks.filter(t=>t.status==="failed" && touched(t)).length,"attention"],
     ["Waiting for you",state.tasks.filter(t=>inboxKind(t)).length,null],
   ].map(([name,n,f])=>'<div><dt>'+esc(name)+'</dt><dd>'+(f?'<button type="button" class="fact-link" data-action="filter" data-filter="'+f+'">'+n+'</button>':'<a class="fact-link" href="#inbox">'+n+'</a>')+'</dd></div>').join("");
-  const top=(key,name)=>{
-    const tally=new Map();
-    for (const a of inPeriod) { const k=key(a); if (k!=null) tally.set(k,(tally.get(k)||0)+1); }
-    const rows=[...tally].sort((a,b)=>b[1]-a[1]).slice(0,5);
+  const top=(counts,name)=>{
+    const rows=[...counts].sort((a,b)=>b[1]-a[1]).slice(0,5);
     return '<div class="report-list"><h3>'+esc(name)+'</h3>'+(rows.length?'<ol>'+rows.map(([k,n])=>'<li><span>'+esc(k)+'</span><b>'+n+'</b></li>').join("")+'</ol>':'<p class="empty">Nothing yet.</p>')+'</div>';
   };
   const periods='<div class="segmented" role="group" aria-label="Report period">'+Object.entries(reportPeriods).map(([key,[name]])=>
@@ -276,14 +301,14 @@ function activityReport() {
   const ask=button("Ask Hermes for a report","chat-report","review","secondary",state.orchestrator?.pending||chatSending?"disabled":"");
   return '<section class="block report"><div class="section-title"><h2>Activity report</h2><div class="entry-actions">'+periods+ask+'</div></div>'+
     '<div class="report-body">'+chart+'<dl class="report-facts">'+facts+'</dl></div>'+
-    '<div class="report-lists">'+top(a=>connectionName(a.connection),"By source")+top(a=>a.project||null,"By project")+top(a=>titleCase(a.kind),"By kind")+'</div></section>';
+    '<div class="report-lists">'+top(tally(data?.by_connection,connectionName),"By source")+top(tally(data?.by_project,k=>k||null),"By project")+top(tally(data?.by_kind,titleCase),"By kind")+'</div></section>';
 }
 function dashboardStats() {
   const events=lastEvents(), week=dayStart(6), o=state.orchestrator;
   const attention=state.tasks.filter(t=>inboxKind(t)).length;
   const progress=state.tasks.filter(t=>groups.progress.includes(t.status)).length;
   const done=state.tasks.filter(t=>t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week).length;
-  const today=state.activity.filter(a=>Number(a.at)>=dayStart()).length;
+  const today=reportData?reportCount(dayStart()):"–";
   const card=(cls,glyph,n,label,attrs)=>'<'+(attrs.startsWith("href")?'a':'button type="button"')+' class="stat '+cls+'" '+attrs+'><span class="stat-top">'+icon(glyph,22)+'<strong>'+n+'</strong></span><span>'+esc(label)+'</span></'+(attrs.startsWith("href")?'a':'button')+'>';
   return '<div class="stats dash-stats">'+card(attention?"attention":"","user",attention,"Need you",'href="#inbox"')+
     card("progress","working",progress,"In progress",'data-action="filter" data-filter="progress"')+
@@ -325,9 +350,16 @@ function chatActions(ids) {
       '<div class="chat-action-buttons">'+(primary?button(primary[1],primary[0],primary[2],"primary",id):"")+button("Open","chat-open-task",null,"quiet",id)+'</div></li>';
   }).join("")+'</ul>';
 }
+// The desktop app calls this when a notification is clicked. A task not loaded yet opens after the next refresh.
+// See docs/specs/dashboard.md#notifications.
+let notifiedTask="";
+window.openTaskFromNotification=id=>{
+  if (loaded && findTask(id)) { notifiedTask=""; openTaskFromChat(id); return; }
+  notifiedTask=String(id); void refresh();
+};
 function openTaskFromChat(id) {
   const t=findTask(id); if (!t) return;
-  if (!inboxKind(t)) { showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return; }
+  if (!inboxKind(t)) { handleAction({dataset:{action:"detail",id:String(t.id)}}); return; }
   inboxFilter="all";
   if (!inboxScoped(t)) { inboxProject=""; localStorage.setItem("inbox-project",""); }
   // The Inbox renders on hashchange, after this returns; select first so it opens on this task.
@@ -345,26 +377,95 @@ function overview() {
   return '<div class="dashboard dash-grid"><div class="dash-main"><div id="ov-top"></div><div id="ov-main"></div></div>'+
     '<aside class="dash-chat" id="ov-chat" aria-label="Chat with Hermes"><div id="ov-chat-head"></div><div class="chat-thread" id="ov-thread" aria-live="polite"></div><div id="ov-composer"></div></aside></div>';
 }
-function overviewMain() {
-  const ordered = recent(state.tasks.filter(t=>!["closed","paused"].includes(t.status)),"created");
-  const attention = ordered.filter(t=>groups.attention.includes(t.status));
-  const active = ordered.filter(t=>groups.progress.includes(t.status));
-  const queue = attention.length+active.length ? taskTable([...attention,...active].slice(0,8)) : empty(ordered.length?"Nothing open. Completed work is in Tasks.":"No tasks yet.");
-  const events = recent(state.activity,"at").slice(0,8);
-  const projects = state.projects.map(p=>{
-    const count = [...attention,...active].filter(t=>inProject(p.name,t.project)).length;
-    return entry("projects",p.name,[count+" open",p.repos?.length?p.repos.length+(p.repos.length===1?" repository":" repositories"):""].filter(Boolean).join(" · "),projectControls(p));
+// Dashboard panels: what blocks tasks, how long they wait, and where tasks sit by project.
+// See docs/specs/dashboard.md#overview-dashboard. No task rows: every number opens its list.
+const blockerTypes = [
+  ["approval","Awaiting approval","Waiting for you to approve a proposed write"],
+  ["answer","Needs an answer","The agent asked you a question"],
+  ["checkout","Checkout or folder access","The agent needs a checkout chosen or a folder it can open"],
+  ["failed","Failed","The agent stopped with an error"],
+  ["delivery","Delivery uncertain","A send may or may not have gone out"],
+];
+function blockerType(t) {
+  if (t.status==="failed") return "failed";
+  if (t.status==="uncertain") return "delivery";
+  if (t.status==="review") return "approval";
+  if (t.status==="question") return t.checkout_inaccessible||t.repository_question?"checkout":"answer";
+  return "";
+}
+const pct=(n,total)=>(total?n/total*100:0).toFixed(1)+"%";
+function meterRow(label,n,total,cls,attrs) {
+  const tag=attrs?'button type="button" '+attrs:'div';
+  return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+n)+'"><span class="meter-label"><i class="swatch '+cls+'"></i>'+esc(label)+'</span>'+
+    '<span class="meter-track" aria-hidden="true"><i class="'+cls+'" style="width:'+pct(n,total)+'"></i></span><b>'+n+'</b></'+tag.split(" ")[0]+'></li>';
+}
+function blockersPanel() {
+  const waiting=state.tasks.filter(t=>blockerType(t));
+  const by=Object.fromEntries(blockerTypes.map(([k])=>[k,waiting.filter(t=>blockerType(t)===k)]));
+  const peak=Math.max(1,...Object.values(by).map(l=>l.length));
+  const share='<div class="share-bar" role="img" aria-label="'+esc(blockerTypes.map(([k,name])=>name+" "+by[k].length).join(", "))+'">'+
+    blockerTypes.filter(([k])=>by[k].length).map(([k,name])=>'<i class="b-'+k+'" style="flex:'+by[k].length+'" title="'+esc(name+": "+by[k].length)+'"></i>').join("")+'</div>';
+  const rows=blockerTypes.map(([k,name,why])=>by[k].length?meterRow(name,by[k].length,peak,"b-"+k,'data-action="overview-blocker" data-filter="'+inboxKind(by[k][0])+'" aria-label="'+esc(by[k].length+" "+name+": "+why+". Open in Inbox")+'"'):"").join("");
+  const causes=new Map();
+  for (const t of by.failed) { const k=errorKey(t), c=causes.get(k)||[errorHead(t),0]; c[1]++; causes.set(k,c); }
+  const top=[...causes.values()].sort((a,b)=>b[1]-a[1]).slice(0,3);
+  const failures=top.length?'<div class="report-list"><h3>Top failure causes</h3><ol>'+top.map(([head,n])=>'<li><span title="'+esc(head)+'">'+esc(head)+'</span><b>'+n+'</b></li>').join("")+'</ol></div>':"";
+  const body=waiting.length?'<p class="panel-figure"><strong>'+waiting.length+'</strong> '+(waiting.length===1?"task is":"tasks are")+' waiting on you</p>'+share+'<ul class="meters">'+rows+'</ul>'+failures:
+    '<div class="panel-empty">'+icon("done",22)+'<p>Nothing is blocked. Agents keep working on their own.</p></div>';
+  return '<section class="block panel"><div class="section-title"><h2>What\'s blocking tasks</h2>'+link("Open Inbox","inbox")+'</div>'+body+'</section>';
+}
+function waitedFor(seconds) {
+  const m=Math.floor(seconds/60), h=Math.floor(m/60), d=Math.floor(h/24);
+  return d?d+(d===1?" day":" days"):h?h+"h":Math.max(m,1)+"m";
+}
+function waitingPanel() {
+  const events=lastEvents(), now=Date.now()/1000;
+  const ages=state.tasks.filter(t=>blockerType(t)).map(t=>now-(events.get(String(t.id))||Number(t.created||now)));
+  const buckets=[["Under 1 hour",0,3600],["1–24 hours",3600,86400],["1–7 days",86400,604800],["Over a week",604800,Infinity]];
+  const counts=buckets.map(([,lo,hi])=>ages.filter(a=>a>=lo && a<hi).length), peak=Math.max(1,...counts);
+  const oldest=ages.length?Math.max(...ages):0;
+  const bars='<ol class="bars short" role="img" aria-label="'+esc("Tasks waiting on you by time waited: "+buckets.map(([n],i)=>n+" "+counts[i]).join(", "))+'">'+
+    buckets.map(([name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" class="'+(i>=2&&counts[i]?"stale":"")+'" data-tip="'+esc(name+": "+counts[i])+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("")+'</ol>'+
+    '<div class="bar-axis even" aria-hidden="true">'+buckets.map(([n])=>'<span>'+esc(n)+'</span>').join("")+'</div>';
+  const head=ages.length?'<p class="panel-figure"><strong>'+esc(waitedFor(oldest))+'</strong> longest wait</p>':'<p class="panel-figure"><strong>0</strong> waiting</p>';
+  return '<section class="block panel"><div class="section-title"><h2>How long tasks wait on you</h2></div>'+head+bars+'</section>';
+}
+const projectSegments=[["failed","Failed",t=>t.status==="failed"],["attention","Needs you",t=>blockerType(t) && t.status!=="failed"],["progress","In progress",t=>groups.progress.includes(t.status)],["done","Done in 7 days",null]];
+function projectsPanel() {
+  const events=lastEvents(), week=dayStart(6);
+  const live=state.tasks.filter(t=>blockerType(t)||groups.progress.includes(t.status)||(t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week));
+  const tally=new Map();
+  for (const t of live) {
+    const name=t.project||"", row=tally.get(name)||{failed:0,attention:0,progress:0,done:0,total:0};
+    const seg=projectSegments.find(([,,test])=>test&&test(t))?.[0]||"done";
+    row[seg]++; row.total++; tally.set(name,row);
+  }
+  const sorted=[...tally].sort((a,b)=>(b[1].total-b[1].done)-(a[1].total-a[1].done)||b[1].total-a[1].total);
+  const shown=sorted.slice(0,8), rest=sorted.slice(8);
+  if (rest.length) { const other={failed:0,attention:0,progress:0,done:0,total:0}; for (const [,r] of rest) for (const k in other) other[k]+=r[k]; shown.push([null,other]); }
+  const peak=Math.max(1,...shown.map(([,r])=>r.total));
+  const legend='<ul class="legend" aria-hidden="true">'+projectSegments.map(([k,name])=>'<li><i class="swatch p-'+k+'"></i>'+esc(name)+'</li>').join("")+'</ul>';
+  const rows=shown.map(([name,r])=>{
+    const label=name===null?rest.length+" more projects":name||"No project";
+    const detail=projectSegments.filter(([k])=>r[k]).map(([k,n])=>r[k]+" "+n.toLowerCase()).join(", ");
+    const segs=projectSegments.filter(([k])=>r[k]).map(([k,n])=>'<i class="p-'+k+'" style="width:'+pct(r[k],peak)+'" title="'+esc(n+": "+r[k])+'"></i>').join("");
+    const attrs=name?'data-action="overview-project" data-project="'+esc(name)+'" aria-label="'+esc(label+": "+detail+". Open its tasks")+'"':"";
+    const tag=attrs?'button type="button" '+attrs:'div';
+    return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+detail)+'"><span class="meter-label">'+esc(label)+'</span><span class="meter-track stacked">'+segs+'</span><b>'+r.total+'</b></'+tag.split(" ")[0]+'></li>';
   }).join("");
-  const styleReviews = state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending")
-    .map(s=>'<button class="skill-row" data-action="skill" data-id="'+esc(s.id)+'"><span class="row-title"><strong>'+esc(s.body)+'</strong></span>'+icon("chevron",14)+'</button>').join("");
-  const manage = '<a class="btn secondary" href="#connections">Manage connections</a>';
-  return activityReport()+
-    '<section class="home-queue block"><div class="queue-heading"><h2>Open tasks</h2>'+button("Manage ignore list","ignorelist",null,"quiet")+link("All tasks","tasks")+'</div>'+queue+'</section>'+
-    taskSuggestions(false)+
-    '<div class="overview-grid">'+section("Recent activity",link("View log","activity"),events.length?timeline(events):empty("No activity yet."))+
-    '<div>'+section("Connections",manage,"")+
-    (projects?section("Projects",link("View all","projects"),projects):"")+
-    (styleReviews?section("Style to review",link("View all","skills"),styleReviews):"")+'</div></div>';
+  const body=shown.length?legend+'<ul class="meters projects">'+rows+'</ul>':'<div class="panel-empty">'+icon("projects",22)+'<p>No open or recent tasks yet.</p></div>';
+  return '<section class="block panel wide"><div class="section-title"><h2>Tasks by project</h2>'+link("Projects","projects")+'</div>'+body+'</section>';
+}
+function housekeeping() {
+  const suggestions=state.suggestions?.pending?.length||0;
+  const style=state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending").length;
+  const live=state.connections.length;
+  const tile=(href,glyph,n,label)=>'<a class="mini-stat" href="#'+href+'">'+icon(glyph,18)+'<strong>'+n+'</strong><span>'+esc(label)+'</span></a>';
+  return '<div class="mini-stats">'+tile("tasks","review",suggestions,suggestions===1?"Suggested task":"Suggested tasks")+tile("skills","skills",style,"Style to review")+
+    tile("connections","sync",live,live===1?"Connection":"Connections")+tile("projects","projects",state.projects.length,state.projects.length===1?"Project":"Projects")+'</div>';
+}
+function overviewMain() {
+  return activityReport()+'<div class="panel-grid">'+blockersPanel()+waitingPanel()+projectsPanel()+'</div>'+housekeeping();
 }
 function renderOverview() {
   if (!$("#ov-top")) return;
@@ -398,7 +499,7 @@ function selectOptions(values, current) {
   return values.map(([val,label])=>'<option value="'+esc(val)+'" '+(String(val)===String(current)?"selected":"")+'>'+esc(label)+'</option>').join("");
 }
 function projectSelect(id, value) {
-  const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...state.activity.map(a=>a.project),value].filter(Boolean))].sort();
+  const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...(state.activity_meta?.projects||[]),value].filter(Boolean))].sort();
   return '<select aria-label="Filter by project" id="'+id+'">'+selectOptions([["","All projects"],...names.map(n=>[n,n])],value)+'</select>';
 }
 function instanceSelect() {
@@ -431,15 +532,50 @@ function tasksPage() {
     (repo && !connected?button("Connect app repository","connect_app_repo",null,"quiet"):"")));
   return testing+'<div class="filters">'+searchInput("task-search",query,"Search tasks")+projectSelect("task-project",projectFilter)+instanceSelect()+button("Manage ignore list","ignorelist",null,"quiet")+'</div><div class="tabs">'+Object.entries(filters).map(([key,label])=>'<button type="button" data-action="filter" data-filter="'+key+'" aria-pressed="'+(filter===key)+'">'+label+'</button>').join("")+'</div><div id="task-list">'+taskList()+'</div>'+taskSuggestions();
 }
+// The Activity view reads the log from the server a page at a time, so the page never holds or draws it whole.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+let activityView={key:null,events:[],more:false,loading:false,requested:null}, activityTicket=0, activityTimer=null;
+function activityFilters() {
+  const params={};
+  if (activityQuery.trim()) params.q=activityQuery;
+  if (activityConnection) params.connection=activityConnection;
+  if (activityProject) params.projects=JSON.stringify([...new Set([activityProject,...state.projects.map(p=>p.name).filter(n=>inProject(activityProject,n))])]);
+  return new URLSearchParams(params).toString();
+}
+function drawActivity() { const list=$("#activity-list"); if (activeView==="activity" && list) setIfChanged(list,activityList()); }
+async function loadActivity(older=false) {
+  const key=activityFilters(), v=activityView;
+  if (older && (v.loading || !v.more || v.key!==key || !v.events.length)) return;
+  if (!older && v.loading && v.inflight===key) return;
+  const params=new URLSearchParams(key);
+  if (older) params.set("before",String(v.events[v.events.length-1].id));
+  const ticket=++activityTicket; v.inflight=key; v.loading=true;
+  if (older) drawActivity();
+  try {
+    const query=params.toString(), page=await request("/api/activity"+(query?"?"+query:""));
+    if (ticket!==activityTicket) return;
+    if (older) activityView={...v,events:[...v.events,...page.events],more:page.more};
+    else {
+      // A poll prepends what is new and keeps the older pages already shown.
+      const top=v.key===key && v.events.length?v.events[0].id:null, newer=top==null?page.events:page.events.filter(e=>e.id>top);
+      activityView=top==null || newer.length===page.events.length?{...v,key,events:page.events,more:page.more}:{...v,events:[...newer,...v.events]};
+    }
+  } catch(e) { if (ticket===activityTicket) notify(e.message); }
+  finally { if (ticket===activityTicket) { activityView.loading=false; drawActivity(); } }
+}
 function activityList() {
-  const term = activityQuery.trim().toLowerCase();
-  const items = recent(state.activity.filter(a=>(!activityConnection || a.connection===activityConnection)&&inProject(activityProject,a.project)&&[a.kind,a.detail,a.project].some(v=>plain(v).toLowerCase().includes(term))),"at");
-  return items.length?timeline(items):empty(activityConnection && !state.activity.some(a=>a.connection===activityConnection)?"No activity recorded for this connection.":state.activity.length?"No matching events.":"No activity yet.");
+  const key=activityFilters(), v=activityView;
+  if (v.requested!==key) { v.requested=key; setTimeout(()=>void loadActivity(),0); }
+  if (v.key==null) return empty("Loading activity…");
+  const stale=v.key!==key;
+  if (!v.events.length) return empty(stale?"Loading activity…":activityQuery.trim()||activityProject?"No matching events.":activityConnection?"No activity recorded for this connection.":"No activity yet.");
+  const more=v.more?'<div class="load-more">'+button(v.loading?"Loading…":"Show older events","activity-older",null,"secondary",v.loading?"disabled":"")+'</div>':"";
+  return '<div'+(stale?' aria-busy="true" class="loading-list"':'')+'>'+timeline(v.events)+more+'</div>';
 }
 function activityPage() {
   const choices = state.connections.map(c=>[c.id,c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label]);
   for (const [id,name] of [["desktop:mac","This Mac"],["desktop:claude","Claude"],["desktop:chatgpt","ChatGPT"]]) {
-    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity.some(a=>a.connection===id)) choices.push([id,name]);
+    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity_meta?.connections?.includes(id)) choices.push([id,name]);
   }
   if (activityConnection && !choices.some(([id])=>id===activityConnection)) choices.push([activityConnection,"Disconnected source"]);
   const connections = '<select aria-label="Filter by connection" id="activity-connection">'+selectOptions([["","All connections"],...choices],activityConnection)+'</select>';
@@ -571,6 +707,28 @@ function contextPage() {
     section("Schedules","",schedules||empty("No schedules yet. Ask for recurring work in a task, for example “every Friday, summarize open pull requests”."))+
     section("What agents know","",entries||empty("No context yet."));
 }
+// Every change to what agents know, newest first. See docs/specs/learning-from-interactions.md.
+let learnedAuthor = "";
+const learnedAuthors = {hermes:"Hermes", agent:"A task agent", user:"You"};
+const learnedVerbs = {learned:"learnt", updated:"updated", proposed:"proposed", approved:"approved", retired:"retired", restored:"restored", removed:"removed", declined:"declined", reverted:"reverted"};
+function learnedList() {
+  const rows=(state.learnings||[]).filter(r=>!learnedAuthor||r.author===learnedAuthor);
+  if (!rows.length) return empty(learnedAuthor?"Nothing learnt by "+learnedAuthors[learnedAuthor].toLowerCase()+" yet.":"Nothing learnt yet. Corrections, answers and messages to Hermes become lessons here.");
+  return rows.map(r=>{
+    const who=learnedAuthors[r.author]||titleCase(r.author);
+    const title=who+" "+(learnedVerbs[r.action]||r.action)+" · "+(r.target==="skill"?"":titleCase(r.kind)+" · ")+r.subject;
+    const text=r.action==="updated"?'<p class="learned-before"><span>Was</span> '+esc(r.before)+'</p><p><span>Now</span> '+esc(r.after)+'</p>':r.after?'<p>'+esc(r.after)+'</p>':"";
+    const from=(r.tasks||[]).map(t=>'<button type="button" class="text-link" data-action="detail" data-id="'+esc(t.id)+'">'+esc(t.title||"Task")+'</button>').join(", ");
+    const meta=[fullDate(r.at),r.project,r.reason].filter(Boolean).map(esc).join(" · ")+(from?' · From '+from:"");
+    const control=r.in_effect?button("Remove","learning_remove",null,"secondary",'data-id="'+esc(r.id)+'"'):"";
+    return '<div class="entry learned-entry"><div class="source-icon">'+icon("learned")+'</div><div class="entry-text"><strong>'+esc(title)+'</strong>'+text+'<small>'+meta+'</small></div><div class="entry-actions">'+control+'</div></div>';
+  }).join("");
+}
+function learnedPage() {
+  const pending=state.interactions_pending?'<div class="policy-note">'+icon("learned")+'<span>'+esc(state.interactions_pending===1?"1 of your recent interactions is waiting for Hermes to learn from it.":state.interactions_pending+" of your recent interactions are waiting for Hermes to learn from them.")+'</span></div>':"";
+  const authors='<select aria-label="Filter by who learnt it" id="learned-author">'+selectOptions([["","Everyone"],["hermes","Hermes"],["agent","Task agents"],["user","You"]],learnedAuthor)+'</select>';
+  return pending+'<div class="filters">'+authors+'</div><div id="learned-list">'+learnedList()+'</div>';
+}
 const modes = {auto:"Allow autonomous handling",review:"Require review",user:"Leave to me"};
 function policiesPage() {
   const ready = (state.handoffs||[]).map(h=>entry("shield",titleCase(h.kind)+" in "+h.project,
@@ -654,7 +812,7 @@ const settingsIntro={
   delivery:"Decide what may leave without you.",
   agents:"The command-line agents that prepare tasks and the orchestrator that dispatches them, on this instance.",
   instances:"Machines that share this workspace and its work.",
-  workspace:"Folder permissions, ignored work and sample data."
+  workspace:"Notifications, folder permissions, ignored work and sample data."
 };
 function settingsTab() {
   const tab=new URLSearchParams(location.hash.split("?")[1]).get("tab");
@@ -700,7 +858,9 @@ function instancesTab() {
 }
 function workspaceTab() {
   const ignored=[(state.ignorelist?.projects||[]).length+" projects",(state.ignorelist?.repositories||[]).length+" repositories"].join(" · ");
-  return entry("projects","Folder access","Check a repository folder or update its macOS permission.",button("Manage folder access","folder-access",null))+
+  const notify='<label class="switch"><input type="checkbox" name="set-notifications" '+(state.settings.notifications!==false?"checked":"")+'><span aria-hidden="true"></span>Notify me</label>';
+  return entry("inbox","Notifications","A macOS notification when a task newly needs you, and when a task the orchestrator started finishes. Click one to open its task.",notify)+
+    entry("projects","Folder access","Check a repository folder or update its macOS permission.",button("Manage folder access","folder-access",null))+
     entry("projects","Ignore list",ignored+" ignored",button("Edit ignore list","ignorelist",null))+
     entry("stack","Sample workspace","Add fixture tasks and activity to explore the app.",button("Load sample","demo",null));
 }
@@ -886,12 +1046,7 @@ function inboxPill(t) {
 }
 const kindGlyph={failed:"alert",decision:"question",blocked:"pause"};
 function lastEvents() {
-  const seen=new Map();
-  for (const a of state.activity) if (a.task!=null) {
-    const key=String(a.task);
-    if (!seen.has(key) || Number(a.at)>seen.get(key)) seen.set(key,Number(a.at));
-  }
-  return seen;
+  return new Map(Object.entries(state.activity_meta?.task_last||{}).map(([id,at])=>[id,Number(at)]));
 }
 function errorLine(t) {
   return plain(t.result||t.reason||"The agent stopped without a message.").split("\n").map(s=>s.trim()).find(Boolean)||"Unknown error";
@@ -998,14 +1153,34 @@ function eventGlyph(kind) {
   if (/start|created|discover|queued|retry/.test(k)) return ["play","good"];
   return ["settings","neutral"];
 }
+// A task's events load on their own when its timeline shows, and again when they are older than one poll.
+const taskEvents=new Map();
+function taskActivity(t) {
+  const id=String(t.id), cached=taskEvents.get(id);
+  if (!cached || !cached.loading && Date.now()-cached.fetched>4000) void loadTaskActivity(id);
+  return taskEvents.get(id);
+}
+async function loadTaskActivity(id) {
+  const previous=taskEvents.get(id);
+  taskEvents.set(id,{events:[],more:false,discovery:null,...previous,loading:true,fetched:previous?.fetched||0});
+  let page;
+  try { page=await request("/api/activity?task="+encodeURIComponent(id)); }
+  catch { page={...taskEvents.get(id)}; }
+  taskEvents.set(id,{...page,loading:false,fetched:Date.now()});
+  if (activeView==="inbox" && String(selectedTask)===id) renderInbox();
+  if (dialogState?.type==="detail" && String(dialogState.task.id)===id) { const panel=$("#panel-activity"); if (panel) panel.innerHTML=detailActivity(dialogState.task); }
+}
+const olderNote=a=>a.more?'<p class="section-note">Showing the latest '+a.events.length+' events. Older events are in the Activity view.</p>':"";
 function taskTimeline(t) {
-  const events=recent(state.activity.filter(a=>a.task!=null && String(a.task)===String(t.id)),"at").reverse();
+  const a=taskActivity(t);
+  if (a.loading && !a.fetched) return empty("Loading activity…");
+  const events=[...a.events].reverse();
   const steps=events.map(a=>{
     const [glyph,tone]=eventGlyph(a.kind);
     return '<li><span class="step-icon '+tone+'">'+icon(glyph,15)+'</span><div><strong>'+esc(titleCase(a.kind))+'</strong><p>'+esc(plain(a.detail))+'</p></div><time title="'+esc(fullDate(a.at))+'">'+esc(relativeDate(a.at))+'</time></li>';
   });
   if (inboxKind(t)) steps.push('<li><span class="step-icon wait">'+icon("user",15)+'</span><div><strong>Waiting for you</strong><p>'+esc(t.status==="review"?"Review the proposal before anything leaves.":t.status==="uncertain"?"Check the destination and record what happened.":t.status==="failed"?"Retry, or instruct the agent how to proceed.":"Answer to unblock the task.")+'</p></div></li>');
-  return steps.length?'<ol class="stepper">'+steps.join("")+'</ol>':empty("No activity recorded yet.");
+  return steps.length?olderNote(a)+'<ol class="stepper">'+steps.join("")+'</ol>':empty("No activity recorded yet.");
 }
 function inboxCallout(t) {
   const id=String(t.id), open=!collapsedCallouts.has(id);
@@ -1046,8 +1221,7 @@ function inboxDetail(t) {
   const chips='<div class="detail-chips"><span class="tag">'+sourceMark(name,15)+esc(repo||t.project||name)+'</span>'+(number?'<span class="tag">#'+esc(number)+'</span>':"")+(t.owner?'<span class="tag" title="Instance that owns this task">'+icon("stack",15)+'On '+esc(ownerLabel(t))+'</span>':"")+'</div>';
   const top='<div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button>'+chips+
     '<div class="detail-icons">'+(t.url?sourceReference(t.url,"Open source"):"")+'<button type="button" class="iconbtn plain" data-action="detail" '+'data-id="'+esc(t.id)+'" aria-label="Open full details" title="Open full details">'+icon("expand",17)+'</button></div></div>';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
-  const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
+  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const results=(present(t.result) && t.status!=="failed"?group("Result & evidence",quote(t.result)):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"")+
     (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
@@ -1062,7 +1236,7 @@ function inboxDetail(t) {
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
   const proposal=t.status==="review" || present(t.draft) && t.status!=="done" ? proposalPreview(t) : "";
   return top+'<h2 class="detail-title">'+esc(t.title)+'</h2><div class="detail-status">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    inboxCallout(t)+inboxActions(t)+proposal+
+    (t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+inboxCallout(t)+inboxActions(t)+proposal+
     '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
 }
@@ -1084,7 +1258,12 @@ const inboxSkeleton='<div class="inbox" id="inbox"><section class="inbox-list" a
 function renderInbox() {
   const {all,shown}=inboxTasks();
   if (selectedTask==null || !findTask(selectedTask)) selectedTask=shown[0]?.id ?? null;
-  const t=selectedTask!=null?findTask(selectedTask):null;
+  const summary=selectedTask!=null?findTask(selectedTask):null;
+  let t=summary && fullTask(summary);
+  if (summary && !t) {
+    t=summary;
+    loadFullTask(summary).then(()=>{ if (String(selectedTask)===String(summary.id)) renderInbox(); },()=>{});
+  }
   $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && !!t);
   setIfChanged($("#inbox-head"),inboxHead(all));
   setIfChanged($("#inbox-rows"),inboxList(shown));
@@ -1121,7 +1300,7 @@ async function retryGroup(key) {
   notify(done===members.length?done+" tasks queued for retry.":done+" of "+members.length+" tasks queued. Retry the rest one by one.");
   await refresh();
 }
-const pages = {inbox:()=>inboxSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
+const pages = {inbox:()=>inboxSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,learned:learnedPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
 function closeMenu() {
   document.body.classList.remove("menu-open"); $("#scrim").hidden=true;
   $(".menu-toggle")?.setAttribute("aria-expanded","false");
@@ -1150,6 +1329,7 @@ function render() {
   if (view==="overview") renderOverview();
   if (view==="settings") void loadAgents();
   if (view==="setup" || view==="overview") void loadSetup();
+  if (view==="overview") void loadReport();
   document.title=viewNames[view]+" · MeMyselfAI";
   if (switched) { closeMenu(); $("#main").scrollTop=0; window.scrollTo(0,0); }
 }
@@ -1177,6 +1357,9 @@ async function refresh() {
     const result=await request("/api/state");
     if (!Array.isArray(result.tasks)) throw new Error("The local service returned an incomplete workspace.");
     Object.assign(state,result); loaded=true; $("#network").hidden=true; render();
+    if (activeView==="activity") void loadActivity();
+    if (activeView==="overview") void loadReport();
+    if (notifiedTask && findTask(notifiedTask)) { const id=notifiedTask; notifiedTask=""; openTaskFromChat(id); }
     if (vpsActive() || !setupOpened) void loadSetup();
     if (dialogState?.type==="detail" || dialogState?.type==="review_proposal") {
       const fresh=state.tasks.find(t=>String(t.id)===String(dialogState.task.id));
@@ -1305,6 +1488,7 @@ function facts(items) {
 }
 function group(label,html) { return '<section class="detail-group"><h3>'+sourceMark(label)+'</h3>'+html+'</section>'; }
 function draftPreview(t) {
+  if (t.truncated?.includes("draft")) return '<p class="section-note" role="status">Loading the full proposal…</p>';
   if (t.operation==="submit PR review") return facts([["Review type","Comment"],["Commit",t.payload?.commit_id]])+quote(t.draft);
   if (t.operation==="calendar_event" && t.calendar_payload) {
     const event=t.calendar_payload;
@@ -1322,9 +1506,26 @@ function structuredDraft(t) {
 function branchPreview(t,data) {
   const files=data.files, count=files.length+" changed file"+(files.length===1?"":"s");
   const lines=text=>{ const n=plain(text).split("\n").length; return n+" line"+(n===1?"":"s"); };
+  const diffs=new Map((Array.isArray(data.diffs)?data.diffs:[]).map(d=>[d.path,d]));
+  const mode=f=>f.mode==="100755"?"executable (100755)":"regular file ("+esc(f.mode||"100644")+")";
+  const content=f=>'<details><summary>Full proposed content · '+lines(f.content)+' · '+mode(f)+'</summary>'+quote(f.content)+'</details>';
+  const file=f=>{
+    const d=diffs.get(f.path);
+    if (!d) return '<details><summary>'+esc(f.path)+' · '+lines(f.content)+'</summary>'+quote(f.content)+'</details>';
+    const label={added:"new file",modified:"modified",unchanged:"unchanged",binary:"current file is not text"}[d.status]||d.status;
+    const stats=d.status==="binary"?"":' · <span class="diff-add">+'+Number(d.additions)+'</span> <span class="diff-del">−'+Number(d.deletions)+'</span>';
+    const rows=Array.isArray(d.diff)?d.diff:[];
+    const note=d.truncated?'<p class="policy-note">Showing the first '+(rows.length-2)+' diff lines. The full proposed content is below.</p>':"";
+    return '<details class="diff-file"'+(rows.length-2<=80?" open":"")+'><summary>'+esc(f.path)+' · '+esc(label)+stats+(f.mode==="100755"?" · executable":"")+'</summary>'+
+      (rows.length?diffView(rows):"")+note+content(f)+'</details>';
+  };
   return '<p class="policy-note">Publishing writes to GitHub as '+esc(t.account||"your account")+', so it waits for your approval.</p>'+
-    facts([["Branch",data.branch],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],["Fixes issue",data.issue?"#"+data.issue:""],["Commit message",data.message]])+
-    group(count,files.map(f=>'<details><summary>'+esc(f.path)+' · '+lines(f.content)+'</summary>'+quote(f.content)+'</details>').join(""));
+    facts([["Repository",data.repository],["Branch",data.branch],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],["Fixes issue",data.issue?"#"+data.issue:""],["Commit message",data.message]])+
+    group(count,files.map(file).join(""));
+}
+function diffView(rows) {
+  const kind=(line,i)=>i<2?"diff-head":line.startsWith("@@")?"diff-hunk":line.startsWith("+")?"diff-add":line.startsWith("-")?"diff-del":line.startsWith("\\")?"diff-note":"diff-ctx";
+  return '<pre class="diff" aria-label="Unified diff">'+rows.map((line,i)=>'<span class="'+kind(line,i)+'">'+esc(line)+'</span>').join("")+'</pre>';
 }
 const present=v=>v!=null && v!=="" && (!Array.isArray(v)||v.length>0);
 function proposalPreview(t) {
@@ -1341,10 +1542,18 @@ function approvalButton(t) {
 function staleWarning(t,action) {
   return '<div id="stale" class="policy-note" hidden>This task changed. '+button("View latest",action,"sync","secondary",'data-id="'+esc(t.id)+'"')+'</div>';
 }
+function detailActivity(t) {
+  const a=taskActivity(t), history=taskHistory(t);
+  if (a.loading && !a.fetched) return empty("Loading activity…")+history;
+  return (a.events.length?olderNote(a)+timeline(a.events):"")+history || empty("No activity recorded yet.");
+}
+function taskHistory(t) {
+  return (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
+    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
+}
 function detailTask(t) {
   const id='data-id="'+esc(t.id)+'"';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
-  const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
+  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const context = (present(reason)?group("Why this surfaced",quote(reason)):"")+
     facts([...taskContext(t),["Local checkout",(t.origin?.repository || t.github_repository) && t.repository],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Worktree",t.worktree]])+
     (t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"")+
@@ -1355,8 +1564,6 @@ function detailTask(t) {
     (t.findings?.length?group("Test findings",t.findings.map(id=>button(findTask(id)?.title||id,"detail","tasks","secondary",'data-id="'+esc(id)+'"')).join("")):"")+
     (t.special==="app_finding" && t.milestones?.issue?group("GitHub",sourceReference("https://github.com/"+t.milestones.repository+"/issues/"+t.milestones.issue,"Issue #"+t.milestones.issue)+" "+sourceReference(t.milestones.url,"Pull request #"+t.milestones.pr)+" "+sourceReference(t.receipts.find(r=>r.operation==="submit PR review")?.receipt,"Posted review")):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"");
-  const history = (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
-    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
   const recovery = (Array.isArray(t.recovered)&&t.recovered.length)?group("Recovered tasks",t.recovered.map(id=>{
     const found=findTask(id); return found?button(found.title,"detail","tasks","secondary",'data-id="'+esc(found.id)+'"'):'<p>'+esc(id)+'</p>';
   }).join("")):"";
@@ -1371,7 +1578,7 @@ function detailTask(t) {
       (present(t.question)?group("Agent question",'<div class="markdown-body">'+taskMarkdown.render(t.question)+'</div>'+
         (t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"")+answerChoices(t,true)):"")+actionPreview+results+recovery],
     ["context","Why it surfaced & context",context],
-    ["activity","Task activity",(activity.length?timeline(activity):"")+history || empty("No activity recorded yet.")]
+    ["activity","Task activity",detailActivity(t)]
   ];
   return staleWarning(t,"detail")+
     '<div class="tabs task-tabs" role="tablist" aria-label="Task details">'+tabs.map(([key,label],i)=>
@@ -1554,9 +1761,33 @@ async function submitSignIn(form) {
   }
 }
 const findTask=id=>state.tasks.find(t=>String(t.id)===String(id));
-function handleAction(el) {
+// The poll carries a preview of each task's long text (listed in `truncated`); opening a task reads it in full.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+const fullTasks=new Map();
+const taskSignature=t=>JSON.stringify(findTask(t.id)||t);
+function fullTask(t) {
+  if (!t?.truncated?.length) return t;
+  const hit=fullTasks.get(String(t.id));
+  return hit?.task && hit.signature===JSON.stringify(t) ? hit.task : null;
+}
+function loadFullTask(t) {
+  const id=String(t.id), signature=JSON.stringify(t), cached=fullTasks.get(id);
+  if (cached?.signature===signature) return cached.task?Promise.resolve(cached.task):cached.promise;
+  const promise=request("/api/task?id="+encodeURIComponent(id)).then(
+    task=>{ if (fullTasks.get(id)?.promise===promise) fullTasks.set(id,{signature,task}); return task; },
+    e=>{ if (fullTasks.get(id)?.promise===promise) fullTasks.delete(id); throw e; });
+  fullTasks.set(id,{signature,promise});
+  return promise;
+}
+// Dialogs that show a task's text or approve its version wait for the full task.
+const fullTextActions=new Set(["detail","review_proposal","answer","feedback","reconcile"]);
+function handleAction(el, loaded=null) {
   const {action,id,kind,project}=el.dataset;
-  const t=id?findTask(id):null;
+  const summary=id?findTask(id):null;
+  if (summary && !loaded && fullTextActions.has(action) && !fullTask(summary)) {
+    loadFullTask(summary).then(full=>handleAction(el,full),e=>notify(e.message)); return;
+  }
+  const t=loaded || (summary && fullTask(summary)) || summary;
   const selectedProject=projectFilter||state.projects[0]?.name||"";
   switch(action) {
     case "menu": document.body.classList.add("menu-open"); $("#scrim").hidden=false; el.setAttribute("aria-expanded","true"); $("#sidebar nav a")?.focus(); return;
@@ -1602,6 +1833,8 @@ function handleAction(el) {
     case "check-folder": void checkFolder(el); return;
     case "open-folder-settings":
       void request("/api/action",{op:"open_folder_settings"}).catch(e=>showError(e.message)); return;
+    case "overview-blocker": inboxFilter=el.dataset.filter||"all"; inboxProject=""; localStorage.setItem("inbox-project",""); selectedTask=null; inboxNarrowOpen=false; location.hash="inbox"; return;
+    case "overview-project": filter="all"; projectFilter=el.dataset.project; query=""; location.hash="tasks"; return;
     case "filter": filter=el.dataset.filter; if (activeView!=="tasks") {projectFilter="";query="";location.hash="tasks";} else render(); return;
     case "reload": void getSchemas(); void refresh(); return;
     case "project-details": {
@@ -1653,7 +1886,7 @@ function handleAction(el) {
     }
     case "agents": void loadAgents(true); return;
     case "orchestrator-ask": openForm("orchestrator_prompt","Ask the orchestrator",input("text","Message",{type:"textarea",required:true,placeholder:"What's on my plate this week?"}),"Send",{},"The orchestrator reads your connected accounts through MeMyselfAI and can start tasks. Anything it prepares to send still needs your approval in dry mode."); return;
-    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); return;
+    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); void loadReport(true); return;
     case "chat-report": void sendChat(reportPrompt()); return;
     case "chat-quick": void sendChat(el.dataset.text); return;
     case "chat-focus": $("#chat-text")?.focus(); return;
@@ -1705,12 +1938,13 @@ function handleAction(el) {
     case "review_proposal":
       if (!t) return;
       if (t.status==="review") {
-        showDialog(action,t.title,staleWarning(t,action)+proposalPreview(t),{task:t,signature:JSON.stringify(t)},
+        showDialog(action,t.title,staleWarning(t,action)+proposalPreview(t),{task:t,signature:taskSignature(t)},
           '<div class="dialog-footer">'+button("Cancel","close",null,"quiet")+approvalButton(t)+'</div>');
         return;
       }
       // A refreshed proposal may already have moved to another state.
-    case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return;
+    case "activity-older": void loadActivity(true); return;
+    case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:taskSignature(t)}); return;
     case "pick-checkout":
       void answerWithFolder(id,Number(el.dataset.version)); return;
     case "answer":
@@ -1748,6 +1982,7 @@ function handleAction(el) {
     case "schedule_cancel": void mutate({op:action,id},"Schedule cancelled."); return;
     case "context_retire": void mutate({op:action,id},"Context retired. Agents will no longer receive it."); return;
     case "context_restore": void mutate({op:action,id},"Context restored."); return;
+    case "learning_remove": void mutate({op:action,id},"Removed. Agents will no longer use it."); return;
     case "handoff": void mutate({op:"rule",project,kind,mode:"auto"},"Autonomous handling allowed. Dry mode still applies while it is on."); return;
     case "sync": void mutate({op:action},"Source sync requested."); return;
   }
@@ -1804,7 +2039,7 @@ document.addEventListener("input",event=>{
   if (el.id==="chat-text") chatDraft=el.value;
   if (el.id==="instruct-text") inboxDrafts.set(el.form.dataset.id,el.value);
   if (el.id==="task-search") {query=el.value;setIfChanged($("#task-list"),taskList());}
-  if (el.id==="activity-search") {activityQuery=el.value;setIfChanged($("#activity-list"),activityList());}
+  if (el.id==="activity-search") {activityQuery=el.value;clearTimeout(activityTimer);activityTimer=setTimeout(drawActivity,250);}
   if (el.closest("#editor")) rememberForm();
 });
 document.addEventListener("change",event=>{
@@ -1820,6 +2055,7 @@ document.addEventListener("change",event=>{
   if (event.target.id==="task-project") {projectFilter=event.target.value;setIfChanged($("#task-list"),taskList());}
   if (event.target.id==="task-instance") {instanceFilter=event.target.value;setIfChanged($("#task-list"),taskList());}
   if (event.target.id==="activity-connection") location.hash = event.target.value?"activity?connection="+encodeURIComponent(event.target.value):"activity";
+  if (event.target.id==="learned-author") {learnedAuthor=event.target.value;setIfChanged($("#learned-list"),learnedList());}
   if (event.target.id==="activity-project") {activityProject=event.target.value;setIfChanged($("#activity-list"),activityList());}
   if (event.target.closest("#editor")) rememberForm();
   if (event.target.name?.startsWith("set-")) settingChanged(event.target);
@@ -1835,7 +2071,8 @@ function settingChanged(el) {
   if (key==="subscription") payload.orchestrator_subscription=value;
   if (key==="preference") payload.preference=value;
   if (key==="slots") payload.slots=Number(value||0);
-  const said={dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved."}[key];
+  if (key==="notifications") payload.notifications=el.checked;
+  const said={notifications:el.checked?"Notifications on.":"Notifications off.",dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved."}[key];
   void mutate(payload,said).then(()=>{
     $("#main").rendered=null; render(); // Puts a control back to the saved value if the save failed.
     if (key==="provider"||key==="subscription") { agentsChecked=0; void loadAgents(true); }

@@ -1,3 +1,4 @@
+import json
 import concurrent.futures
 import tempfile
 import unittest
@@ -86,6 +87,27 @@ class EngineTests(unittest.TestCase):
         self.assertCountEqual(kinds(a["id"]), ["Activity read", "Legacy discovery"])
         self.assertCountEqual(kinds(b["id"]), ["Activity read", "Connection"])
         self.assertIn("General", kinds(""))
+
+    def test_state_sends_task_previews_and_task_view_sends_full_text(self):
+        long = "x" * 1000
+        self.db.put("tasks", dict(id="big", title="Big", status="review", created=self.now, body=long, draft=long,
+                                  changes=[{"path": "a", "text": long}], discarded=[long],
+                                  payload={"commit_id": "abc", "body": long}, version=3, receipts=[]))
+        shown = next(t for t in self.engine.state()["tasks"] if t["id"] == "big")
+        self.assertEqual(shown["body"], long[:400])
+        self.assertEqual(shown["truncated"], ["body", "draft"])
+        self.assertEqual(shown["payload"], {"commit_id": "abc"})
+        self.assertNotIn("changes", shown)
+        self.assertNotIn("discarded", shown)
+        full = self.engine.task_view("big")
+        self.assertEqual((full["body"], full["draft"], full["version"]), (long, long, 3))
+        self.assertNotIn("truncated", full)
+        self.assertIsNone(self.engine.task_view("missing"))
+        branch = json.dumps({"message": "Fix stall", "files": [{"path": f"f{i}", "text": long} for i in range(3)]})
+        self.db.put("tasks", dict(id="branch", title="Branch", status="review", created=self.now, draft=branch,
+                                  operation="publish branch", version=1, receipts=[]))
+        shown = next(t for t in self.engine.state()["tasks"] if t["id"] == "branch")
+        self.assertEqual(shown["draft_outline"], {"files": 3, "message": "Fix stall"})
 
     def test_dashboard_uses_triggering_event_for_task_origin(self):
         github = dict(self.conn, id="repo", kind="github", config={"repository": "org/client"})
@@ -244,13 +266,17 @@ class EngineTests(unittest.TestCase):
 
         with (
             patch(
-                "engine.connectors.github_request", return_value={"title": "Export fix", "state": "open"}
+                "engine.connectors.github_request",
+                return_value={"title": "Export fix", "state": "open",
+                              "html_url": "https://github.com/owner/project/issues/17"},
             ) as read,
             patch("engine.worker.run_agent", side_effect=agent),
             patch("engine.connectors.send") as send,
         ):
             self.engine.process(key)
-            read.assert_called_once_with(source, "GET", "issues/17")
+            self.assertEqual(read.call_args_list[0].args, (source, "GET", "issues/17"))
+            # The issue is read once; its linked pull requests come from the timeline.
+            self.assertEqual([c.args[2] for c in read.call_args_list], ["issues/17", "issues/17/timeline"])
             send.assert_not_called()
         self.assertEqual(self.db.get("tasks", key)["status"], "review")
 
@@ -315,6 +341,45 @@ class EngineTests(unittest.TestCase):
             self.assertIn("verification_unavailable", run.call_args_list[1].args[1])
         # The fallback happens once: a second request for a Mac is not acted on again.
         self.assertEqual(self.db.get("tasks", task["id"])["status"], "question")
+
+    def test_question_about_where_a_fix_lives_is_answered_from_evidence(self):
+        source = dict(id="repo", kind="github", label="Project repo", config={"repository": "owner/project"})
+        self.db.put("connections", source)
+        self.engine.new_task("Fix export", "A", "Export drops rows.", kind="bug", status="review",
+                             milestones=dict(issue=1, repository="owner/project", branch="fix/export",
+                                             url="https://github.com/owner/project/pull/7"))
+        task = self.engine.new_task("Close owner/project#1 once fixed", "A", "Close owner/project#1 when the fix is in.")
+        timeline = [
+            dict(event="labeled"),
+            dict(event="cross-referenced", source=dict(issue=dict(
+                title="Fix export", html_url="https://github.com/owner/project/pull/7", state="open",
+                pull_request=dict(merged_at=None)))),
+        ]
+        seen = []
+
+        def agent(role, payload, model, workdir):
+            seen.append(payload)
+            if len(seen) == 1:
+                return dict(outcome="question", kind="task", commitments=[],
+                            text="Which PR has the fix for #1, and is it merged, or is the branch only on another machine?")
+            return dict(outcome="done", kind="task", commitments=[],
+                        text="The fix for #1 is in pull request 7, still open, so #1 stays open.")
+
+        def github(conn, method, endpoint, data=None):
+            return timeline if endpoint.endswith("/timeline") else {"state": "open"}
+
+        with (patch("engine.connectors.github_request", side_effect=github),
+              patch("engine.worker.run_agent", side_effect=agent)):
+            self.engine.process(task["id"])
+        fixes = seen[0]["issue_fixes"]
+        self.assertEqual((fixes[0]["issue"], fixes[0]["state"]), ("owner/project#1", "open"))
+        self.assertEqual(fixes[0]["pull_requests"], [dict(
+            title="Fix export", url="https://github.com/owner/project/pull/7", state="open", merged=False)])
+        self.assertEqual((fixes[0]["app_tasks"][0]["branch"], fixes[0]["app_tasks"][0]["pull_request"]),
+                         ("fix/export", "https://github.com/owner/project/pull/7"))
+        self.assertIn("Which PR", seen[1]["state_question"]["asked"])
+        row = self.db.get("tasks", task["id"])
+        self.assertEqual((row["status"], row["question"]), ("done", ""))
 
     def test_feedback_retires_preview(self):
         t = self.draft()
@@ -452,6 +517,92 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(file.read_text(), "")
         self.engine.action(dict(op="accept_skill", id=rev["id"]))
         self.assertEqual(file.read_text(), "Lead with the answer")
+
+
+class OwnOpenPullRequestTests(unittest.TestCase):
+    """Every open PR the user wrote keeps an open task. See task-workflow.md, US-45."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.now = 1_800_000_000
+        self.engine = Engine(self.directory.name, lambda: self.now)
+        self.addCleanup(self.engine.close)
+        self.db = self.engine.db
+        self.engine.add_project("A", "")
+        self.conn = dict(id="gh", kind="slack", label="A", config={}, status="Connected")
+        self.db.put("connections", self.conn)
+
+    def pr(self, number, key=None, authored=True, state="open", when=None):
+        raw = dict(key=key or f"issue:org/repo:{number}", timestamp=when or self.now, title=f"PR {number}",
+                   body="Discovery skips the user's own open pull request.", destination=f"org/repo#{number}",
+                   account="me", authored=authored, owned=False, url="",
+                   context=dict(repository="org/repo", number=number, state=state, is_pull_request=True))
+        self.engine.ingest(self.conn, raw)
+        return digest("gh", raw["key"])
+
+    def discover(self, key):
+        skip = dict(relevant=False, owned=False, title="Skip: own open PR", reason="Nothing to do", kind="pull_request")
+        with patch("engine.worker.run_agent", return_value=skip):
+            self.engine.discover(key)
+        return self.db.get("tasks", key)
+
+    def test_discovery_cannot_skip_the_users_own_open_pull_request(self):
+        task = self.discover(self.pr(40))
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["destination"], "org/repo#40")
+        self.assertIn("still open", task["reason"])
+        # Someone else's PR, a comment on the user's PR and a closed PR follow discovery's answer.
+        self.assertIsNone(self.discover(self.pr(41, authored=False)))
+        self.assertIsNone(self.discover(self.pr(40, key="comment:org/repo:9")))
+        self.assertIsNone(self.discover(self.pr(42, state="closed")))
+
+    def test_an_open_task_on_the_pull_request_already_covers_it(self):
+        self.engine.new_task("Verify and merge #43", "A", destination="org/repo#43", status="queued")
+        self.assertIsNone(self.discover(self.pr(43)))
+        self.engine.new_task("Merge #44", "A", destination="https://github.com/org/repo/pull/44", status="review")
+        self.assertIsNone(self.discover(self.pr(44)))
+
+    def test_finished_tasks_on_open_pull_requests_come_back_as_questions(self):
+        done = self.discover(self.pr(14))
+        done.update(status="done", result="Posted a comment saying it will close")
+        self.db.put("tasks", done)
+        closed = self.discover(self.pr(15))
+        closed.update(status="closed")
+        self.db.put("tasks", closed)
+        merged = self.discover(self.pr(16))
+        merged.update(status="done")
+        self.db.put("tasks", merged)
+        self.pr(16, key="comment:org/repo:5", state="closed", when=self.now + 5)
+        cleaned = self.discover(self.pr(18))
+        cleaned.update(status="closed", reason=Engine.LEGACY_OWN_PULL_REASON, result="Waiting to verify")
+        self.db.put("tasks", cleaned)
+        proposed = self.discover(self.pr(19))
+        proposed.update(status="done")
+        self.db.put("tasks", proposed)
+        self.engine.new_task("Merge #19", "A", destination="https://github.com/org/repo/pull/19", status="review")
+        unseen = self.pr(17)
+        self.db.put("events", dict(self.db.get("events", unseen), state="ignored", next=self.now + 9999))
+
+        self.engine.keep_own_pull_requests_open({"gh"})
+
+        row = self.db.get("tasks", done["id"])
+        self.assertEqual(row["status"], "question")
+        self.assertIn("#14 is still open on GitHub", row["question"])
+        self.assertEqual(row["question_context"], "Posted a comment saying it will close")
+        self.assertEqual(self.db.get("tasks", closed["id"])["status"], "closed")
+        self.assertEqual(self.db.get("tasks", merged["id"])["status"], "done")
+        # A task an earlier build closed for being the user's own PR comes back; a merge proposal covers #19.
+        revived = self.db.get("tasks", cleaned["id"])
+        self.assertEqual(revived["status"], "question")
+        self.assertEqual(revived["question_context"], "Waiting to verify")
+        self.assertEqual(self.db.get("tasks", proposed["id"])["status"], "done")
+        self.assertEqual(self.db.get("events", unseen)["state"], "new")
+        self.assertEqual(self.discover(unseen)["status"], "queued")
+        # Another check leaves the waiting question as it is.
+        version = self.db.get("tasks", done["id"])["version"]
+        self.engine.keep_own_pull_requests_open({"gh"})
+        self.assertEqual(self.db.get("tasks", done["id"])["version"], version)
 
 
 class FinishedSourceTests(unittest.TestCase):

@@ -42,6 +42,31 @@ class DesktopHTTPTests(TestCase):
         req.do_GET()
         self.assertEqual(req.output.call_args.args[0], 403)
 
+    def test_activity_reads_pass_bounded_filters(self):
+        req = self.request(
+            "/api/activity?q=sync&connection=a&projects=%5B%22Alpha%22%5D&before=9&limit=9999",
+            Cookie="memyself_session=session",
+        )
+        req.server.engine.activity_page.return_value = {"events": [], "more": False}
+        req.do_GET()
+        req.server.engine.activity_page.assert_called_once_with(
+            query="sync", connection="a", projects=["Alpha"], task="", before=9, limit=500
+        )
+        self.assertEqual(req.output.call_args.args[0], 200)
+        bad = self.request("/api/activity?projects=%7B%7D", Cookie="memyself_session=session")
+        bad.do_GET()
+        self.assertEqual(bad.output.call_args.args[0], 400)
+
+    def test_task_view_returns_one_task_or_not_found(self):
+        req = self.request("/api/task?id=t%201", Cookie="memyself_session=session")
+        req.server.engine.task_view.return_value = {"id": "t 1"}
+        req.do_GET()
+        req.server.engine.task_view.assert_called_once_with("t 1")
+        self.assertEqual(req.output.call_args.args[0], 200)
+        req.server.engine.task_view.return_value = None
+        req.do_GET()
+        self.assertEqual(req.output.call_args.args[0], 404)
+
     def test_valid_mutation_is_handled_once(self):
         body = b'{"op":"sync"}'
         req = self.request(

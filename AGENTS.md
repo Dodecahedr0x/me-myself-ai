@@ -9,6 +9,9 @@ The product goal is a personal agent that can take care of all the user's tasks 
 3. For a bug already covered by a spec, use its acceptance criteria to guide the fix. For a change to an internal component, document the contract it must preserve. Match the detail to the size of the change.
 4. Implement against the spec. If the design changes during implementation, update the spec before proceeding with the changed behavior.
 5. Verify the affected acceptance criteria. In the change summary, link the spec and report what was tested and anything still unverified.
+   - When the change comes from a GitHub issue, or fixes a failure reported on one, start the pull request body with `Closes #N` on its own line, one line per issue. GitHub closes an issue on merge only when a closing keyword (`Closes`, `Fixes`, `Resolves`) is followed directly by the issue reference. `Refs #N`, or a keyword in the middle of a sentence, links nothing and leaves the issue open after the merge.
+   - If the change covers only part of the issue, still write `Closes #N`. Then list what is left under a "Not covered" heading so the user can reopen the issue or split it before merging. Don't silently downgrade to `Refs`.
+   - When creating or editing a pull request, check the link with `gh pr view <number> --json closingIssuesReferences` and confirm the issue appears.
 6. Always build the app after implementing something: run `./scripts/build-app.sh` and confirm it finishes and produces `build/MeMyselfAI.app`. Report a failed build as a failure, with its output, rather than finishing the change. Never ask the user to build or test for you. On a machine that cannot build the Mac app, such as the Linux server, ask the app to move the task to a Mac instance. If none is reachable, list the build under what stays unverified and carry on: the app records it on the task and in the pull request.
 
 ## Keep the docs usable

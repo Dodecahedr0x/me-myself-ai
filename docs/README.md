@@ -10,10 +10,12 @@ For example, a teammate asks for a status update in Slack. The agent finds the l
 flowchart LR
     Slack["Slack access token, refresh token or OAuth"] -->|All accessible channels| Connectors[Connectors]
     Mail["Google Workspace or other IMAP mailboxes"] -->|Account activity| Connectors
-    GitHub["GitHub CLI"] -->|Repository activity and my open issues| Connectors
+    GitHub["GitHub CLI"] -->|Repository activity, my open issues and my open PRs| Connectors
     Tasks -->|Rows needing you, grouped failures, shortcut answers| Inbox[Inbox: list and open task]
     Inbox -->|Approve, answer, retry, instruct| Tasks
-    Tasks -->|Stats, activity report and open tasks| Home[Overview dashboard]
+    Tasks -->|Newly needs you, or dispatched task done| Notify[macOS notification]
+    Notify -->|Click opens the task| Inbox
+    Tasks -->|Stats, activity report, blockers and tasks by project| Home[Overview dashboard]
     Home <-->|Chat and report requests| HermesCurator
     Suggestions --> Home
     Activity -->|Recent activity| Home
@@ -59,14 +61,19 @@ flowchart LR
     HermesCurator[Hermes orchestrator] <-->|App MCP: context and schedule tools| ContextStore[Context store and schedules]
     ContextStore -->|Due schedule| Tasks
     ContextStore -->|Scoped, fresh context| CLI
+    Dashboard -->|Corrections, answers, dismissals, chat| Interactions[User interactions]
+    Interactions -->|App MCP: pending interactions| HermesCurator
+    ContextStore -->|Every change| Learned[Learning history: review and remove]
     Checks[MeMyselfAI fixture tests or maintainer report] --> Findings[Self-improvement findings]
     Findings --> Tasks
     Tasks -->|Issue, fix branch, linked PR and code review| Executor
+    Executor -->|Published PR| PRChecks[PR fixture checks on macOS and Linux runners]
     CLI -->|Check needs another kind of machine| Handoff[Handoff to a Mac or Linux instance]
     Handoff -->|Runs the check there| CLI
+    Lookup[Linked PRs and fix tasks on every instance] -->|Answers where a fix is, instead of asking| CLI
 ```
 
-The app's own Hermes keeps a shared context store current through the app MCP server and manages recurring tasks. It cannot send anything. The executor applies dry mode and the user's rules for each project and decision type. A promise in a delivered message creates a task of its own. Each task agent checks its completion criteria and records evidence in the dashboard.
+The app's own Hermes keeps a shared context store current through the app MCP server and manages recurring tasks. It learns lasting lessons from the user's corrections, answers, dismissals and messages, and every lesson is kept in a learning history the user can review and undo. It cannot send anything. The executor applies dry mode and the user's rules for each project and decision type. A promise in a delivered message creates a task of its own. Each task agent checks its completion criteria and records evidence in the dashboard.
 
 ## Planned direction: an inbox for a proactive agent you host
 
@@ -108,8 +115,11 @@ The first project for this workflow is MeMyselfAI itself. Tasks can test the app
 - [Decision rules, writing style, and trust](specs/delegation-and-style.md) defines when agents may act, how they learn the user's voice, and how the user decides to leave dry mode.
 - [Reviewing activity and learning from missed work](specs/activity-and-improvement.md) shows how an in-app report triggers recovery and improves future discovery using Markdown skills.
 - [Updating the app from GitHub releases](specs/app-updates.md) keeps a copy installed in Applications current without reinstalling it.
+- [Fixture checks on pull requests](specs/ci-fixture-checks.md) runs the Python and Node fixture suites on every pull request and push to main.
+- [Merging ready pull requests](specs/merge-ready-pull-requests.md) proposes merging open pull requests the user wrote or approved once GitHub reports them ready, with approval in dry mode.
 - [Guided setup and VPS setup over SSH](specs/guided-setup.md) walks a new user through setup and installs and pairs a VPS from one of their SSH hosts.
 - [Shared context and schedules](specs/context-and-schedules.md) shows how the Hermes agent maintains context agents share, cleans stale context and creates or cancels schedules. It also lists planned transcript and collaborator support.
+- [Learning from interactions](specs/learning-from-interactions.md) shows how agents learn from what the user does, and how the user sees and removes what they learnt.
 - [Repository rules](../AGENTS.md) describe how to take a change from spec to verification.
 
 ## Running the desktop implementation

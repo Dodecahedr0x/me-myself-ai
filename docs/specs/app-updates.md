@@ -22,6 +22,8 @@ An installed copy checks 30 seconds after launch, then every six hours, and when
 
 The dashboard sidebar shows the running version on a third line under the name and tagline, so it is visible without opening a menu. The app passes it to the service as `MEMYSELFAI_APP_VERSION` and the service reports it as `app_version` in `/api/state`. A service started without the app, such as on the Linux server, has no version and shows only the name and tagline. **About MeMyselfAI** in the app menu also shows the running version. The menu bar menu also shows a line under the service state: the running version and *up to date*, *checking*, *downloading*, *installing* or the reason the last attempt failed. A failed automatic check is retried at the next interval. A failure never stops the services.
 
+Choosing **Check for Updates…** also shows a toast, because the menu line is out of sight once the menu closes. The toast is a small floating panel at the top centre of the dashboard window, or at the top right of the screen when the window is hidden or minimised. It never takes focus. It shows a spinner and *checking for updates…* at once, then follows the same line through *downloading* and *installing*. When the check ends it shows the outcome, *up to date*, the failure or *updates only from Applications*, and fades out after four seconds. VoiceOver announces each line. Choosing the item while a check is already running shows that check's progress rather than starting another one. Automatic checks show no toast.
+
 ## Verifying
 
 The app downloads the zip into a temporary folder on the same volume as the installed app. It needs the asset's SHA-256 from the release API's `digest` field, or else the release's `.sha256` file for that asset. It refuses the download when neither is present or the hash differs. It expands the zip with `ditto` and accepts it only when it holds exactly one `MeMyselfAI.app`, `codesign --verify --deep --strict` passes, the bundle identifier is `local.memyselfai.desktop` and its version equals the release's.
@@ -43,6 +45,7 @@ If replacing fails, the old app keeps running and the menu shows why. Nothing in
 5. After installing, the old process exits within the 30-second stop limit and the new one starts from the same path, with no user action, even while another copy of the app is running elsewhere.
 6. The sidebar shows *AI agent workspace* and, under it, *Version x.y.z*, matching **About MeMyselfAI**. Without `MEMYSELFAI_APP_VERSION` the version line is absent.
 7. A latest release that is equal or older, or that has no asset for this architecture, leaves the app as it is and the menu shows *up to date*.
+8. Choosing **Check for Updates…** shows a toast with a spinner and *checking for updates…* within a moment, without taking focus from the window. It then shows the outcome and fades out about four seconds later. A build run from `build/` shows *updates only from Applications* the same way. The 30-second and six-hourly checks show no toast.
 
 For testing, the environment variable `MEMYSELFAI_UPDATE_FEED` replaces the releases URL. The app accepts only `https` feeds, or `http` on `127.0.0.1`.
 
