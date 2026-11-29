@@ -22,4 +22,5 @@ fi
 tar -xOzf "$archive" "$name/bin/node" > "$contents/Helpers/workspace-node"
 chmod +x "$contents/Helpers/workspace-node"
 tar -xOzf "$archive" "$name/LICENSE" > "$contents/Resources/vendor/google-workspace/NODE-LICENSE"
-codesign --force --sign - "$contents/Helpers/workspace-node"
+# Same identity as the app, so a permission granted to the helper also survives updates.
+codesign --force --sign "${MEMYSELFAI_SIGNING_IDENTITY:--}" "$contents/Helpers/workspace-node"

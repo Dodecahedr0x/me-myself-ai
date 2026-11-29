@@ -26,8 +26,34 @@ jobs:
           OAUTH_CLIENTS_JSON: ${{ secrets.OAUTH_CLIENTS_JSON }}
         run: |
           if [ -n "$OAUTH_CLIENTS_JSON" ]; then printf '%s' "$OAUTH_CLIENTS_JSON" > oauth-clients.json; fi
+      # One long-lived certificate signs every release, so macOS keeps permissions across updates.
+      # A release without it would make installed copies ask again, so it fails instead.
+      - name: Import signing certificate
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_SIGNING_CERT_P12" ] || [ -z "$MACOS_SIGNING_CERT_PASSWORD" ]; then
+            echo "::error::Set MACOS_SIGNING_CERT_P12 and MACOS_SIGNING_CERT_PASSWORD (scripts/make-signing-cert.sh)."
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          printf '%s' "$MACOS_SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$MACOS_SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          rm "$RUNNER_TEMP/signing.p12"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -p codesigning "$keychain" | awk '/MeMyselfAI Release Signing/ {print $2; exit}')
+          test -n "$identity"
+          echo "MEMYSELFAI_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Build
         run: MEMYSELFAI_VERSION="${GITHUB_REF_NAME#v}" ./scripts/build-app.sh
+      - name: Check signature
+        run: codesign -d -r- build/MeMyselfAI.app 2>&1 | grep -q 'designated => identifier "local.memyselfai.desktop" and certificate leaf'
       - name: Check version and architecture
         run: |
           test "$(plutil -extract CFBundleShortVersionString raw build/MeMyselfAI.app/Contents/Info.plist)" = "${GITHUB_REF_NAME#v}"
