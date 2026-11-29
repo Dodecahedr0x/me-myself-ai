@@ -15,6 +15,7 @@ from pathlib import Path
 import agents
 import app_mcp
 import bugflow
+import notifications
 import orchestrator
 import selfcheck
 import sync as instances
@@ -122,16 +123,20 @@ class Engine:
         self.mcp_url = None
         self.agents = agents.Agents(root, self.settings)
         self.orchestrator = orchestrator.Orchestrator(self)
+        # Posted by the desktop host. The service sets the sink only when one is attached. See dashboard.md#notifications.
+        self.notifier = notifications.Notifier(self.db.root / "notifications.json",
+                                               enabled=lambda: self.settings().get("notifications", True) is not False,
+                                               clock=clock)
         # Guided setup and VPS setup over SSH. See docs/specs/guided-setup.md.
         self.vps = vps_setup.VpsSetup(self.instances, self.settings, self.db.log,
                                       Path(__file__).resolve().parent, open_terminal=agents.open_in_terminal,
                                       on_done=self.remember_server)
-        self.gh_login_cache = (0.0, None)
+        self.gh_login_cache = (float("-inf"), None)  # monotonic() can be under 120 s just after boot
         with self.db.atomic():
             settings = self.db.get("config", "settings")
             if not settings:
                 self.db.put("config", {"id": "settings", "dry": True, "provider": worker.default_provider()})
-                self.skill("workflow", BASE_SKILL, True)
+                self.skill("workflow", BASE_SKILL, True, record=False)
             elif "provider" not in settings:
                 settings.pop("model", None)
                 settings["provider"] = worker.default_provider()
@@ -168,7 +173,8 @@ class Engine:
                     except (OSError, worker.WorkerError) as exc:
                         self.db.log("Worktree kept", str(exc), t["project"], t["id"])
                         continue
-                    t.update(status="queued", due=0, result="", worktree="", changes=[], partial_changes=False)
+                    t.update(status="queued", due=0, result="", worktree="", changes=[], partial_changes=False,
+                             changes_base=None, base_moved=None)
                     self.save(t, "Reopened: edits for this open issue were never proposed")
             for e in self.db.rows("events"):
                 if e["state"] == "working":
@@ -457,7 +463,7 @@ class Engine:
                 paths.append(local)
         return paths
 
-    def skill(self, kind, body, active, reason=""):
+    def skill(self, kind, body, active, reason="", record=True):
         body = str(body).strip()
         if not body:
             return
@@ -481,6 +487,35 @@ class Engine:
         )
         self.db.put("skills", s)
         self.db.log("Skill applied" if active else "Style review", body + ("\n" + reason if reason else ""))
+        if record:
+            self.context.learned("learned" if active else "proposed", "skill", s, "agent", reason=reason)
+
+    def skill_decision(self, op, key, removed=False):
+        """Approve, decline or revert a skill revision from Skills & style or the learning history."""
+        with self.db.atomic():
+            s = self.db.get("skills", key)
+            if not s:
+                raise ValueError("Select a skill revision.")
+            if op in {"accept_skill", "reject_skill"} and (s["kind"] != "style" or s.get("status") != "pending"):
+                raise ValueError("Workflow improvements are applied by recovery.")
+            if op == "revert_skill" and not s["active"]:
+                raise ValueError("This revision is inactive.")
+            if op == "revert_skill" and s["kind"] == "workflow":
+                older = [r for r in self.db.rows("skills") if r["kind"] == "workflow" and r["at"] < s["at"]]
+                if not older:
+                    raise ValueError("The initial discovery skill has no previous revision.")
+                prev = max(older, key=lambda x: x["at"])
+                prev.update(active=True, status="active")
+                self.db.put("skills", prev)
+            s["active"] = op == "accept_skill"
+            s["status"] = {"accept_skill": "active", "revert_skill": "reverted", "reject_skill": "rejected"}[op]
+            self.db.put("skills", s)
+            self.db.log("Skill " + s["status"], s["body"])
+            action = "removed" if removed else {"accept_skill": "approved", "revert_skill": "reverted",
+                                                "reject_skill": "declined"}[op]
+            self.context.learned(action, "skill", s, "user", reason="Removed by you" if removed else "")
+        self.write_markdown()
+        return s
 
     def write_markdown(self):
         with self.db.lock:
@@ -494,6 +529,51 @@ class Engine:
 
     def settings(self):
         return self.db.get("config", "settings")
+
+    @staticmethod
+    def activity_parents(connections):
+        """Events of a GitHub repository or Slack channel belong to the account that owns it."""
+        return {c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections}
+
+    def activity_page(self, **filters):
+        return self.db.activity_page(parents=self.activity_parents(self.db.rows("connections")), **filters)
+
+    def activity_report(self, since):
+        return self.db.activity_report(since, self.activity_parents(self.db.rows("connections")))
+
+    PREVIEW = 400
+
+    def dashboard_task(self, t, preview=False):
+        """A task as the page shows it. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+        t.pop("changes", None)
+        t.pop("discarded", None)
+        if isinstance(t.get("payload"), dict):
+            t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
+        if preview:
+            cut = sorted(k for k, v in t.items() if isinstance(v, str) and len(v) > self.PREVIEW)
+            if "draft" in cut:
+                # A branch proposal's draft is JSON; rows still name its file count and message.
+                try:
+                    data = json.loads(t["draft"])
+                except ValueError:
+                    data = None
+                if isinstance(data, dict) and isinstance(data.get("files"), list):
+                    t["draft_outline"] = dict(files=len(data["files"]), message=str(data.get("message", ""))[: self.PREVIEW])
+            for k in cut:
+                t[k] = t[k][: self.PREVIEW]
+            if cut:
+                t["truncated"] = cut
+        if self.instances.peers():
+            record = self.instances.owner("task:" + t["id"])
+            t["owner_here"] = bool(record and record["owner"] == self.instances.id)
+            t["owner"] = self.instances.owner_name("task:" + t["id"])
+        return t
+
+    def task_view(self, task_id):
+        """One task with its full text, as opened in the page."""
+        with self.db.lock:
+            found = self.db.dashboard_tasks(str(task_id))
+            return self.dashboard_task(found[0]) if found else None
 
     def state(self):
         with self.db.lock:
@@ -509,18 +589,14 @@ class Engine:
             for c in connections:
                 if c.get("auth_method") == "gh_account":
                     c["repositories"] = inventories.get(c["id"], [])
-            parents = {
-                c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections
-            }
-            activity = self.db.history()
-            for row in activity:
-                row["connection"] = parents.get(row["connection"], row["connection"])
-            tasks = self.db.dashboard_tasks()
+            parents = self.activity_parents(connections)
+            # The log is unbounded; send only the newest events and a summary.
+            # See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+            activity = self.db.activity_page(limit=50, parents=parents)["events"]
+            activity_meta = self.db.activity_meta(parents)
+            # The page polls this every few seconds, so tasks carry previews; /api/task has the full text.
+            tasks = [self.dashboard_task(t, preview=True) for t in self.db.dashboard_tasks()]
             if self.instances.peers():
-                for t in tasks:
-                    record = self.instances.owner("task:" + t["id"])
-                    t["owner_here"] = bool(record and record["owner"] == self.instances.id)
-                    t["owner"] = self.instances.owner_name("task:" + t["id"])
                 for c in connections:
                     if not self.owns("connection:" + c["id"]):
                         c["owner"] = self.instances.owner_name("connection:" + c["id"])
@@ -528,6 +604,7 @@ class Engine:
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
                 activity=activity,
+                activity_meta=activity_meta,
                 connections=[
                     c for c in connections if not c.get("github_parent") and not c.get("slack_parent")
                 ],
@@ -596,6 +673,8 @@ class Engine:
             kinds.add("commitment")
         if t.get("takeover_version") == t["version"]:
             return False  # a version prepared by an instance that went silent is sent only after approval
+        if t.get("issue_action"):
+            return not self.settings()["dry"]  # an issue the agent files is authorized by leaving dry mode
         return not self.settings()["dry"] and all(self.rule(t["project"], k) == "auto" for k in kinds)
 
     def agent_directory(self, role, project, key, task):
@@ -641,6 +720,7 @@ class Engine:
         can_run = role == "task" and initial and initial["status"] == "working" and "available_paths" in payload
         results = []
         setups = 0
+        wrap_up = False  # set once the command or setup budget is spent
         tools = self.db.root / "toolchains"
         cache = self.db.root / "toolcache" / ("task-" + task) if task else None
         # Task agents get an app MCP session scoped to their task, revoked when the agent returns.
@@ -654,6 +734,9 @@ class Engine:
                 if can_run:
                     request = dict(request, local_commands_remaining=4 - commands, setup_steps_remaining=4 - setups,
                                    command_results=list(results))
+                if wrap_up:
+                    request = dict(request, local_commands_remaining=0, setup_steps_remaining=0,
+                                   command_budget_exhausted=True)
                 answer = worker.run_agent(role, request, provider, directory, **deadline, **({"mcp": mcp} if mcp else {}))
                 if initial:
                     self.require_current_task(initial)
@@ -669,17 +752,24 @@ class Engine:
                             for r in ran
                         ])
                     return answer
+                spent = setups >= 4 if answer["outcome"] == "setup" else commands >= 4
+                if wrap_up or not can_run or spent:
+                    # Out of budget: one more turn to finish with the evidence it has, rather than
+                    # failing the task and leaving the user to say "retry".
+                    if wrap_up:
+                        kind = "setup steps" if answer["outcome"] == "setup" else "local commands"
+                        raise worker.WorkerError(f"No further {kind} are available for this request.")
+                    wrap_up = True
+                    self.db.log("Command budget spent", "Asked the agent to finish with the results it has.",
+                                project, task)
+                    continue
                 if answer.get("outcome") == "setup":
-                    if not can_run or setups >= 4:
-                        raise worker.WorkerError("No further setup steps are available for this request.")
                     setups += 1
                     result = self.setup_step(directory, answer["text"], tools, cache)
                     self.db.log("Setup step", json.dumps(result, ensure_ascii=False), project, task)
                     self.require_current_task(initial)
                     results.append(result)
                     continue
-                if not can_run or commands >= 4:
-                    raise worker.WorkerError("No further local commands are available for this request.")
                 command = answer["text"]
                 result = dict(command=command, **worker.run_command(directory, command, tools=tools, cache=cache))
                 self.db.log("Local command", json.dumps(result, ensure_ascii=False), project, task)
@@ -709,15 +799,18 @@ class Engine:
     def task_actions(self, key):
         """Action tools a task agent may call: its declared type, or the kind of its source."""
         t = self.db.get("tasks", key) or {}
+        if t.get("special") or t.get("kind") in {"bug", "bugfix"} or t.get("task_type") == "github_bug":
+            return ()  # a bug files its issue through its own milestones
+        issue = (app_mcp.ISSUE_ACTION,)
         declared = app_mcp.TASK_TYPES.get(t.get("task_type", ""))
         if declared:
-            return declared["actions"]
+            return declared["actions"] + issue
         e = self.db.get("events", t.get("event", ""))
         c = self.db.get("connections", e["connection"]) if e else None
-        if not c or t.get("kind") in {"bug", "bugfix", "coding", "code"} or t.get("special"):
-            return ()
+        if not c or t.get("kind") in {"coding", "code"}:
+            return issue
         source = e["raw"].get("context", {}).get("google_service") or c["kind"]
-        return tuple(a for a, kinds in app_mcp.ACTION_SOURCES.items() if c["kind"] in kinds or source in kinds)
+        return tuple(a for a, kinds in app_mcp.ACTION_SOURCES.items() if c["kind"] in kinds or source in kinds) + issue
 
     def start(self):
         self.thread = threading.Thread(target=self.loop, daemon=True, name="scheduler")
@@ -851,10 +944,71 @@ class Engine:
             return t["repository_origin"]
         return self.origin_of(t["repository"]) if self.owns("task:" + t["id"]) else ""
 
+    # Questions about state the app records or can look up. See "State the app can look up" in task-execution.md.
+    STATE_QUESTION = re.compile(
+        r"\b(?:which|what)\s+(?:pr|pull request|branch|instance|machine|commit)\b"
+        r"|\b(?:is|was|has|have)\s+(?:it|they|this|that|the\s+(?:pr|pull request|branch|fix))\s+(?:been\s+)?merged\b"
+        r"|\bonly\s+on\s+\S+\?"
+        r"|\b(?:pr|pull request)\s+(?:is\s+)?(?:open|linked|merged)\b.*\?", re.I)
+
+    def issue_fixes(self, t, e, context):
+        """For each GitHub issue the task names, the pull requests GitHub links to it and the app's own
+        tasks for it on every instance. Failed lookups go to missing_context."""
+        text = " ".join((t["title"], t["body"], e["raw"].get("body", "") if e else "", e["raw"].get("url", "") if e else ""))
+        found = []
+        for source in self.db.rows("connections"):
+            if (source["kind"] != "github" or not source["config"].get("repository")
+                    or source.get("unavailable") or self.scope.connection(source)):
+                continue
+            repo = source["config"]["repository"]
+            numbers = [int(n) for n in re.findall(
+                r"(?:https://github\.com/" + re.escape(repo) + r"/issues/|(?<![\w/])" + re.escape(repo) + r"#)([1-9]\d*)\b",
+                text, re.I)]
+            own = bugflow.issue_number(e, source) if e and e["connection"] == source["id"] else None
+            if own:
+                numbers.insert(0, own)
+            for number in list(dict.fromkeys(numbers))[:4]:
+                url = f"https://github.com/{repo}/issues/{number}".casefold()
+                tasks = []
+                for other in self.db.rows("tasks"):
+                    if other["id"] == t["id"]:
+                        continue
+                    m = other.get("milestones") or {}
+                    source_event = self.db.get("events", other.get("event", "")) if other.get("event") else None
+                    linked = (m.get("issue") == number and m.get("repository", repo).casefold() == repo.casefold()) or (
+                        source_event and source_event["raw"].get("url", "").casefold().rstrip("/") == url)
+                    if linked:
+                        tasks.append(dict(
+                            title=other["title"], status=other["status"],
+                            instance=self.instances.owner_name("task:" + other["id"]),
+                            branch=m.get("branch", ""), pull_request=m.get("url", ""),
+                            unpublished_changes=[c["path"] for c in other.get("changes", [])][:20] if not m.get("branch") else [],
+                            result=other.get("result", "")[:1500]))
+                entry = dict(issue=f"{repo}#{number}", app_tasks=tasks)
+                try:
+                    issue = next((x for x in context.get("linked_activity", [])
+                                  if str(x.get("html_url", "")).casefold().rstrip("/") == url), None)
+                    entry["state"] = (issue or connectors.github_request(source, "GET", f"issues/{number}")).get("state")
+                    timeline = connectors.github_request(source, "GET", f"issues/{number}/timeline", {"per_page": 100})
+                    pulls = {}
+                    for item in timeline if isinstance(timeline, list) else []:
+                        ref = (item.get("source") or {}).get("issue") or {}
+                        if item.get("event") == "cross-referenced" and ref.get("pull_request"):
+                            pulls[ref.get("html_url")] = dict(
+                                title=ref.get("title"), url=ref.get("html_url"), state=ref.get("state"),
+                                merged=bool(ref["pull_request"].get("merged_at")))
+                    entry["pull_requests"] = list(pulls.values())[:10]
+                except Exception as exc:
+                    self.db.log("Issue fixes unavailable", str(exc), t["project"], t["id"])
+                    context.setdefault("missing_context", []).append(f"{repo}#{number} pull requests: {exc}")
+                found.append(entry)
+        return found
+
     # Agent names for the machine kinds a check can need, and how instances report them.
     PLATFORMS = {"macos": "darwin", "linux": "linux"}
     PLATFORM_NAMES = {"darwin": "Mac", "linux": "Linux"}
     PLATFORM_WAIT = 1800
+    REFRESH_INTERVAL = 600  # seconds between default branch checks for an unpublished fix
 
     @staticmethod
     def platform_fits(t, info):
@@ -1318,6 +1472,10 @@ class Engine:
                 submit("discover:" + e["id"], self.discover, e["id"], self.pool)
         if self.legacy_questions and "format-question" not in self.jobs:
             submit("format-question", self.format_existing_question, self.legacy_questions.pop(), self.pool)
+        try:
+            self.notifier.check(tasks)
+        except Exception as exc:
+            self.db.log("Notifications", f"Could not post a notification: {exc}")
 
     def close_finished_sources(self, events=None):
         """Close open tasks whose GitHub issue or PR was closed after they began. See task-workflow.md."""
@@ -1828,6 +1986,10 @@ class Engine:
                     if isinstance(exc, bugflow.CheckoutAccessError):
                         latest.update(status="question", question=str(exc), repository_question=True,
                                       checkout_inaccessible=True, reason="Waiting for access to the registered checkout")
+                    elif isinstance(exc, bugflow.BaseMoved) and not latest.get("base_stale"):
+                        # One automatic pass to move the edits onto the new head; then it waits for a retry.
+                        latest.update(status="queued", due=0, base_stale=True, result=str(exc),
+                                      reason="The default branch moved; preparing a replacement fix on its new head")
                     elif isinstance(exc, worker.CheckoutTimeout) and attempts < 2:
                         delay = (30, 120)[attempts]
                         latest.update(status="scheduled", due=self.now() + delay, checkout_retries=attempts + 1,
@@ -1925,10 +2087,18 @@ class Engine:
             saved = list(changes.values())
             worker._validate_files(saved, saved=True)
             paths = [edit["path"] for edit in applied]
-            latest.update(changes=saved, partial_changes=partial)
+            recorded = dict(changes=saved, partial_changes=partial)
+            if not latest.get("changes"):
+                recorded["changes_base"] = worker.worktree_head(task["worktree"])
+            moved = latest.get("base_moved")
+            if moved and moved.get("conflicts"):
+                left = [p for p in moved["conflicts"] if p not in paths
+                        or bugflow.CONFLICT_MARKER.search(changes[p]["content"])]
+                recorded["base_moved"] = dict(moved, conflicts=left)
+            latest.update(recorded)
             self.db.put("tasks", latest)
             self.db.log("Files edited", "\n".join(paths), task["project"], task["id"])
-            task.update(changes=saved, partial_changes=partial)
+            task.update(recorded)
 
     def prepare(self, t):
         e = self.db.get("events", t.get("event", ""))
@@ -1970,8 +2140,13 @@ class Engine:
         repo_source = self.step_source(t) if parent else conn
         github_issue = (conn and conn["kind"] == "github"
                         and e["raw"].get("context", {}).get("is_pull_request") is False)
+        # A pull request also gets its repository's checkout, starting at the PR's head, so a review can
+        # run the PR's tests. See "Global work and project repositories" in task-execution.md.
+        github_pull = (conn and conn["kind"] == "github"
+                       and e["raw"].get("context", {}).get("is_pull_request") is True)
+        github_item = github_issue or github_pull
         candidates = None
-        if (github_issue or parent) and not location:
+        if (github_item or parent) and not location:
             candidates = self.repository_candidates(t, repo_source)
             if parent and not repository:
                 repository = parent.get("repository", "")
@@ -1981,7 +2156,7 @@ class Engine:
         available = []
         hints = "\n".join((t.get("question", ""), t.get("result", ""), t["title"], t["body"],
                            parent["body"] if parent else "", e["raw"]["body"] if e else ""))
-        if coding or location or ((github_issue or parent) and repository):
+        if coding or location or ((github_item or parent) and repository):
             if self.scope.checkout(repository or location):
                 raise ValueError("This checkout belongs to an ignored repository.")
             if location and not repository:
@@ -2034,6 +2209,43 @@ class Engine:
                 latest = self.require_current_task(t)
                 latest.update(repository=repository, worktree=location, github_repository=t["github_repository"])
                 self.db.put("tasks", latest)
+            if t.get("changes") and not t.get("changes_base"):
+                # Edits saved by an earlier build: record the base they sit on before anything moves.
+                with self.db.atomic():
+                    latest = self.require_current_task(t)
+                    latest["changes_base"] = worker.worktree_head(location)
+                    self.db.put("tasks", latest)
+                t = dict(t, changes_base=latest["changes_base"])
+            if (repository and t.get("changes") and not (t.get("milestones") or {}).get("branch")
+                    and (github_issue or t["kind"].lower() in {"bug", "bugfix"})
+                    and not self.pull_request_number(t)):
+                # An unpublished fix follows the default branch. See "Resuming after the default branch
+                # advances" in task-execution.md. The fetch waits while overlaps are unresolved and runs at
+                # most every REFRESH_INTERVAL unless approval found the base moved; an interrupted refresh
+                # is redone from the saved edits and their recorded base either way.
+                unresolved = list((t.get("base_moved") or {}).get("conflicts") or [])
+                fetch = not unresolved and (t.get("base_stale")
+                                            or self.now() - t.get("base_checked", 0) >= self.REFRESH_INTERVAL)
+                moved = worker.refresh_worktree(location, repository, t["changes"], base=t.get("changes_base"),
+                                                token=self.github_token(self.origin_of(repository)), fetch=fetch)
+                refreshed = dict(base_checked=self.now()) if fetch else {}
+                if moved:
+                    conflicts = sorted(set(unresolved) | set(moved["conflicts"]))
+                    refreshed.update(changes=moved["changes"], changes_base=moved["start"], base_stale=False,
+                                     partial_changes=bool(conflicts), verification=[],
+                                     base_moved=dict(start=moved["start"], previous=moved["previous"],
+                                                     conflicts=conflicts))
+                if refreshed:
+                    with self.db.atomic():
+                        latest = self.require_current_task(t)
+                        latest.update(refreshed)
+                        self.db.put("tasks", latest)
+                    t = dict(t, **refreshed)
+                if moved:
+                    self.db.log("Moved to the new default branch",
+                                f"{moved['previous'][:12]} -> {moved['start'][:12]}"
+                                + ("; overlapping edits to resolve: " + ", ".join(conflicts) if conflicts else ""),
+                                t["project"], t["id"])
             files = worker.worktree_context(location, hints, omissions, available)
         family = [row for row in self.db.rows("tasks") if row["project"] == t["project"]]
         children = [row for row in family if row.get("parent") == t["id"]]
@@ -2130,10 +2342,25 @@ class Engine:
                     except Exception as exc:
                         self.db.log("Linked activity unavailable", str(exc), t["project"], t["id"])
                         context.setdefault("missing_context", []).append(f"{repo}#{number}: {exc}")
+        fixes = self.issue_fixes(t, e, context)
+        if fixes:
+            context["issue_fixes"] = fixes
         bug = t["kind"].lower() in {"bug", "bugfix"}
-        if bug and t.get("changes") and t.get("milestones") and not t.get("partial_changes"):
+        if t.get("base_moved"):
+            moved = t["base_moved"]
+            context["base_moved"] = dict(
+                moved,
+                instruction="The default branch moved on after this fix was prepared, so the app moved the task's "
+                "edits onto its new head. " + (
+                    "These files hold Git conflict markers where your earlier edit overlaps newer commits: "
+                    + ", ".join(moved["conflicts"]) + ". Return each one's full resolved content without markers. "
+                    if moved["conflicts"] else "")
+                + "Re-run the relevant checks on the new base before finishing.")
+        if (bug and t.get("changes") and t.get("milestones") and not t.get("partial_changes")
+                and not t.get("base_moved")):
             out = dict(outcome="done", text=t["result"], kind="bug")
         else:
+            asked = context
             out = self.infer("task", context, t["project"], t["id"])
             if location and out["outcome"] == "question":
                 prepared = out.get("files") or []
@@ -2145,9 +2372,20 @@ class Engine:
                 if new_context or requested_omissions.keys() - omissions.keys():
                     files = extra
                     followup = dict(context, files=files, omitted_files=requested_omissions, file_request=out["text"])
+                    asked = followup
                     out = self.infer("task", followup, t["project"], t["id"])
                     if out["outcome"] == "question" and out.get("files"):
                         self.save_prepared_files(t, out["files"], files, partial=True)
+            if out["outcome"] == "question" and self.STATE_QUESTION.search(out["text"]):
+                # The user does not track pull requests, branches or instances for the app. Answer from
+                # the evidence instead. See "State the app can look up" in task-execution.md.
+                self.db.log("State question sent back to the agent", out["text"], t["project"], t["id"])
+                if location and out.get("files"):
+                    self.save_prepared_files(t, out["files"], files, partial=True)
+                out = self.infer("task", dict(asked, state_question=dict(
+                    asked=out["text"][:1000],
+                    note="The user is not asked this. Decide from issue_fixes and the other evidence. "
+                         "No fix in the evidence means there is none yet.")), t["project"], t["id"])
         result = out["text"]
         update = dict(
             result=result,
@@ -2231,6 +2469,12 @@ class Engine:
                     **self.decision(t, "Which local Git repository should be linked to this project?"),
                 }
             self.save_prepared_files(t, out["files"], files, partial=False)
+        moved = t.get("base_moved")
+        if moved and moved.get("conflicts"):
+            raise ValueError("The default branch moved and these files still overlap the fix: "
+                             + ", ".join(moved["conflicts"]) + ". Retry so the agent resolves them.")
+        if moved:
+            update["base_moved"] = None
         update["partial_changes"] = False
         if not bug and outcome == "done" and github_issue and coding and t.get("changes"):
             # Finished edits for an open issue ship as a fix branch and PR, never as a silent "done".
@@ -2669,6 +2913,10 @@ class Engine:
                 with self.db.atomic():
                     t["status"] = "failed" if isinstance(exc, connectors.Rejected) else "uncertain"
                     t["result"] = str(exc)
+                    if isinstance(exc, bugflow.BaseMoved):
+                        # Nothing was written. Prepare a replacement on the new head for fresh approval.
+                        t.update(status="queued", due=0, draft="", base_stale=True,
+                                 reason="The default branch moved; preparing a replacement fix on its new head")
                     self.save(t, str(exc))
                 raise ValueError(f"{t['status']}: {exc}") from exc
             with self.db.atomic():
@@ -2676,6 +2924,8 @@ class Engine:
             self.wake.set()
 
     def finish_delivery(self, t, receipt, milestones):
+        if t.get("issue_action"):
+            milestones = {}  # not a bug: the filed issue is the task's result, with no further milestones
         event = self.db.get("events", t.get("event", ""))
         connection_id = (
             (event["connection"] if event else "")
@@ -2824,6 +3074,9 @@ class Engine:
             self.connect(d)
             self.wake.set()
             return
+        if op == "learning_remove":
+            self.context.remove(key)
+            return
         if op in {"context_retire", "context_restore"}:
             self.context.retire(key, d.get("reason") or "Retired in the dashboard", "user", op == "context_restore")
             return
@@ -2908,6 +3161,10 @@ class Engine:
                     if type(d["slots"]) is not int or not 0 <= d["slots"] <= 64:
                         raise ValueError("Enter between 0 and 64 agent slots, or 0 for the default.")
                     s["slots"] = d["slots"]
+                if "notifications" in d:
+                    if type(d["notifications"]) is not bool:
+                        raise ValueError("Invalid notification setting.")
+                    s["notifications"] = d["notifications"]
                 if "preference" in d:
                     if d["preference"] not in {"first", "overflow", "never"}:
                         raise ValueError("Choose where tasks should run.")
@@ -2957,33 +3214,7 @@ class Engine:
                 self.db.delete("connections", key)
                 self.db.log("Disconnected", saved["label"], connection=key)
             elif op in {"accept_skill", "revert_skill", "reject_skill"}:
-                s = self.db.get("skills", key)
-                if not s:
-                    raise ValueError("Select a skill revision.")
-                if op in {"accept_skill", "reject_skill"} and (
-                    s["kind"] != "style" or s.get("status") != "pending"
-                ):
-                    raise ValueError("Workflow improvements are applied by recovery.")
-                if op == "revert_skill" and not s["active"]:
-                    raise ValueError("This revision is inactive.")
-                if op == "revert_skill" and s["kind"] == "workflow":
-                    older = [
-                        r for r in self.db.rows("skills") if r["kind"] == "workflow" and r["at"] < s["at"]
-                    ]
-                    if not older:
-                        raise ValueError("The initial discovery skill has no previous revision.")
-                    prev = max(older, key=lambda x: x["at"])
-                    prev.update(active=True, status="active")
-                    self.db.put("skills", prev)
-                s["active"] = op == "accept_skill"
-                s["status"] = {
-                    "accept_skill": "active",
-                    "revert_skill": "reverted",
-                    "reject_skill": "rejected",
-                }[op]
-                self.db.put("skills", s)
-                self.db.log("Skill " + s["status"], s["body"])
-                self.write_markdown()
+                self.skill_decision(op, key)
             elif op == "demo":
                 if not any(t.get("sample") for t in self.db.rows("tasks")):
                     self.add_project("Sample workspace", "")
@@ -3045,11 +3276,13 @@ class Engine:
                     if t["status"] != "closed":
                         t.update(status="closed", draft="", question="", reason="Closed by you")
                         self.save(t, "Closed by user")
+                        self.context.interaction("closed", "Closed this task as handled by me: " + t["title"], t)
                 elif t["status"] == "closed":
                     raise ValueError("This task is closed.")
                 elif op == "dismiss":
                     t.update(status="dismissed", draft="", question="")
                     self.save(t, "Dismissed by user")
+                    self.context.interaction("dismissed", "Dismissed this task: " + t["title"], t)
                 elif op == "retry":
                     if t["status"] not in {"failed", "question"}:
                         raise ValueError("Only failed tasks or tasks awaiting an answer can be retried.")
@@ -3124,6 +3357,10 @@ class Engine:
                     t["feedback"].append(entry)
                     t.update(status="queued", draft="", question="", due=0, new_feedback="" if choice else text)
                     self.save(t, text)
+                    self.context.interaction(
+                        "answer" if op == "answer" else "correction",
+                        f"Asked: {entry['question']}\nAnswered: {text}" if op == "answer" else text, t,
+                    )
                     if op == "answer" and t.get("decision_id"):
                         for dependent in self.db.rows("tasks"):
                             if (

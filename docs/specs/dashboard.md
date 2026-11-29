@@ -2,7 +2,7 @@
 
 **Status** — Implementation contract. Covers [US-01 through US-16](../user-stories.md) at the dashboard boundary. The draft [inbox, focus card and board](inbox-experience.md) will replace the Home and Tasks layout described here. Until it ships, this spec describes the implemented app.
 
-Home summarizes the task queue, pending suggestions, recent activity, projects and style reviews. Tasks needing attention appear first. The status counts open the corresponding filtered queue. Home offers task creation and shows the current agent provider and delivery mode. Its Connections section contains a single **Manage connections** button that opens the Connections page, where the user can choose providers and inspect accounts. Tasks also offers suggestions and the full searchable queue. Activity contains the full timeline.
+Home summarizes the task queue, pending suggestions, recent activity, projects and style reviews. Tasks needing attention appear first. The status counts open the corresponding filtered queue. Home offers task creation and shows the current agent provider and delivery mode. Its Connections section contains a single **Manage connections** button that opens the Connections page, where the user can choose providers and inspect accounts. Tasks also offers suggestions and the full searchable queue. Activity contains the full timeline, loaded a page at a time.
 
 Use warm white surfaces, graphite text and green actions throughout the workspace. Task status is written out, with an amber margin marker on rows that need a decision. Keep the task title and preview together. In activity logs, align local event times in a column next to the event description and show the date for earlier days. At narrow widths, filters and actions can wrap. Keyboard focus stays visible on rows, links and controls.
 
@@ -26,7 +26,7 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
   - a bar chart of activity events per hour (Today) or per day, one series in the app's green, with the count on hover and a text alternative listing every bar;
   - New tasks, Completed, Failed and Waiting for you. Completed and Failed count tasks whose last recorded event falls in the period. Waiting for you is the current Inbox count. Each number opens the matching list;
   - the five busiest sources (connection), projects and event kinds in the period.
-  The report is computed in the browser from the activity log and tasks the app already sends. **Ask Hermes for a report** sends Hermes a plain prompt for the same period ("Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me."). Its answer arrives in the chat.
+  The server counts the activity for the report (see [Responsiveness with a large activity log](#responsiveness-with-a-large-activity-log)), and the browser computes the task facts from the tasks it already has. **Ask Hermes for a report** sends Hermes a plain prompt for the same period ("Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me."). Its answer arrives in the chat.
 - **No task list.** Overview shows no task rows. Every number and bar opens the list it counts, in Inbox or Tasks. Implemented in `ui/app.js` (`blockersPanel`, `waitingPanel`, `projectsPanel`, `housekeeping`).
 - **What's blocking tasks.** Every task waiting on you, by blocker type: Awaiting approval (a proposal to review), Needs an answer (a question), Checkout or folder access (a question that needs a checkout chosen or a folder the agent cannot open), Failed, and Delivery uncertain. The headline counts them, a share bar shows the mix, and one labelled bar per type shows its count. Clicking a type opens the Inbox on its filter (Decision, Blocked or Failed) with the project filter cleared, so the Inbox shows the same tasks. When tasks failed, the three most common failure causes follow, grouped by the same first error line the Inbox's Auto-group uses. With nothing waiting, the panel says so.
 - **How long tasks wait on you.** The same waiting tasks bucketed by time since their last recorded event: under 1 hour, 1–24 hours, 1–7 days, over a week. The two older buckets are red when not empty. The headline is the longest wait.
@@ -47,6 +47,26 @@ The sidebar links to [Settings](#settings), which lets the user select Claude Co
 - With no tasks, the blocker and project panels show their empty states and the wait chart shows zero bars.
 - At 900 pixels wide every section is readable and the chat follows the dashboard.
 
+## Responsiveness with a large activity log
+
+The activity log grows without limit. A busy workspace records tens of thousands of events a day, and one real workspace held 157,000 events (62 MB as JSON) after a month. The browser runs every render on one thread, so the page must never receive or draw the whole log. Implemented in `store.py` (`activity_page`, `activity_report`, `activity_meta`), `engine.py`, `server.py` (`/api/activity`, `/api/activity/report`) and `ui/app.js`.
+
+- **The state poll stays small.** `/api/state` carries only the 50 newest events (`activity`), plus `activity_meta`: the latest event time per task, the project names and the connections that appear in the log. The server keeps `activity_meta` up to date by reading only rows added since the last poll. The poll never sends the full log. Tasks in the poll leave out the fields the page never shows: the file edits (`changes`), discarded attempts (`discarded`) and the delivery payload apart from its commit.
+- **The Activity view reads pages from the server.** `/api/activity` returns up to 200 events, newest first, filtered by search text, connection, project names and task. `before` asks for the events older than a given event. **Show older events** appends the next page. Search waits until typing pauses. While a page loads, the filters stay usable and the previous list stays on screen. Polling refreshes the newest page without dropping older pages the user has already loaded.
+- **The report is counted on the server.** `/api/activity/report?since=` returns the event count per 15-minute slot and the tallies by connection, project and kind since that time. The browser groups slots into its own local hours and days, so time zones and daylight saving work as before. The Overview fetches the report when it opens, when the period changes and at most every 30 seconds after that.
+- **Tasks in the poll carry previews.** Every text field longer than 400 characters is cut to its first 400 characters, and the task lists the cut fields in `truncated`. Rows, counts, grouping and Tasks search use the preview, so search matches only the first 400 characters of long text. Opening a task in the Inbox, its details, an answer or feedback form, a proposal review or a delivery outcome reads it in full from `/api/task?id=` first. A review never shows or approves a preview. The full copy is reused until the task changes in the poll. While the Inbox loads it, the detail pane says so. A branch proposal whose draft was cut keeps its file count and message in `draft_outline`, so its row still reads "Publish N changed files: …", and a proposal preview waits for the full draft instead of showing a cut one.
+- **Task timelines load per task.** A task's Activity tab reads that task's 200 newest events from `/api/activity?task=`, and shows a note when older events exist. **Why it surfaced** uses the task's first Discovery event, which the server returns with the page.
+- **Reads leave the writers alone.** Paged and report reads use their own read-only SQLite connection, so a slow search never holds the lock that agents and sync need to write.
+
+### Acceptance criteria
+
+- With a log of 150,000 events, `/api/state` stays under 1 MB and answers in well under a second, and switching to Activity, Overview or Inbox draws at most 200 events.
+- The Activity filters return the same events as filtering the full log, including child projects of a group, events attributed to a connection through their task, and Unicode text in search.
+- **Show older events** pages through the whole log without repeats or gaps, and disappears after the oldest event.
+- The Overview counts (events today, bars, By source, By project, By kind) match a count over the full log for each period.
+- A task with more than 200 events shows its newest 200 events and says that older events exist.
+- With 900 tasks whose text runs to several megabytes, the tasks in `/api/state` stay under 3 MB. Opening a task with a long body, result or draft shows all of it, and its review shows and approves the full draft at the version on screen. A stale-proposal warning appears only when the task changes, not because the open copy is the full one.
+
 ## Settings
 
 Settings is one page with four tabs. Each control sits on its tab and saves when it changes, so no dialog stands between the user and a setting. The tab is part of the address (`#settings?tab=agents`), so links from Setup, the toolbar and the sidebar footer open the right one. An unknown tab opens Delivery. Implemented in `ui/app.js` (`settingsPage`, `settingChanged`).
@@ -56,7 +76,7 @@ Settings is one page with four tabs. Each control sits on its tab and saves when
 | **Delivery** (default) | Dry mode and Live mode as two radio cards, each saying what it lets leave without you, and a link to Decision rules. |
 | **Agents** | *Task agent*: Claude Code and Codex CLI as a radio list with their state, version and **Sign in** when needed. The chosen one is marked *Prepares tasks*. A note says the CLI may send task context to its AI service. One **Check again** rechecks every agent. *Orchestrator*: the Hermes row with its state, a **Uses** subscription picker, **Sign in**, **Open dashboard** and **Retry install**. |
 | **Instances** | This instance and every paired one, with Rename, Add checkout, Add instance, Join and Remove. With a paired instance, *This instance's share* adds **Tasks on this instance** (Run here first, Overflow only, Never run agents) and **Agent slots**. |
-| **Workspace** | Folder access, the ignore list with its counts, and loading the sample workspace. |
+| **Workspace** | A **Notify me** switch for [notifications](#notifications), folder access, the ignore list with its counts, and loading the sample workspace. |
 
 - Choosing **Live mode** saves nothing yet. The radio stays on Dry mode and a dialog explains that agents will send without asking whenever every applicable rule allows the full action. **Turn on live mode** saves it. Closing the dialog keeps dry mode. Choosing **Dry mode** saves at once, because it only adds approvals.
 - Every other change saves immediately and confirms in a notice, such as "Codex CLI now prepares tasks.". Changing the task agent or the Hermes subscription rechecks agent status.
@@ -72,6 +92,44 @@ Settings is one page with four tabs. Each control sits on its tab and saves when
 - With a paired instance, change Tasks on this instance and Agent slots, then reload: both are kept. An invalid slot count is refused with a message.
 - Setup's **Change agent** opens Agents and its delivery **Change** opens Delivery.
 - At 390 pixels wide every tab is readable and every control is reachable.
+- On Workspace, turn **Notify me** off and reload: it stays off.
+
+## Notifications
+
+Covers [US-40](../user-stories.md). The user can leave the dashboard closed and still hear when work needs them. Implemented in `notifications.py`, the tick in `engine.py`, `server.py` and `desktop/main.swift`.
+
+- **When.** The desktop app posts one macOS notification when a task enters a state that needs the user, and when a task the orchestrator dispatched (`origin` is `orchestrator`) becomes done. The states and what the notification says:
+
+  | Task state | Title |
+  |---|---|
+  | `review` | Needs your approval |
+  | `question` | Needs your answer |
+  | `question` on an inaccessible checkout | Needs folder access |
+  | `failed` | Failed: retry or give instructions |
+  | `uncertain` | Check whether it was delivered |
+  | `done`, dispatched by the orchestrator | Finished |
+
+  The body is the task title, at most 200 characters, and nothing from the proposed content. Tasks the user started, tasks a reactive pass created, and skipped tasks do not notify when they finish. Sample workspace tasks never notify.
+- **Once per state change.** The service records the state each task was last seen in, in `notifications.json` in the data directory. It notifies only when a task's state differs from that record. A new version in the same state, such as an edited draft still in review, a dashboard refresh or a restart, posts nothing. A task that leaves a state and later returns to it, such as a draft sent back with instructions and proposed again, notifies again. The record is written before the notification is posted, so a crash can lose one notification but never repeats one. If the file cannot be written, memory still prevents repeats until the next start. The system notification's identifier is the task id and version, as a second guard.
+- **First start.** With no record yet, for example after updating to this version, the current states are recorded without notifying, so existing work does not flood the screen. States reached while the app was closed notify on the next start.
+- **Synced history.** The record also keeps `since`, the time this instance last checked, refreshed at least once a minute while it runs. A task seen for the first time notifies only if it was created after `since`, less 10 minutes for sync delay. Older tasks that first arrive by pairing or sync, including finished orchestrator tasks, are recorded silently. Once recorded, a later state change notifies as usual. A task's state-entry time is not tracked, so an older task that first arrives already needing the user stays silent; it is still in the Inbox.
+- **Setting.** Settings → Workspace has a **Notify me** switch, on by default, saved as `notifications` in settings. When it is off, states are still recorded but nothing is posted, so turning it back on does not replay what happened meanwhile.
+- **Which instance.** Only a service started by the desktop app notifies. The host passes its process id, and the service then writes each notification to its standard output as a `notify {json}` line after the launch link. The host reads these lines and posts them with the UserNotifications framework. A headless VPS writes nothing. The Mac notifies for tasks on any paired instance, because tasks sync. Each Mac keeps its own record, which is not synced.
+- **Permission.** The first notification asks macOS for permission. If the user declines, nothing is shown; the app keeps working. The notification is not shown while the dashboard window is focused, since the task is already on screen. It still goes to Notification Center.
+- **Clicking.** Clicking a notification brings the dashboard forward and opens the task: in the Inbox when it needs the user, otherwise in its detail dialog. If the task has not reached the dashboard yet, it opens after the next refresh. If the app was quit, macOS relaunches it and the task opens once the dashboard has loaded.
+
+### Acceptance criteria
+
+- A task that moves from working to review produces exactly one notification titled "Needs your approval" with the task title. Further refreshes, an edited draft and a restart produce none.
+- Each state in the table produces its title. A done task dispatched by the orchestrator says "Finished". A done task the user created and a skipped dispatched task produce none.
+- A draft sent back with instructions and proposed again notifies a second time.
+- The first start with no record posts nothing for tasks already waiting. A task that fails while the app is closed notifies on the next start.
+- Pairing an instance that brings 40 older tasks, some waiting and some finished by the orchestrator, posts nothing. A task created on the peer seconds before it synced does notify, and so does a later state change on one of the older tasks.
+- With **Notify me** off, nothing is posted. Turning it on again posts nothing for changes made while it was off.
+- A service without the desktop host, such as on a VPS, tracks and writes nothing.
+- Clicking a notification opens that task in the dashboard, including after the window was closed.
+
+Verified by `tests/test_notifications.py`. Not yet verified on screen: that macOS shows the permission prompt and the banner for the ad-hoc signed build, that clicking opens the task, and the relaunch-on-click path after quitting.
 
 ## Inbox view
 
@@ -95,7 +153,7 @@ The Inbox is the landing view. It has three columns: the sidebar, the task list 
 
 - Home, Tasks and supporting activity use recognizable icons for known sources such as GitHub, Slack and email. Icons have accessible names and hover labels. Task rows keep project, repository, workspace and account names visible and searchable. Unknown sources display their text. Connection controls name the provider for assistive technology even when its icon supplies the visual label.
 
-- A branch publish review lists the branch, base commit, linked issue, commit message and changed files, and says the write waits for approval because it goes to GitHub. Each file's full proposed content sits in its own collapsed section, so the card stays readable while the exact content remains on screen. A pull request review shows its title, branches and exact description. The task list preview names the file count and commit message instead of raw JSON.
+- A branch publish review lists the repository, branch, base commit, linked issue, commit message and changed files, and says the write waits for approval because it goes to GitHub. Each file has its own section headed by its path, whether it is new or modified, its added and removed line counts, and **executable** for mode 100755. Inside is a unified diff against the base revision recorded in the proposal: removed and added lines with three lines of context, with a new file shown as all additions. A file's section starts open when its diff has at most 80 lines and collapsed otherwise. A diff longer than 400 lines is shortened, and the section says so. Below the diff, a collapsed **Full proposed content** section shows the exact replacement and its Git mode, so the exact content remains on screen. Older proposals without a diff show only the full content. Approval stays bound to the displayed version: if the task changes while the preview is open, the approve button is disabled and the server rejects the old version. A pull request review shows its title, branches and exact description. The task list preview names the file count and commit message instead of raw JSON.
 - Task context renders Markdown headings, lists, emphasis, links, tables and fenced code offline. Raw HTML is inert, images make no network requests, and outbound approval previews retain their exact content.
 - In Settings the user can edit the ignore list of named projects, GitHub repositories (owner/repo), and local checkout paths. Existing scopes remain visible for editing. A paused task shows its status.
 - Home and Projects show **Ignore project** beside each named project. An explicit exclusion can be removed there. A child covered by a parent identifies the parent. In both task queues and suggestions, clicking a project or repository name opens its own details with the applicable ignore or unignore control. The task title opens the task independently. The names are individually keyboard accessible on narrow and wide screens. The queue’s **I** shortcut opens scope details. GitHub repository details include a link to GitHub, and local repositories show their checkout path. Task actions and the GitHub repository list also offer applicable exclusion controls. Before applying a change, show the exact project or repository and the effect on existing and future work. Changing one exclusion preserves all other entries.
