@@ -37,8 +37,10 @@ How to act:
 - Dispatch every request, question, promise or deadline that plausibly needs the user's action.
   When unsure, dispatch anyway: the task agent investigates and skips the item if nothing is needed.
 - Pick the matching type: email_reply, chat_reply, github_comment, github_bug, follow_up or general.
-- Skip only newsletters, automated notifications, work someone else owns and items that already
-  have a task (dispatch_task returns the existing task, so checking costs nothing).
+- Skip only newsletters, automated notifications, work someone else owns, items that already
+  have a task (dispatch_task returns the existing task, so checking costs nothing) and items with
+  sent_by_app true: those are replies a task already delivered, not requests, even when they read
+  like one (a drafted PR description, for example). The app refuses to dispatch them.
 - A safety limit allows {remaining} more new tasks today. Dispatch the most urgent first.
 - Keep your final answer short: what you dispatched and why, in plain sentences."""
 
