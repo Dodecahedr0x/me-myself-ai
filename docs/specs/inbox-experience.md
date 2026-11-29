@@ -120,7 +120,7 @@ An explicit sample workspace still demonstrates the whole flow without accounts.
 
 - With fixture tasks in every state, the inbox lists exactly the Review, NeedsInput, Uncertain, decision-needing failure and unread result rows. Urgent rows come first under their heading. Working and snoozed rows appear only on the board.
 - Each row shows line one, project, source with account, and instance. Two rows with the same title are distinguishable.
-- Opening a review card shows the account, destination, full content and version. Pressing **E** on it confirms exactly that version, and the fixture connector records one write at once. **Z** afterwards does not affect the send.
+- Opening a review card shows the action's name, its links, the account, destination, the content to judge and the version. Pressing **E** on it confirms exactly that version, and the fixture connector records one write at once. **Z** afterwards does not affect the send.
 - A task result whose approve option names a stale version is rejected and shown as a failure. A revised proposal needs a fresh approval.
 - **1–9**, **R**, **L**, **N**, **S**, **B** and **⌘K** perform their actions. Letter keys are inert while typing in a field. Every action is also reachable by pointer.
 - Pasting a three-line list into compose creates three rows with independent agents.

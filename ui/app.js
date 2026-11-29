@@ -181,8 +181,7 @@ function answerChoices(t, detailed=false) {
 }
 function rows(tasks) {
   return tasks.map(t=>{
-    const branch=t.operation==="publish branch"&&structuredDraft(t);
-    const proposal=Array.isArray(branch?.files)?"Publish "+branch.files.length+" changed files: "+branch.message:t.draft;
+    const proposal=actionName(t)+" · "+actionSummary(t);
     const preview = (t.status==="review"?proposal:t.status==="question"?t.question:"") || t.result || t.reason || t.body || "";
     const shortcuts=taskActionNames(t).map(action=>{
       const [label,glyph,key]=taskShortcuts[action];
@@ -1304,35 +1303,68 @@ function facts(items) {
   return '<dl class="facts">'+items.filter(([,v])=>v!=null && v!=="").map(([k,v,source])=>'<div><dt>'+esc(k)+'</dt><dd>'+(source?sourceIdentity(source):esc(plain(v)))+'</dd></div>').join("")+'</dl>';
 }
 function group(label,html) { return '<section class="detail-group"><h3>'+sourceMark(label)+'</h3>'+html+'</section>'; }
+// An approval card names its action in one line, links to where it lands and shows only what the user must judge.
+// Branch contents and diffs stay on GitHub or in the task's checkout; see dashboard.md, "Approval cards".
+function actionRepository(t) {
+  return t.milestones?.repository || (t.operation==="publish branch"?String(t.destination||"").split("/").slice(0,2).join("/"):t.destination) || "";
+}
+function actionName(t) {
+  const data=structuredDraft(t)||{}, repo=actionRepository(t), pr=t.milestones?.pr;
+  switch (t.operation||"reply") {
+    case "reply": return "Send a reply to "+(t.destination||"the thread");
+    case "calendar_event": return "Add “"+(t.calendar_payload?.summary||t.subject||"an event")+"” to your calendar";
+    case "create issue": return "Open an issue in "+repo;
+    case "publish branch": return "Push branch "+(data.branch||"")+" to "+repo;
+    case "create pull request": return "Open a pull request in "+repo;
+    case "submit PR review": return "Post a review comment on pull request "+(pr?"#"+pr:"");
+    default: return titleCase(t.operation);
+  }
+}
+function actionSummary(t) {
+  const data=structuredDraft(t)||{}, files=Array.isArray(data.files)?data.files.length:0;
+  if (t.operation==="publish branch") return files+" changed file"+(files===1?"":"s")+": "+(data.message||"");
+  if (t.operation==="create pull request") return data.title||"";
+  if (t.operation==="create issue") return t.title||"";
+  return plain(t.draft).split("\n").find(line=>line.trim())||"";
+}
+function actionLinks(t) {
+  const data=structuredDraft(t)||{}, repo=actionRepository(t), github="https://github.com/"+repo;
+  const issue=data.issue||t.milestones?.issue, links=[];
+  if (t.operation==="submit PR review") links.push([t.destination,"Open the pull request"]);
+  else if (t.milestones?.url) links.push([t.milestones.url,"Open the pull request"]);
+  if (t.operation==="create pull request" && data.head) links.push([github+"/compare/"+encodeURIComponent(data.base)+"..."+encodeURIComponent(data.head),"See the changes on GitHub"]);
+  if (issue && repo && ["publish branch","create pull request","submit PR review"].includes(t.operation)) links.push([github+"/issues/"+issue,"Issue #"+issue]);
+  if ((t.operation||"reply")==="reply" && t.url) links.push([t.url,"Open the thread"]);
+  const html=links.map(([url,label])=>sourceReference(url,label)).filter(Boolean).join(" ");
+  return html?'<p class="action-links">'+html+'</p>':"";
+}
 function draftPreview(t) {
-  if (t.operation==="submit PR review") return facts([["Review type","Comment"],["Commit",t.payload?.commit_id]])+quote(t.draft);
+  if (t.operation==="submit PR review") return facts([["On commit",String(t.payload?.commit_id||"").slice(0,7)]])+quote(t.draft);
   if (t.operation==="calendar_event" && t.calendar_payload) {
     const event=t.calendar_payload;
-    return facts([["Event",event.summary],["Starts",new Date(event.start.dateTime).toLocaleString()],["Ends",new Date(event.end.dateTime).toLocaleString()]])+
+    return facts([["Starts",new Date(event.start.dateTime).toLocaleString()],["Ends",new Date(event.end.dateTime).toLocaleString()]])+
       '<details><summary>Event details</summary>'+quote(t.draft)+'</details>';
   }
   const data=structuredDraft(t);
-  if (t.operation==="publish branch" && Array.isArray(data?.files)) return branchPreview(t,data);
-  if (t.operation==="create pull request" && data?.head) return facts([["Title",data.title],["Merges",data.head+" into "+data.base]])+group("Description",quote(data.body));
+  if (t.operation==="publish branch" && Array.isArray(data?.files)) {
+    const count=data.files.length+" changed file"+(data.files.length===1?"":"s");
+    return facts([["Commit message",data.message],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],[count,data.files.map(f=>f.path).join("\n")]]);
+  }
+  if (t.operation==="create pull request" && data?.head) return facts([["Title",data.title],["Merges",data.head+" into "+data.base]])+'<details><summary>Description</summary>'+quote(data.body)+'</details>';
+  if (t.operation==="create issue") return facts([["Title",t.title]])+'<details><summary>Issue text</summary>'+quote(t.draft)+'</details>';
   return quote(t.draft);
 }
 function structuredDraft(t) {
   try { const value=JSON.parse(t.draft); return value && typeof value==="object" ? value : null; } catch { return null; }
 }
-function branchPreview(t,data) {
-  const files=data.files, count=files.length+" changed file"+(files.length===1?"":"s");
-  const lines=text=>{ const n=plain(text).split("\n").length; return n+" line"+(n===1?"":"s"); };
-  return '<p class="policy-note">Publishing writes to GitHub as '+esc(t.account||"your account")+', so it waits for your approval.</p>'+
-    facts([["Branch",data.branch],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],["Fixes issue",data.issue?"#"+data.issue:""],["Commit message",data.message]])+
-    group(count,files.map(f=>'<details><summary>'+esc(f.path)+' · '+lines(f.content)+'</summary>'+quote(f.content)+'</details>').join(""));
-}
 const present=v=>v!=null && v!=="" && (!Array.isArray(v)||v.length>0);
 function proposalPreview(t) {
   const categories = [...new Set([t.kind,...(t.categories||[]),...(present(t.commitments)?["commitment"]:[])].filter(Boolean))];
   const applicable=categories.map(k=>[titleCase(k),modes[state.rules.find(r=>r.project===t.project&&r.kind===k)?.mode]||"Require review"]);
-  return group("Proposed action",facts([["Operation",t.operation||t.kind||"External write"],["Sending account",t.account||"Unavailable"],["Destination",t.destination||"Unavailable"],["Subject",t.subject],["Version",t.version]])+draftPreview(t)+
+  return '<section class="detail-group proposal"><h3 class="action-name">'+esc(actionName(t))+'</h3>'+actionLinks(t)+
+    facts([["As",t.account||"Unavailable"],["To",t.destination||"Unavailable"],["Subject",t.subject],["Version",t.version]])+draftPreview(t)+
     (present(t.commitments)?group("Commitments",quote(t.commitments)):"")+
-    (applicable.length?'<details><summary>Decision rules</summary>'+facts(applicable)+'</details>':""));
+    (applicable.length?'<details><summary>Decision rules</summary>'+facts(applicable)+'</details>':"")+'</section>';
 }
 function approvalButton(t) {
   const ready=present(t.draft)&&present(t.account)&&present(t.destination)&&t.version!=null;
