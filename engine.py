@@ -527,6 +527,7 @@ class Engine:
             return dict(
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
+                app_version=os.environ.get("MEMYSELFAI_APP_VERSION", ""),
                 activity=activity,
                 connections=[
                     c for c in connections if not c.get("github_parent") and not c.get("slack_parent")
