@@ -78,6 +78,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.key = digest(self.slack["id"], "T01/C01/" + self.ts)
         self.pr_url = "https://github.com/fixture/report/pull/8"
         self.pr, self.branch = {}, ""
+        self.issue = {"state": "open", "assignees": []}
         self.writes = []
         for name, kwargs in [
             ("engine.worker.run_agent", {"side_effect": self.model}),
@@ -171,7 +172,7 @@ class BugIntegrationTests(unittest.TestCase):
             self.fail("Unexpected fixture write: " + suffix)
         reads = {
             "": {"full_name": "fixture/report", "default_branch": "main"},
-            "/issues/7": {"state": "open", "assignees": []},
+            "/issues/7": self.issue,
             "/git/ref/heads/main": {"object": {"sha": self.base}},
             "/git/commits/" + self.base: {"tree": {"sha": "oldtree"}},
             "/git/ref/heads/" + self.branch: {"object": {"sha": "newcommit"}},
@@ -236,6 +237,29 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertIn("<@U1>", notification["draft"])
         self.assertIn(self.pr_url, notification["draft"])
         return notification
+
+    def test_issue_closed_on_github_closes_the_task_instead_of_failing(self):
+        self.engine.sync(self.slack)
+        self.engine.discover(self.key)
+        self.approve(self.prepare("create issue"))
+        self.issue.update(state="closed", state_reason="completed")
+        self.engine.process(self.key)
+        task = self.row()
+        self.assertEqual(task["status"], "closed", task["result"])
+        self.assertIn("Issue #7 was closed on GitHub as completed", task["reason"])
+        self.assertNotIn("must have an open issue", task["result"])
+        self.assertEqual(len(self.writes), 1, "only the issue was filed")
+
+    def test_issue_closed_after_approval_closes_the_task_without_writing(self):
+        self.engine.sync(self.slack)
+        self.engine.discover(self.key)
+        self.approve(self.prepare("create issue"))
+        task = self.prepare("publish branch")
+        self.issue.update(state="closed", state_reason="not_planned")
+        with self.assertRaisesRegex(ValueError, "closed on GitHub as not planned"):
+            self.engine.action(dict(op="approve", id=self.key, version=task["version"]))
+        self.assertEqual(self.row()["status"], "closed")
+        self.assertEqual(len(self.writes), 1, "nothing was published for a closed issue")
 
     def test_four_approvals_complete_bug_and_notify_reporter(self):
         self.approve(self.run_to_notification())
@@ -647,7 +671,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertEqual(row["status"], "question")
         self.assertTrue(any(r["kind"] == "Command budget spent" for r in self.engine.db.history()))
 
-    def test_command_request_after_wrap_up_still_fails(self):
+    def test_command_request_after_wrap_up_continues_in_a_fresh_attempt(self):
         task = self.engine.new_task("Run the fixture suite in this checkout", "Reporting", kind="coding",
                                     status="question", context_checked=True, repository=str(self.repo),
                                     question="I can't run commands in this checkout. Please paste the output.")
@@ -657,8 +681,36 @@ class BugIntegrationTests(unittest.TestCase):
             self.engine.process(task["id"])
         self.assertEqual(command.call_count, 4)
         row = self.engine.db.get("tasks", task["id"])
+        self.assertEqual(row["status"], "scheduled", "a spent budget does not wait on the user to retry")
+        self.assertEqual(row["budget_continuations"], 1)
+        self.assertEqual(len(row["earlier_command_results"]), 4)
+        # The next attempt sees what was already run, and its result clears the carried state.
+        self.engine.db.put("tasks", dict(row, due=0))
+        responses = [dict(outcome="question", text="Which release?"), dict(question="Which release?")]
+        with patch("worker.run_agent", side_effect=responses) as agent:
+            self.engine.process(task["id"])
+        self.assertEqual(len(agent.call_args_list[0].args[1]["task"]["earlier_command_results"]), 4)
+        row = self.engine.db.get("tasks", task["id"])
+        self.assertEqual(row["status"], "question")
+        self.assertNotIn("earlier_command_results", row)
+        self.assertNotIn("budget_continuations", row)
+
+    def test_command_requests_after_two_continuations_fail(self):
+        task = self.engine.new_task("Run the fixture suite in this checkout", "Reporting", kind="coding",
+                                    status="question", context_checked=True, repository=str(self.repo),
+                                    question="I can't run commands in this checkout. Please paste the output.")
+        self.engine.resume_repository_questions()
+        with patch("worker.run_agent", return_value=dict(outcome="run", text="exit 1")), patch(
+                "worker.run_command", return_value=dict(exit_code=1, output="failed")):
+            for _ in range(3):
+                self.engine.process(task["id"])
+                row = self.engine.db.get("tasks", task["id"])
+                if row["status"] == "scheduled":
+                    self.engine.db.put("tasks", dict(row, due=0))
+        row = self.engine.db.get("tasks", task["id"])
         self.assertEqual(row["status"], "failed")
         self.assertIn("No further local commands", row["result"])
+        self.assertEqual(len(row["earlier_command_results"]), 8)
 
     def test_setup_step_installs_without_asking_and_returns_its_result(self):
         task = self.engine.new_task("Run the Go tests in this checkout", "Reporting", kind="coding",

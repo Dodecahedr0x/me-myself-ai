@@ -51,10 +51,18 @@ def action(kind, account, destination, data, preview):
     )
 
 
+class IssueClosed(Rejected):
+    """The bug's issue was closed on GitHub, so the task closes instead of failing."""
+
+
 def _issue(conn, number, account, api):
     issue = api(conn, "GET", f"issues/{number}")
-    if issue["state"] != "open" or "pull_request" in issue:
+    if "pull_request" in issue:
         raise Rejected("The linked bug must have an open issue.")
+    if issue["state"] != "open":
+        how = {"completed": " as completed", "not_planned": " as not planned"}.get(issue.get("state_reason"), "")
+        raise IssueClosed(f"Issue #{number} was closed on GitHub{how}, so nothing is left to do here. "
+                          "Any edits stay in this task's worktree.")
     owners = {a["login"].casefold() for a in issue.get("assignees", [])}
     return not owners or account.casefold() in owners
 

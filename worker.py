@@ -99,6 +99,14 @@ class AgentTimeout(WorkerError):
     """A local inference process exceeded its preparation deadline."""
 
 
+class CommandBudgetSpent(WorkerError):
+    """A task agent asked to run something after its wrap-up turn. Carries the results it already has."""
+
+    def __init__(self, message, results):
+        super().__init__(message)
+        self.results = results
+
+
 INSTRUCTIONS = {
     "suggestions": """Look for concrete, unfinished work the user could do next, using recent activity
 across sources. Correlate signals only when the supplied facts connect them. An app name or a file edit
@@ -150,6 +158,8 @@ A prior request for the user to run a command can be resolved by running it your
 When command_budget_exhausted is set, no more run or setup outcomes are accepted: finish now with
 done, draft or question from command_results, listing any check you could not complete in unverified.
 Do not rerun a command whose result is already in command_results; change it or move on.
+task.earlier_command_results holds commands an earlier attempt at this task already ran, with their
+output: use them as evidence instead of running the same commands again.
 When setup_steps_remaining is positive and a command needs a missing toolchain or dependencies, use
 outcome setup with text "install go", "install rust", "install c" (a C/C++ compiler and linker, also
 needed when Rust reports linker `cc` not found), "fetch go <folder>", "fetch rust <folder>" or
