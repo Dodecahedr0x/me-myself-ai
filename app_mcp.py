@@ -163,7 +163,7 @@ def _task_summary(t):
     return {k: t.get(k, "") for k in ("id", "title", "project", "status", "source", "kind", "reason", "created")}
 
 
-def _item(e, connection):
+def _item(e, connection, sent_by_app=False):
     raw = e["raw"]
     return dict(
         id=e["id"],
@@ -173,6 +173,8 @@ def _item(e, connection):
         body=raw.get("body", "")[:MAX_TEXT],
         author=raw.get("context", {}).get("author", ""),
         authored_by_user=bool(raw.get("authored")),
+        # The app delivered this item itself (a reply a task sent). It records finished work, not a request.
+        sent_by_app=sent_by_app,
         at=raw.get("timestamp"),
         url=raw.get("url", ""),
         project=e.get("project", ""),
@@ -245,7 +247,7 @@ class Tools:
         hits.sort(key=lambda e: e["raw"].get("timestamp", 0), reverse=True)
         out = []
         for e in hits[: _limit(args)]:
-            row = _item(e, self.connection(e))
+            row = _item(e, self.connection(e), self.engine.previously_sent(e))
             row["body"] = row["body"][:600]
             out.append(row)
         return out
@@ -258,13 +260,13 @@ class Tools:
             own = self.db.get("events", self.own_task(session).get("event", ""))
             if not own or not (e["id"] == own["id"] or self.engine.same_thread(own, e)):
                 raise Refused("A task agent can read only items in its own thread.")
-        return _item(e, self.connection(e))
+        return _item(e, self.connection(e), self.engine.previously_sent(e))
 
     def read_thread(self, session, args):
         e = self.db.get("events", self.own_task(session).get("event", ""))
         if not e:
             return {"source": None, "earlier": []}
-        return {"source": _item(e, self.connection(e)), "earlier": self.engine.thread_context(e)}
+        return {"source": _item(e, self.connection(e), self.engine.previously_sent(e)), "earlier": self.engine.thread_context(e)}
 
     def list_projects(self, session, args):
         return [{"name": p["name"], "parent": p.get("parent") or "", "global": bool(p.get("global"))}
@@ -291,6 +293,12 @@ class Tools:
             raise Refused("Someone else owns this work.")
         return e, c
 
+    def _not_sent_by_app(self, e):
+        # The app's own delivered reply comes back as activity but is never new work. Without this check the
+        # orchestrator reads a posted PR description as the user's request and redoes the task.
+        if self.engine.previously_sent(e):
+            raise Refused("The app posted this item itself as a task's reply; it is not new work.")
+
     def spend(self, session):
         """A runaway guard on new tasks per day. Returning an existing task costs nothing."""
         orchestrator = getattr(self.engine, "orchestrator", None)
@@ -303,6 +311,7 @@ class Tools:
         if kind not in TASK_TYPES:
             raise Refused("Unknown task type.")
         e, c = self._event(args.get("evidence"))
+        self._not_sent_by_app(e)
         title = _text(args, "title", 300)
         body = _text(args, "body", empty=True)
         project = self._project(args) if args.get("project") else e.get("project") or self.engine.global_project
@@ -341,7 +350,7 @@ class Tools:
                 return
             e = self.db.get("events", request_id)
             c = self.db.get("connections", request["connection"])
-            if e and c and not self.db.get("tasks", request_id):
+            if e and c and not self.db.get("tasks", request_id) and not self.engine.previously_sent(e):
                 known = any(p["name"] == request["project"] for p in self.db.rows("projects"))
                 project = request["project"] if known else e.get("project") or self.engine.global_project
                 self._create(e, c, request["type"], request["title"], request["body"], project, request["role"])

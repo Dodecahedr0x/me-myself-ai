@@ -89,6 +89,8 @@ When Hermes decides that an item needs action, it calls `dispatch_task` with a t
 2. spawns a fresh task agent on the owner, with a session token scoped to that task's evidence and write capability.
 3. reports the outcome back to Hermes when the task finishes, waits for the user, or fails.
 
+An item the app delivered itself, such as a task's reply or issue comment that comes back through sync, is never new work. Activity reads mark it `sent_by_app`. `dispatch_task` refuses it, and an instance that owns the connection drops a forwarded request for it without creating a task. Discovery already skips the same items as *Already delivered by this app*. Without this, a posted reply that reads like a request, such as a drafted PR description, came back as "the user's comment" and started a second task redoing the work.
+
 This is the same for every task type: email replies, chat replies, calendar responses, bug fixes and follow-ups. Each type's details live in its [declaration](agents-and-app-mcp.md#task-types).
 
 ## Talking to the orchestrator
