@@ -377,26 +377,95 @@ function overview() {
   return '<div class="dashboard dash-grid"><div class="dash-main"><div id="ov-top"></div><div id="ov-main"></div></div>'+
     '<aside class="dash-chat" id="ov-chat" aria-label="Chat with Hermes"><div id="ov-chat-head"></div><div class="chat-thread" id="ov-thread" aria-live="polite"></div><div id="ov-composer"></div></aside></div>';
 }
-function overviewMain() {
-  const ordered = recent(state.tasks.filter(t=>!["closed","paused"].includes(t.status)),"created");
-  const attention = ordered.filter(t=>groups.attention.includes(t.status));
-  const active = ordered.filter(t=>groups.progress.includes(t.status));
-  const queue = attention.length+active.length ? taskTable([...attention,...active].slice(0,8)) : empty(ordered.length?"Nothing open. Completed work is in Tasks.":"No tasks yet.");
-  const events = recent(state.activity,"at").slice(0,8);
-  const projects = state.projects.map(p=>{
-    const count = [...attention,...active].filter(t=>inProject(p.name,t.project)).length;
-    return entry("projects",p.name,[count+" open",p.repos?.length?p.repos.length+(p.repos.length===1?" repository":" repositories"):""].filter(Boolean).join(" · "),projectControls(p));
+// Dashboard panels: what blocks tasks, how long they wait, and where tasks sit by project.
+// See docs/specs/dashboard.md#overview-dashboard. No task rows: every number opens its list.
+const blockerTypes = [
+  ["approval","Awaiting approval","Waiting for you to approve a proposed write"],
+  ["answer","Needs an answer","The agent asked you a question"],
+  ["checkout","Checkout or folder access","The agent needs a checkout chosen or a folder it can open"],
+  ["failed","Failed","The agent stopped with an error"],
+  ["delivery","Delivery uncertain","A send may or may not have gone out"],
+];
+function blockerType(t) {
+  if (t.status==="failed") return "failed";
+  if (t.status==="uncertain") return "delivery";
+  if (t.status==="review") return "approval";
+  if (t.status==="question") return t.checkout_inaccessible||t.repository_question?"checkout":"answer";
+  return "";
+}
+const pct=(n,total)=>(total?n/total*100:0).toFixed(1)+"%";
+function meterRow(label,n,total,cls,attrs) {
+  const tag=attrs?'button type="button" '+attrs:'div';
+  return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+n)+'"><span class="meter-label"><i class="swatch '+cls+'"></i>'+esc(label)+'</span>'+
+    '<span class="meter-track" aria-hidden="true"><i class="'+cls+'" style="width:'+pct(n,total)+'"></i></span><b>'+n+'</b></'+tag.split(" ")[0]+'></li>';
+}
+function blockersPanel() {
+  const waiting=state.tasks.filter(t=>blockerType(t));
+  const by=Object.fromEntries(blockerTypes.map(([k])=>[k,waiting.filter(t=>blockerType(t)===k)]));
+  const peak=Math.max(1,...Object.values(by).map(l=>l.length));
+  const share='<div class="share-bar" role="img" aria-label="'+esc(blockerTypes.map(([k,name])=>name+" "+by[k].length).join(", "))+'">'+
+    blockerTypes.filter(([k])=>by[k].length).map(([k,name])=>'<i class="b-'+k+'" style="flex:'+by[k].length+'" title="'+esc(name+": "+by[k].length)+'"></i>').join("")+'</div>';
+  const rows=blockerTypes.map(([k,name,why])=>by[k].length?meterRow(name,by[k].length,peak,"b-"+k,'data-action="overview-blocker" data-filter="'+inboxKind(by[k][0])+'" aria-label="'+esc(by[k].length+" "+name+": "+why+". Open in Inbox")+'"'):"").join("");
+  const causes=new Map();
+  for (const t of by.failed) { const k=errorKey(t), c=causes.get(k)||[errorHead(t),0]; c[1]++; causes.set(k,c); }
+  const top=[...causes.values()].sort((a,b)=>b[1]-a[1]).slice(0,3);
+  const failures=top.length?'<div class="report-list"><h3>Top failure causes</h3><ol>'+top.map(([head,n])=>'<li><span title="'+esc(head)+'">'+esc(head)+'</span><b>'+n+'</b></li>').join("")+'</ol></div>':"";
+  const body=waiting.length?'<p class="panel-figure"><strong>'+waiting.length+'</strong> '+(waiting.length===1?"task is":"tasks are")+' waiting on you</p>'+share+'<ul class="meters">'+rows+'</ul>'+failures:
+    '<div class="panel-empty">'+icon("done",22)+'<p>Nothing is blocked. Agents keep working on their own.</p></div>';
+  return '<section class="block panel"><div class="section-title"><h2>What\'s blocking tasks</h2>'+link("Open Inbox","inbox")+'</div>'+body+'</section>';
+}
+function waitedFor(seconds) {
+  const m=Math.floor(seconds/60), h=Math.floor(m/60), d=Math.floor(h/24);
+  return d?d+(d===1?" day":" days"):h?h+"h":Math.max(m,1)+"m";
+}
+function waitingPanel() {
+  const events=lastEvents(), now=Date.now()/1000;
+  const ages=state.tasks.filter(t=>blockerType(t)).map(t=>now-(events.get(String(t.id))||Number(t.created||now)));
+  const buckets=[["Under 1 hour",0,3600],["1–24 hours",3600,86400],["1–7 days",86400,604800],["Over a week",604800,Infinity]];
+  const counts=buckets.map(([,lo,hi])=>ages.filter(a=>a>=lo && a<hi).length), peak=Math.max(1,...counts);
+  const oldest=ages.length?Math.max(...ages):0;
+  const bars='<ol class="bars short" role="img" aria-label="'+esc("Tasks waiting on you by time waited: "+buckets.map(([n],i)=>n+" "+counts[i]).join(", "))+'">'+
+    buckets.map(([name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" class="'+(i>=2&&counts[i]?"stale":"")+'" data-tip="'+esc(name+": "+counts[i])+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("")+'</ol>'+
+    '<div class="bar-axis even" aria-hidden="true">'+buckets.map(([n])=>'<span>'+esc(n)+'</span>').join("")+'</div>';
+  const head=ages.length?'<p class="panel-figure"><strong>'+esc(waitedFor(oldest))+'</strong> longest wait</p>':'<p class="panel-figure"><strong>0</strong> waiting</p>';
+  return '<section class="block panel"><div class="section-title"><h2>How long tasks wait on you</h2></div>'+head+bars+'</section>';
+}
+const projectSegments=[["failed","Failed",t=>t.status==="failed"],["attention","Needs you",t=>blockerType(t) && t.status!=="failed"],["progress","In progress",t=>groups.progress.includes(t.status)],["done","Done in 7 days",null]];
+function projectsPanel() {
+  const events=lastEvents(), week=dayStart(6);
+  const live=state.tasks.filter(t=>blockerType(t)||groups.progress.includes(t.status)||(t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week));
+  const tally=new Map();
+  for (const t of live) {
+    const name=t.project||"", row=tally.get(name)||{failed:0,attention:0,progress:0,done:0,total:0};
+    const seg=projectSegments.find(([,,test])=>test&&test(t))?.[0]||"done";
+    row[seg]++; row.total++; tally.set(name,row);
+  }
+  const sorted=[...tally].sort((a,b)=>(b[1].total-b[1].done)-(a[1].total-a[1].done)||b[1].total-a[1].total);
+  const shown=sorted.slice(0,8), rest=sorted.slice(8);
+  if (rest.length) { const other={failed:0,attention:0,progress:0,done:0,total:0}; for (const [,r] of rest) for (const k in other) other[k]+=r[k]; shown.push([null,other]); }
+  const peak=Math.max(1,...shown.map(([,r])=>r.total));
+  const legend='<ul class="legend" aria-hidden="true">'+projectSegments.map(([k,name])=>'<li><i class="swatch p-'+k+'"></i>'+esc(name)+'</li>').join("")+'</ul>';
+  const rows=shown.map(([name,r])=>{
+    const label=name===null?rest.length+" more projects":name||"No project";
+    const detail=projectSegments.filter(([k])=>r[k]).map(([k,n])=>r[k]+" "+n.toLowerCase()).join(", ");
+    const segs=projectSegments.filter(([k])=>r[k]).map(([k,n])=>'<i class="p-'+k+'" style="width:'+pct(r[k],peak)+'" title="'+esc(n+": "+r[k])+'"></i>').join("");
+    const attrs=name?'data-action="overview-project" data-project="'+esc(name)+'" aria-label="'+esc(label+": "+detail+". Open its tasks")+'"':"";
+    const tag=attrs?'button type="button" '+attrs:'div';
+    return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+detail)+'"><span class="meter-label">'+esc(label)+'</span><span class="meter-track stacked">'+segs+'</span><b>'+r.total+'</b></'+tag.split(" ")[0]+'></li>';
   }).join("");
-  const styleReviews = state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending")
-    .map(s=>'<button class="skill-row" data-action="skill" data-id="'+esc(s.id)+'"><span class="row-title"><strong>'+esc(s.body)+'</strong></span>'+icon("chevron",14)+'</button>').join("");
-  const manage = '<a class="btn secondary" href="#connections">Manage connections</a>';
-  return activityReport()+
-    '<section class="home-queue block"><div class="queue-heading"><h2>Open tasks</h2>'+button("Manage ignore list","ignorelist",null,"quiet")+link("All tasks","tasks")+'</div>'+queue+'</section>'+
-    taskSuggestions(false)+
-    '<div class="overview-grid">'+section("Recent activity",link("View log","activity"),events.length?timeline(events):empty("No activity yet."))+
-    '<div>'+section("Connections",manage,"")+
-    (projects?section("Projects",link("View all","projects"),projects):"")+
-    (styleReviews?section("Style to review",link("View all","skills"),styleReviews):"")+'</div></div>';
+  const body=shown.length?legend+'<ul class="meters projects">'+rows+'</ul>':'<div class="panel-empty">'+icon("projects",22)+'<p>No open or recent tasks yet.</p></div>';
+  return '<section class="block panel wide"><div class="section-title"><h2>Tasks by project</h2>'+link("Projects","projects")+'</div>'+body+'</section>';
+}
+function housekeeping() {
+  const suggestions=state.suggestions?.pending?.length||0;
+  const style=state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending").length;
+  const live=state.connections.length;
+  const tile=(href,glyph,n,label)=>'<a class="mini-stat" href="#'+href+'">'+icon(glyph,18)+'<strong>'+n+'</strong><span>'+esc(label)+'</span></a>';
+  return '<div class="mini-stats">'+tile("tasks","review",suggestions,suggestions===1?"Suggested task":"Suggested tasks")+tile("skills","skills",style,"Style to review")+
+    tile("connections","sync",live,live===1?"Connection":"Connections")+tile("projects","projects",state.projects.length,state.projects.length===1?"Project":"Projects")+'</div>';
+}
+function overviewMain() {
+  return activityReport()+'<div class="panel-grid">'+blockersPanel()+waitingPanel()+projectsPanel()+'</div>'+housekeeping();
 }
 function renderOverview() {
   if (!$("#ov-top")) return;
@@ -1764,6 +1833,8 @@ function handleAction(el, loaded=null) {
     case "check-folder": void checkFolder(el); return;
     case "open-folder-settings":
       void request("/api/action",{op:"open_folder_settings"}).catch(e=>showError(e.message)); return;
+    case "overview-blocker": inboxFilter=el.dataset.filter||"all"; inboxProject=""; localStorage.setItem("inbox-project",""); selectedTask=null; inboxNarrowOpen=false; location.hash="inbox"; return;
+    case "overview-project": filter="all"; projectFilter=el.dataset.project; query=""; location.hash="tasks"; return;
     case "filter": filter=el.dataset.filter; if (activeView!=="tasks") {projectFilter="";query="";location.hash="tasks";} else render(); return;
     case "reload": void getSchemas(); void refresh(); return;
     case "project-details": {

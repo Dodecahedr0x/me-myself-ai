@@ -15,7 +15,7 @@ flowchart LR
     Inbox -->|Approve, answer, retry, instruct| Tasks
     Tasks -->|Newly needs you, or dispatched task done| Notify[macOS notification]
     Notify -->|Click opens the task| Inbox
-    Tasks -->|Stats, activity report and open tasks| Home[Overview dashboard]
+    Tasks -->|Stats, activity report, blockers and tasks by project| Home[Overview dashboard]
     Home <-->|Chat and report requests| HermesCurator
     Suggestions --> Home
     Activity -->|Recent activity| Home
