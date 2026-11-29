@@ -54,6 +54,7 @@ The diagram follows a task with a single proposed action. For multiple actions, 
 | A provider times out after dispatch | The dashboard shows the uncertain outcome and prevents an automatic resend that could duplicate the write. |
 | A teammate says “I'm fixing this” on the linked issue | Discovery records the skipped task and links the ownership evidence. No agent starts working on the fix. If the claim arrives during preparation, stop further work and withhold pending actions for that fix. |
 | The user merges or closes a PR by hand while its task waits for their answer | The task closes on the next check. Its reason says the PR was merged or closed on GitHub, and it no longer asks the user anything. If the PR is reopened before the check, the task stays open. |
+| A bug's issue is closed on GitHub while its fix is being prepared or awaits approval, including an issue the app filed itself | The next preparation or approval reads the issue, finds it closed and closes the task instead of failing it. Its reason names the issue and how it was closed, for example "as completed". Nothing is written to GitHub and the user is not asked to retry. Verified by `tests/test_bug_integration.py`. |
 | A teammate is fixing the bug but asks the user to review their PR | The fix stays with the teammate. The distinct review request can become a task for the user. |
 
 ## Excluding work and closing tasks
@@ -63,6 +64,8 @@ The workspace ignore list persists across restarts. Ignoring a named project inc
 Pause existing open tasks in an excluded scope and invalidate pending approvals. Removing an exclusion makes paused work eligible for preparation again and preserves due dates and receipts. Uncertain deliveries remain available for reconciliation. Closing a task is terminal and local. Later worker results, source refreshes and retries cannot reopen it or publish its draft.
 
 When a GitHub issue or PR is closed or merged, open tasks with that destination close on their own. This includes tasks that are waiting for an answer, failed, queued, paused or awaiting approval. A step without its own destination belongs to its parent's item, so it closes with that item. The newest GitHub activity for the item decides its state, so a reopened item stays open. A closure only counts if it happened after the task was created, so a task made on purpose for an already closed item stays open. A running task or an uncertain delivery is left until it settles, and the next check closes it. The task's reason says the PR was merged, or the issue or PR was closed, on GitHub. Its draft and question are cleared, and the user is not asked anything.
+
+A bug task the app filed an issue for has no GitHub event of its own, so the sweep above does not see that issue close. Its fix flow reads the issue before each preparation and each approved write. When the issue is closed, the task closes with the same kind of reason instead of failing with "The linked bug must have an open issue". Edits already made stay in the task's worktree.
 
 ## Related contracts
 

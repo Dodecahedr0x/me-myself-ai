@@ -761,7 +761,8 @@ class Engine:
                     # failing the task and leaving the user to say "retry".
                     if wrap_up:
                         kind = "setup steps" if answer["outcome"] == "setup" else "local commands"
-                        raise worker.WorkerError(f"No further {kind} are available for this request.")
+                        raise worker.CommandBudgetSpent(f"No further {kind} are available for this request.",
+                                                        results)
                     wrap_up = True
                     self.db.log("Command budget spent", "Asked the agent to finish with the results it has.",
                                 project, task)
@@ -1976,7 +1977,8 @@ class Engine:
                 if t.get("special") == "self_check":
                     update = selfcheck.record_results(self, t, checks)
                 latest.update(update)
-                latest.pop("agent_retries", None)
+                for spent in ("agent_retries", "budget_continuations", "earlier_command_results"):
+                    latest.pop(spent, None)
                 self.save(latest, latest.get("question") or latest.get("reason") or latest["status"])
                 if latest["status"] == "question" and latest.get("repository_question"):
                     # A registration may have changed while the decision agent was running.
@@ -1988,7 +1990,9 @@ class Engine:
                 latest = self.db.get("tasks", key)
                 if latest["version"] == version and self.owns("task:" + key):
                     attempts = latest.get("checkout_retries", 0)
-                    if isinstance(exc, bugflow.CheckoutAccessError):
+                    if isinstance(exc, bugflow.IssueClosed):
+                        latest.update(status="closed", reason=str(exc), draft="", question="", decision_id="")
+                    elif isinstance(exc, bugflow.CheckoutAccessError):
                         latest.update(status="question", question=str(exc), repository_question=True,
                                       checkout_inaccessible=True, reason="Waiting for access to the registered checkout")
                     elif isinstance(exc, bugflow.BaseMoved) and not latest.get("base_stale"):
@@ -1999,6 +2003,15 @@ class Engine:
                         delay = (30, 120)[attempts]
                         latest.update(status="scheduled", due=self.now() + delay, checkout_retries=attempts + 1,
                                       result=str(exc), reason=f"Retrying checkout access in {delay} seconds")
+                    elif isinstance(exc, worker.CommandBudgetSpent) and latest.get("budget_continuations", 0) < 2:
+                        # The agent wanted more commands than one attempt allows. Continue in a fresh attempt
+                        # that starts from what it has already observed, instead of waiting on a retry.
+                        attempt = latest.get("budget_continuations", 0) + 1
+                        carried = [dict(r, output=str(r.get("output", ""))[-3000:])
+                                   for r in latest.get("earlier_command_results", []) + exc.results][-8:]
+                        latest.update(status="scheduled", due=self.now() + 5, budget_continuations=attempt,
+                                      earlier_command_results=carried, result=str(exc),
+                                      reason=f"Continuing with a fresh set of commands ({attempt} of 2)")
                     elif isinstance(exc, worker.AgentTimeout) and latest.get("agent_retries", 0) < 2:
                         attempt = latest.get("agent_retries", 0)
                         delay = (30, 120)[attempt]
@@ -2922,6 +2935,9 @@ class Engine:
                 with self.db.atomic():
                     t["status"] = "failed" if isinstance(exc, connectors.Rejected) else "uncertain"
                     t["result"] = str(exc)
+                    if isinstance(exc, bugflow.IssueClosed):
+                        # Nothing was written; the issue no longer needs this fix.
+                        t.update(status="closed", result="", reason=str(exc), draft="", decision_id="")
                     if isinstance(exc, bugflow.BaseMoved):
                         # Nothing was written. Prepare a replacement on the new head for fresh approval.
                         t.update(status="queued", due=0, draft="", base_stale=True,
@@ -3296,7 +3312,8 @@ class Engine:
                     if t["status"] not in {"failed", "question"}:
                         raise ValueError("Only failed tasks or tasks awaiting an answer can be retried.")
                     t.update(status="queued", question="", decision_id="", repository_question=False, due=0, checkout_retries=0)
-                    t.pop("agent_retries", None)
+                    for spent in ("agent_retries", "budget_continuations"):
+                        t.pop(spent, None)
                     self.save(t, "Retry requested")
                 else:
                     if op == "answer" and t["status"] != "question":
