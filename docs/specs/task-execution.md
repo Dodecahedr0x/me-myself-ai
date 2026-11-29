@@ -109,7 +109,7 @@ Not verified here: a real GitHub repository and network fetch; the fixtures use 
 
 ## Checks this machine cannot run
 
-A task never waits for the user to run a build or a test, or to say whether one passed. Its agent runs the check itself, moves the task to an instance that can, or notes what stays unverified and carries on.
+A task never waits for the user to run a build or a test, to say whether one passed, or to try a change by hand in the running app. Its agent runs the check itself, moves the task to an instance that can, or notes what stays unverified and carries on.
 
 - **Run it here.** The agent knows which machine it is on from `platform` (`macos` or `linux`). It runs what it can with local commands. The app records each command's exit code, timeout and platform on the task as `verification`.
 - **Move to a fitting instance.** For a check that needs another kind of machine, such as the Mac app build on the Linux server, the agent returns `needs_platform`. If a reachable, eligible paired instance of that kind can take the task, the app saves any prepared files, queues the task with that requirement and hands it over through the normal [capacity handoff](instances-and-sync.md#dividing-work), worktree included. Each instance advertises its `platform` in its capacity. Only a fitting instance can take or keep such a task. The receiver runs the agent with the check available and clears the requirement after that run.

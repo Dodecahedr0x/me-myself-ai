@@ -166,6 +166,9 @@ class Engine:
                 elif t["status"] == "failed" and MISSING_APP_FILE.search(t.get("result") or ""):
                     t.update(status="queued", due=0, result="")
                     self.save(t, "Retried after the app's files moved")
+                elif self.own_pull_task(t):
+                    t.update(status="closed", draft="", question="", reason=self.OWN_PULL_REASON)
+                    self.save(t, self.OWN_PULL_REASON)
                 elif self.unpublished_issue_work(t):
                     # Earlier builds closed these as done without proposing a branch. The old
                     # clone's base is stale, so redo the work from the current default branch.
@@ -188,6 +191,26 @@ class Engine:
             if t["status"] == "question" and t.get("decision_id") and "answer_choices" not in t
             and not t.get("checkout_inaccessible")
         ]
+
+    OWN_PULL_REASON = ("Your own pull request needs no task. Its approval was opening it; the app proposes "
+                       "the merge once GitHub reports it ready.")
+
+    @staticmethod
+    def own_pull_request(e):
+        """The user's own open pull request, as opposed to someone's comment or review on it.
+
+        Dry mode stops before a pull request is opened, not after: no agent asks the user to check it
+        before merging. Merging is proposed by mergeflow. See "Your own pull requests" in task-workflow.md."""
+        raw = (e or {}).get("raw", {})
+        context = raw.get("context", {})
+        return bool(raw.get("authored") and context.get("is_pull_request") and context.get("state") == "open"
+                    and str(raw.get("key", "")).startswith("issue:") and not (e or {}).get("user_requested"))
+
+    def own_pull_task(self, t):
+        """The task discovery opened for the user's own pull request in an earlier build. Follow-ups for
+        promises made in it have their own ids and stay."""
+        return (t["id"] == t.get("event") and t["status"] not in TERMINAL | BUSY | {"working"} and not t.get("special") and not t.get("parent")
+                and not t.get("receipts") and self.own_pull_request(self.db.get("events", t.get("event", ""))))
 
     def unpublished_issue_work(self, t):
         """A coding task closed as done while its edits for a still-open GitHub issue went nowhere."""
@@ -1544,7 +1567,10 @@ class Engine:
                 generation=(prev or {}).get("generation", 0) + 1,
             )
             t = self.db.get("tasks", key)
-            if t and t["status"] not in TERMINAL | BUSY:
+            if t and t["status"] not in TERMINAL | BUSY and not t.get("special") and self.own_pull_request(e):
+                t.update(status="closed", draft="", question="", reason=self.OWN_PULL_REASON)
+                self.save(t, self.OWN_PULL_REASON)
+            elif t and t["status"] not in TERMINAL | BUSY:
                 t.update(
                     status="skipped" if raw.get("owned") else "queued",
                     body=raw["body"],
@@ -1747,6 +1773,8 @@ class Engine:
                 out = dict(owned=False, relevant=False, reason="Already delivered by this app")
             elif r.get("owned"):
                 out = dict(owned=True, relevant=False, reason="Another person owns this work.")
+            elif self.own_pull_request(e):
+                out = dict(owned=False, relevant=False, reason=self.OWN_PULL_REASON)
             else:
                 out = self.infer(
                     "discovery",

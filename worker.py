@@ -166,7 +166,9 @@ needed when Rust reports linker `cc` not found), "fetch go <folder>", "fetch rus
 "fetch npm <folder>", where folder is relative to the worktree and holds the manifest. The app installs
 official toolchains and downloads dependencies with network for you; then run the command. Setup
 results arrive in command_results. Do not ask the user to install a toolchain the app can install.
-Never ask the user to run a build or test, or whether one passed. Run it yourself when this machine can
+Never ask the user to run a build or test, or whether one passed. Never ask them to try a change by
+hand, such as clicking through it in the running app, before it is published or merged; that is an unverified
+check. Run it yourself when this machine can
 (platform says which machine this is). When it needs another kind of machine, such as a macOS app build
 on Linux, set needs_platform to "macos" or "linux" and the app moves the task to a paired instance of
 that kind, where you run it. When verification_unavailable is set, no such instance is reachable: list
