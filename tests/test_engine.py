@@ -297,6 +297,45 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(row["result"].endswith(
             "Still to verify:\n- ./scripts/build-app.sh produces build/MeMyselfAI.app"))
 
+    def test_question_asking_the_user_to_run_a_check_goes_back_to_the_agent(self):
+        task = self.engine.new_task("Browse older issues", "A", "Let repository-only rows pick older issues.")
+        seen = []
+        answers = [
+            dict(outcome="question", kind="task", commitments=[],
+                 text="What happens when you use Browse work and pick an older issue? Check it in a browser "
+                      "and report whether the pages work."),
+            dict(outcome="done", kind="task", commitments=[], text="Browse work is in place.",
+                 unverified=["Browse work paging seen in a real browser"]),
+        ]
+
+        def agent(role, payload, model, workdir):
+            seen.append(payload)
+            return answers[len(seen) - 1]
+
+        with patch("engine.worker.run_agent", side_effect=agent):
+            self.engine.process(task["id"])
+            row = self.db.get("tasks", task["id"])
+            self.assertEqual((row["status"], row["question"], row["check_request_declined"]), ("queued", "", True))
+            self.assertNotIn("check_request_declined", seen[0])
+            self.engine.process(task["id"])
+        self.assertIn("The user does not run checks", seen[1]["check_request_declined"])
+        row = self.db.get("tasks", task["id"])
+        self.assertEqual(row["status"], "done")
+        self.assertTrue(row["result"].endswith("Still to verify:\n- Browse work paging seen in a real browser"))
+
+    def test_check_request_redirect_happens_once_and_spares_ordinary_questions(self):
+        for text in ("Did the build pass on your Mac?", "Please try it by hand in the app.",
+                     "Click through the Connections page and check and report."):
+            self.assertTrue(Engine.CHECK_REQUEST.search(text), text)
+        for text in ("Which repository should Browse work list?", "Should the label say Pick or Choose?"):
+            self.assertFalse(Engine.CHECK_REQUEST.search(text), text)
+        task = self.engine.new_task("Browse older issues", "A", "B")
+        ask = dict(outcome="question", kind="task", commitments=[], text="Did it work in your browser?")
+        with patch("engine.worker.run_agent", side_effect=[ask, ask, dict(question="Did it work?", context="", choices=[])]):
+            self.engine.process(task["id"])
+            self.engine.process(task["id"])
+        self.assertEqual(self.db.get("tasks", task["id"])["status"], "question")
+
     def test_check_needing_a_mac_with_none_reachable_continues_with_a_note(self):
         task = self.engine.new_task("Fix the menu bar icon", "A", "Build the app to check it.")
         answers = [

@@ -855,6 +855,12 @@ class Engine:
     PLATFORMS = {"macos": "darwin", "linux": "linux"}
     PLATFORM_NAMES = {"darwin": "Mac", "linux": "Linux"}
     PLATFORM_WAIT = 1800
+    # Questions that hand the user a check to run: a browser or hand check, or whether a build or test passed.
+    CHECK_REQUEST = re.compile(
+        r"\b(?:in (?:a|the|your) browser|browser check|by hand|manually (?:check|test|verify|try|confirm)"
+        r"|click(?:ing)? through|check and report|(?:run|try) (?:it|this|that|the (?:build|tests?)) yourself"
+        r"|(?:did|does|has|have) (?:it|the (?:app )?(?:build|tests?|check)) (?:work|pass(?:ed)?|succeed(?:ed)?))\b",
+        re.I)
 
     @staticmethod
     def platform_fits(t, info):
@@ -2054,6 +2060,10 @@ class Engine:
                 for x in children
             ],
         )
+        if t.get("check_request_declined"):
+            context["check_request_declined"] = (
+                "Your last answer asked the user to run or report on a check. The user does not run checks: "
+                "verify it yourself, or list it in unverified and finish with done or draft.")
         if t.get("verification_unavailable"):
             context["verification_unavailable"] = (
                 f"No {self.PLATFORM_NAMES.get(t['verification_unavailable'], t['verification_unavailable'])} "
@@ -2185,6 +2195,13 @@ class Engine:
             if outcome == "done" and not bug:
                 result = update["result"] = result + "\n\nStill to verify:\n" + "\n".join(
                     "- " + item for item in out["unverified"])
+        if outcome == "question" and not t.get("check_request_declined") and self.CHECK_REQUEST.search(result):
+            # A question that asks the user to run a check goes back to the agent once, never to the user.
+            # See "Checks this machine cannot run" in task-execution.md.
+            if location and out.get("files"):
+                self.save_prepared_files(t, out["files"], files, partial=True)
+            return dict(update, status="queued", check_request_declined=True,
+                        reason="The agent asked you to run a check; it runs the check itself or notes it instead")
         newkind = out.get("kind") or t["kind"]
         needs_checkout = outcome == "question" and re.search(r"\b(worktree|(?:git|local|registered) checkout)\b", result, re.I)
         if not location and (out.get("files") or needs_checkout) and newkind.lower() not in {"bug", "bugfix"}:

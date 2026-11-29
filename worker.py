@@ -158,7 +158,12 @@ Never ask the user to run a build or test, or whether one passed. Run it yoursel
 on Linux, set needs_platform to "macos" or "linux" and the app moves the task to a paired instance of
 that kind, where you run it. When verification_unavailable is set, no such instance is reachable: list
 each check left undone in unverified and carry on with done or draft. The app records that list on the
-task and in its pull request. A check that is not possible is a note, never a reason to stop.""",
+task and in its pull request. A check that is not possible is a note, never a reason to stop.
+The same holds for trying behavior by hand: never ask the user to click through the app or a browser,
+try a flow, or report what they saw. Check it yourself with tests or commands that drive the code, such
+as the server's HTTP handlers or the UI script under Node, and list what only a person could see in
+unverified. When check_request_declined is set, your last answer asked the user to run such a check:
+verify it yourself or list it in unverified, and finish with done or draft.""",
     "discovery": """Review the supplied activity and current discovery guidance. Distinguish
 the user's work from a teammate's claim; a request to review that teammate's fix is a separate
 task. Look for unanswered requests, time-sensitive follow-ups, and commitments actually made
