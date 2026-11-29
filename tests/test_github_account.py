@@ -21,6 +21,7 @@ class GitHubAccountTests(unittest.TestCase):
         with (
             patch("connectors.github_repositories", return_value=repos),
             patch("connectors.github_own_open_issues", return_value=[]),
+            patch("connectors.github_merge_candidates", return_value=[]),
         ):
             self.engine.sync(self.account)
 
@@ -208,7 +209,9 @@ class GitHubAccountTests(unittest.TestCase):
             self.engine.sync(self.account)
             first = {e["raw"]["destination"]: e["id"] for e in self.engine.db.rows("events")}
             self.engine.sync(self.account)
-        self.assertEqual(queries, ["is:open is:issue assignee:demo", "is:open is:issue author:demo"] * 2)
+        self.assertEqual(queries, ["is:open is:issue assignee:demo", "is:open is:issue author:demo",
+                                   "is:open is:pr draft:false author:demo",
+                                   "is:open is:pr draft:false reviewed-by:demo"] * 2)
         # Pull requests and repositories outside the inventory are left to their own flows.
         self.assertEqual(set(first), {"demo/app#1", "demo/app#2"})
         self.assertEqual(len(self.engine.db.rows("events")), 2)

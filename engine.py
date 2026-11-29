@@ -16,6 +16,7 @@ import agents
 import app_mcp
 import bugflow
 import notifications
+import mergeflow
 import orchestrator
 import selfcheck
 import sync as instances
@@ -659,7 +660,9 @@ class Engine:
 
     def rule(self, project, kind):
         row = self.db.get("rules", digest(project, kind))
-        return row["mode"] if row else "review"
+        # Merging a ready pull request is automatic outside dry mode unless a project asks
+        # for review. See docs/specs/merge-ready-pull-requests.md.
+        return row["mode"] if row else "auto" if kind == "merge" else "review"
 
     def require_current_task(self, task):
         latest = self.db.get("tasks", task["id"])
@@ -1943,6 +1946,8 @@ class Engine:
                 update = selfcheck.prepare_finding(self, t)
             elif t.get("special") == "report":
                 update = self.recover(t)
+            elif t.get("special") == "merge":
+                update = self.prepare_merge(t)
             elif t.get("special") == "style":
                 response = self.infer(
                     "style", {"feedback": t["body"], "clarifications": t["feedback"]}, t["project"], key
@@ -2905,6 +2910,10 @@ class Engine:
                         if conn.get("workspace_profile")
                         else connectors.send(conn, e["raw"], t["draft"])
                     )
+                elif t.get("operation") == mergeflow.OPERATION:
+                    receipt, milestones = mergeflow.merge(
+                        t, conn, connectors.github_request, connectors.github_identity
+                    )
                 else:
                     receipt, milestones = bugflow.send(
                         t, conn, connectors.github_request, connectors.github_identity
@@ -3619,6 +3628,7 @@ class Engine:
                 current.update(status="Connected", next=self.now() + 900)
                 self.db.put("connections", current)
             self.backfill_open_issues(account)
+            self.propose_merges(account)
             self.wake.set()
 
     def backfill_open_issues(self, account):
@@ -3644,6 +3654,83 @@ class Engine:
                 added += 1
         if added:
             self.db.log("Open issues recorded", f"{added} open issues", connection=account["id"])
+
+    def propose_merges(self, account):
+        """Propose merging open pull requests the account can merge now, and keep pending
+        proposals current. See docs/specs/merge-ready-pull-requests.md."""
+        try:
+            hits = connectors.github_merge_candidates(account)
+        except Exception as exc:
+            self.db.log("Pull requests unavailable", str(exc), connection=account["id"])
+            return
+        sources = {
+            c["config"]["repository"].casefold(): c
+            for c in self.db.rows("connections")
+            if c.get("github_parent") == account["id"] and not c.get("unavailable")
+        }
+        targets = {}
+        for hit in hits:
+            source = sources.get(hit["repo"].casefold())
+            if source and not self.scope.connection(source):
+                targets[digest("merge", source["id"], hit["number"])] = (source, hit["number"])
+        for t in self.db.rows("tasks"):
+            if (t.get("special") == "merge" and t["id"] not in targets
+                    and t["status"] in {"review", "failed", "queued", "scheduled"}):
+                source = self.db.get("connections", t.get("github", ""))
+                if source and source.get("github_parent") == account["id"] and not source.get("unavailable"):
+                    targets[t["id"]] = (source, t["payload"]["number"])
+        for key, (source, number) in targets.items():
+            self.refresh_merge(key, source, number, account["identity"])
+
+    def refresh_merge(self, key, source, number, login):
+        before = self.db.get("tasks", key)
+        if before and (before["status"] in {"dismissed", "done", "working"} | BUSY
+                       or (before["status"] == "closed" and not before.get("merge_retired"))):
+            return
+        repo = source["config"]["repository"]
+        try:
+            verdict, detail = mergeflow.proposal(source, number, login, connectors.github_request)
+        except Exception as exc:
+            self.db.log("Pull request unavailable", f"{repo}#{number}: {exc}", connection=source["id"])
+            return
+        if verdict == "wait":
+            return
+        with self.dispatch_lock, self.db.atomic():
+            t = self.db.get("tasks", key)
+            if (t or {}).get("version") != (before or {}).get("version"):
+                return
+            if verdict == "retire":
+                if t and t["status"] != "closed":
+                    t.update(status="closed", draft="", question="", reason=detail, merge_retired=True)
+                    self.save(t, detail)
+                return
+            if t is None:
+                project = self.db.get("projects", repo.casefold())
+                self.new_task(
+                    f"Merge {repo}#{number}: {detail['payload']['title']}",
+                    project["name"] if project else self.global_project,
+                    id=key, special="merge", source="github", github=source["id"], github_repository=repo,
+                    **detail,
+                )
+            elif t["status"] != "review" or t.get("payload") != detail["payload"] or t["draft"] != detail["draft"]:
+                t.pop("merge_retired", None)
+                t.update(detail, question="", result="")
+                self.save(t, detail["draft"])
+            else:
+                return
+        self.wake.set()
+
+    def prepare_merge(self, t):
+        """Check a queued merge task again, for example after a retry. No agent runs."""
+        conn = self.db.get("connections", t.get("github", ""))
+        if not conn or conn.get("unavailable"):
+            raise ValueError("Reconnect the GitHub repository before merging.")
+        verdict, detail = mergeflow.proposal(conn, t["payload"]["number"], t["account"], connectors.github_request)
+        if verdict == "wait":
+            return dict(status="scheduled", due=self.now() + 60, reason=detail)
+        if verdict == "retire":
+            return dict(status="closed", draft="", reason=detail, merge_retired=True)
+        return detail
 
     def release_shared_credential(self, conn):
         key = conn["credential_key"]
