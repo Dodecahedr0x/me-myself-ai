@@ -519,6 +519,92 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(file.read_text(), "Lead with the answer")
 
 
+class OwnOpenPullRequestTests(unittest.TestCase):
+    """Every open PR the user wrote keeps an open task. See task-workflow.md, US-45."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.now = 1_800_000_000
+        self.engine = Engine(self.directory.name, lambda: self.now)
+        self.addCleanup(self.engine.close)
+        self.db = self.engine.db
+        self.engine.add_project("A", "")
+        self.conn = dict(id="gh", kind="slack", label="A", config={}, status="Connected")
+        self.db.put("connections", self.conn)
+
+    def pr(self, number, key=None, authored=True, state="open", when=None):
+        raw = dict(key=key or f"issue:org/repo:{number}", timestamp=when or self.now, title=f"PR {number}",
+                   body="Discovery skips the user's own open pull request.", destination=f"org/repo#{number}",
+                   account="me", authored=authored, owned=False, url="",
+                   context=dict(repository="org/repo", number=number, state=state, is_pull_request=True))
+        self.engine.ingest(self.conn, raw)
+        return digest("gh", raw["key"])
+
+    def discover(self, key):
+        skip = dict(relevant=False, owned=False, title="Skip: own open PR", reason="Nothing to do", kind="pull_request")
+        with patch("engine.worker.run_agent", return_value=skip):
+            self.engine.discover(key)
+        return self.db.get("tasks", key)
+
+    def test_discovery_cannot_skip_the_users_own_open_pull_request(self):
+        task = self.discover(self.pr(40))
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["destination"], "org/repo#40")
+        self.assertIn("still open", task["reason"])
+        # Someone else's PR, a comment on the user's PR and a closed PR follow discovery's answer.
+        self.assertIsNone(self.discover(self.pr(41, authored=False)))
+        self.assertIsNone(self.discover(self.pr(40, key="comment:org/repo:9")))
+        self.assertIsNone(self.discover(self.pr(42, state="closed")))
+
+    def test_an_open_task_on_the_pull_request_already_covers_it(self):
+        self.engine.new_task("Verify and merge #43", "A", destination="org/repo#43", status="queued")
+        self.assertIsNone(self.discover(self.pr(43)))
+        self.engine.new_task("Merge #44", "A", destination="https://github.com/org/repo/pull/44", status="review")
+        self.assertIsNone(self.discover(self.pr(44)))
+
+    def test_finished_tasks_on_open_pull_requests_come_back_as_questions(self):
+        done = self.discover(self.pr(14))
+        done.update(status="done", result="Posted a comment saying it will close")
+        self.db.put("tasks", done)
+        closed = self.discover(self.pr(15))
+        closed.update(status="closed")
+        self.db.put("tasks", closed)
+        merged = self.discover(self.pr(16))
+        merged.update(status="done")
+        self.db.put("tasks", merged)
+        self.pr(16, key="comment:org/repo:5", state="closed", when=self.now + 5)
+        cleaned = self.discover(self.pr(18))
+        cleaned.update(status="closed", reason=Engine.LEGACY_OWN_PULL_REASON, result="Waiting to verify")
+        self.db.put("tasks", cleaned)
+        proposed = self.discover(self.pr(19))
+        proposed.update(status="done")
+        self.db.put("tasks", proposed)
+        self.engine.new_task("Merge #19", "A", destination="https://github.com/org/repo/pull/19", status="review")
+        unseen = self.pr(17)
+        self.db.put("events", dict(self.db.get("events", unseen), state="ignored", next=self.now + 9999))
+
+        self.engine.keep_own_pull_requests_open({"gh"})
+
+        row = self.db.get("tasks", done["id"])
+        self.assertEqual(row["status"], "question")
+        self.assertIn("#14 is still open on GitHub", row["question"])
+        self.assertEqual(row["question_context"], "Posted a comment saying it will close")
+        self.assertEqual(self.db.get("tasks", closed["id"])["status"], "closed")
+        self.assertEqual(self.db.get("tasks", merged["id"])["status"], "done")
+        # A task an earlier build closed for being the user's own PR comes back; a merge proposal covers #19.
+        revived = self.db.get("tasks", cleaned["id"])
+        self.assertEqual(revived["status"], "question")
+        self.assertEqual(revived["question_context"], "Waiting to verify")
+        self.assertEqual(self.db.get("tasks", proposed["id"])["status"], "done")
+        self.assertEqual(self.db.get("events", unseen)["state"], "new")
+        self.assertEqual(self.discover(unseen)["status"], "queued")
+        # Another check leaves the waiting question as it is.
+        version = self.db.get("tasks", done["id"])["version"]
+        self.engine.keep_own_pull_requests_open({"gh"})
+        self.assertEqual(self.db.get("tasks", done["id"])["version"], version)
+
+
 class FinishedSourceTests(unittest.TestCase):
     """Open tasks close when their GitHub item closes after they began. See docs/specs/task-workflow.md."""
 
@@ -588,82 +674,3 @@ class FinishedSourceTests(unittest.TestCase):
         self.addCleanup(restarted.close)
         self.assertEqual(restarted.db.get("tasks", lost["id"])["status"], "queued")
         self.assertEqual(restarted.db.get("tasks", other["id"])["status"], "failed")
-
-
-class OwnPullRequestTests(unittest.TestCase):
-    """The user's own pull request gets no agent task. See "Your own pull requests" in task-workflow.md."""
-
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.now = 1_800_000_000
-        self.engine = Engine(self.directory.name, lambda: self.now)
-        self.addCleanup(lambda: self.engine.close())
-        self.engine.add_project("A", "")
-        self.conn = dict(id="repo", kind="github", label="org/repo", config={"repository": "org/repo"},
-                         status="Connected")
-        self.engine.db.put("connections", self.conn)
-
-    def raw(self, key="issue:org/repo:38", authored=True, body="Not verified yet: clicking through the cards."):
-        return dict(key=key, timestamp=self.now, title="Approval cards are short", body=body,
-                    destination="org/repo#38", account="me", authored=authored, owned=False,
-                    url="https://github.com/org/repo/pull/38",
-                    context=dict(repository="org/repo", number=38, state="open", is_pull_request=True))
-
-    def discover(self, raw, response=None):
-        self.engine.ingest(self.conn, raw)
-        key = digest(self.conn["id"], raw["key"])
-        with patch("engine.worker.run_agent", return_value=response or dict(
-                relevant=True, owned=False, kind="merge_pull_request", title="Check, then merge #38")) as run:
-            self.engine.discover(key)
-        return key, run
-
-    def test_own_pull_request_starts_no_agent_and_makes_no_task(self):
-        key, run = self.discover(self.raw())
-        run.assert_not_called()
-        self.assertIsNone(self.engine.db.get("tasks", key))
-        self.assertEqual(self.engine.db.get("events", key)["state"], "ignored")
-
-    def test_comments_by_others_and_picked_pull_requests_still_reach_discovery(self):
-        comment = self.raw(key="comment:org/repo:38:1", authored=False, body="Please rename this.")
-        key, run = self.discover(comment)
-        run.assert_called_once()
-        self.assertIsNotNone(self.engine.db.get("tasks", key))
-
-        raw = self.raw()
-        self.engine.ingest(self.conn, raw)
-        key = digest(self.conn["id"], raw["key"])
-        event = self.engine.db.get("events", key)
-        self.engine.db.put("events", dict(event, user_requested=True))
-        with patch("engine.worker.run_agent", return_value=dict(relevant=True, owned=False, kind="review")) as run:
-            self.engine.discover(key)
-        run.assert_called_once()
-
-        merged = self.raw(key="issue:org/repo:39")
-        merged["context"].update(state="closed", merged=True)
-        key, run = self.discover(merged, dict(relevant=True, owned=False, kind="follow_up",
-                                              title="Run the backfill now that #39 is merged"))
-        run.assert_called_once()
-        self.assertIsNotNone(self.engine.db.get("tasks", key))
-
-    def test_existing_tasks_for_own_pull_requests_close_on_restart_and_on_update(self):
-        raw = self.raw()
-        self.engine.ingest(self.conn, raw)
-        key = digest(self.conn["id"], raw["key"])
-        waiting = self.engine.new_task("Check the cards, then merge #38", "A", id=key, event=key, source="github",
-                                       status="review", draft="Merge it", kind="merge_pull_request")
-        running = self.engine.new_task("Running", "A", event=key, status="working")
-        merge = self.engine.new_task("Merge org/repo#38", "A", event=key, special="merge", status="review")
-        self.engine.close()
-        self.engine = Engine(self.directory.name, lambda: self.now)
-        db = self.engine.db
-        closed = db.get("tasks", waiting["id"])
-        self.assertEqual((closed["status"], closed["draft"]), ("closed", ""))
-        self.assertIn("needs no task", closed["reason"])
-        self.assertEqual(db.get("tasks", running["id"])["status"], "queued", "restart requeues running work as before")
-        self.assertEqual(db.get("tasks", merge["id"])["status"], "review")
-
-        db.put("tasks", dict(closed, status="question", question="Do the cards look right?"))
-        self.engine.ingest(self.conn, dict(raw, body="Updated description"))
-        updated = db.get("tasks", key)
-        self.assertEqual((updated["status"], updated["question"]), ("closed", ""))

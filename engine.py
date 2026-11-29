@@ -85,6 +85,21 @@ TERMINAL = {"closed", "dismissed", "skipped", "done"}
 # An owner silent this long is taken over automatically. See "Automatic takeover" in instances-and-sync.md.
 TAKEOVER_SECONDS = 900
 BUSY = {"sending", "uncertain"}
+
+
+def own_open_pull_request(raw, check_state=True):
+    """The connected account's own pull request event (not a comment on it). See task-workflow.md."""
+    context = raw.get("context") or {}
+    return bool(
+        str(raw.get("key", "")).startswith("issue:")
+        and context.get("is_pull_request")
+        and raw.get("authored")
+        and not raw.get("owned")
+        and raw.get("destination")
+        and (not check_state or context.get("state") == "open")
+    )
+
+
 # A run that failed because a deleted app build took its files with it. See desktop-runtime.md.
 MISSING_APP_FILE = re.compile(r"No such file or directory: '[^']*\.app/Contents/")
 
@@ -166,9 +181,6 @@ class Engine:
                 elif t["status"] == "failed" and MISSING_APP_FILE.search(t.get("result") or ""):
                     t.update(status="queued", due=0, result="")
                     self.save(t, "Retried after the app's files moved")
-                elif self.own_pull_task(t):
-                    t.update(status="closed", draft="", question="", reason=self.OWN_PULL_REASON)
-                    self.save(t, self.OWN_PULL_REASON)
                 elif self.unpublished_issue_work(t):
                     # Earlier builds closed these as done without proposing a branch. The old
                     # clone's base is stale, so redo the work from the current default branch.
@@ -192,25 +204,10 @@ class Engine:
             and not t.get("checkout_inaccessible")
         ]
 
-    OWN_PULL_REASON = ("Your own pull request needs no task. Its approval was opening it; the app proposes "
-                       "the merge once GitHub reports it ready.")
-
-    @staticmethod
-    def own_pull_request(e):
-        """The user's own open pull request, as opposed to someone's comment or review on it.
-
-        Dry mode stops before a pull request is opened, not after: no agent asks the user to check it
-        before merging. Merging is proposed by mergeflow. See "Your own pull requests" in task-workflow.md."""
-        raw = (e or {}).get("raw", {})
-        context = raw.get("context", {})
-        return bool(raw.get("authored") and context.get("is_pull_request") and context.get("state") == "open"
-                    and str(raw.get("key", "")).startswith("issue:") and not (e or {}).get("user_requested"))
-
-    def own_pull_task(self, t):
-        """The task discovery opened for the user's own pull request in an earlier build. Follow-ups for
-        promises made in it have their own ids and stay."""
-        return (t["id"] == t.get("event") and t["status"] not in TERMINAL | BUSY | {"working"} and not t.get("special") and not t.get("parent")
-                and not t.get("receipts") and self.own_pull_request(self.db.get("events", t.get("event", ""))))
+    # The reason an earlier build gave when it closed tasks on the user's own open pull requests.
+    # Such tasks come back while the pull request is open. See "Your own pull requests" in task-workflow.md.
+    LEGACY_OWN_PULL_REASON = ("Your own pull request needs no task. Its approval was opening it; the app proposes "
+                              "the merge once GitHub reports it ready.")
 
     def unpublished_issue_work(self, t):
         """A coding task closed as done while its edits for a still-open GitHub issue went nowhere."""
@@ -1567,10 +1564,7 @@ class Engine:
                 generation=(prev or {}).get("generation", 0) + 1,
             )
             t = self.db.get("tasks", key)
-            if t and t["status"] not in TERMINAL | BUSY and not t.get("special") and self.own_pull_request(e):
-                t.update(status="closed", draft="", question="", reason=self.OWN_PULL_REASON)
-                self.save(t, self.OWN_PULL_REASON)
-            elif t and t["status"] not in TERMINAL | BUSY:
+            if t and t["status"] not in TERMINAL | BUSY:
                 t.update(
                     status="skipped" if raw.get("owned") else "queued",
                     body=raw["body"],
@@ -1773,8 +1767,6 @@ class Engine:
                 out = dict(owned=False, relevant=False, reason="Already delivered by this app")
             elif r.get("owned"):
                 out = dict(owned=True, relevant=False, reason="Another person owns this work.")
-            elif self.own_pull_request(e):
-                out = dict(owned=False, relevant=False, reason=self.OWN_PULL_REASON)
             else:
                 out = self.infer(
                     "discovery",
@@ -1796,6 +1788,12 @@ class Engine:
                     e["project"],
                     key,
                 )
+            if (not out.get("relevant") and not out.get("owned") and own_open_pull_request(r)
+                    and not self.open_task_for(r["destination"])):
+                # The user's own open PR stays on the board until merged or closed (US-45).
+                out = dict(out, relevant=True, owned=False, reason=(
+                    "Your own pull request is still open, so it stays here until it is merged or closed. "
+                    + (out.get("reason") or "")).strip())
             inferred_paths = []
             if (out.get("relevant") and source and source["kind"] == "github" and not source.get("unavailable")
                     and e["project"] in {"", self.global_project} and not self.scope.matches(e)):
@@ -3699,6 +3697,66 @@ class Engine:
                 added += 1
         if added:
             self.db.log("Open issues recorded", f"{added} open issues", connection=account["id"])
+        self.keep_own_pull_requests_open({c["id"] for c in sources.values()})
+
+    def open_task_for(self, destination):
+        return destination in self.open_destinations(self.db.rows("tasks"))
+
+    @staticmethod
+    def open_destinations(tasks):
+        """Destinations of open tasks, with a pull request's web address also read as repo#number."""
+        found = set()
+        for t in tasks:
+            if t["status"] in TERMINAL or not t.get("destination"):
+                continue
+            found.add(t["destination"])
+            match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", t["destination"])
+            if match:
+                found.add(f"{match[1]}#{match[2]}")
+        return found
+
+    def keep_own_pull_requests_open(self, connections):
+        """Every own open pull request keeps an open task. See task-workflow.md (US-45)."""
+        latest, own = {}, {}
+        for e in self.db.rows("events"):
+            raw = e.get("raw") or {}
+            if "is_pull_request" not in (raw.get("context") or {}) or not raw.get("destination"):
+                continue
+            d = raw["destination"]
+            if d not in latest or raw["timestamp"] >= latest[d]["timestamp"]:
+                latest[d] = raw
+            if e.get("connection") in connections and own_open_pull_request(raw, check_state=False):
+                own[d] = e
+        if not own:
+            return
+        tasks = self.db.rows("tasks")
+        covered = self.open_destinations(tasks)
+        for d, e in own.items():
+            if (latest[d].get("context") or {}).get("state") != "open" or d in covered or self.scope.matches(e):
+                continue
+            with self.db.atomic():
+                t = self.db.get("tasks", e["id"])
+                if t is None:
+                    current = self.db.get("events", e["id"])
+                    if current and current["state"] in {"handled", "ignored"}:
+                        current.update(state="new", next=0)
+                        self.db.put("events", current)
+                    continue
+                legacy = t["status"] == "closed" and t.get("reason") == self.LEGACY_OWN_PULL_REASON
+                if (t["status"] not in {"done", "skipped"} and not legacy) or not self.owns("task:" + t["id"]):
+                    continue  # closed or dismissed by the user stays that way
+                number = (e["raw"].get("context") or {}).get("number")
+                t.update(
+                    status="question",
+                    question=f"Pull request #{number} is still open on GitHub. Merge or close it there, or tell me what is left to do.",
+                    question_context=t.get("result") or t.get("reason") or "",
+                    answer_choices=[],
+                    decision_kind=t.get("kind") or "pull_request",
+                    decision_id="",
+                    draft="",
+                    reason="Your pull request is still open on GitHub",
+                )
+                self.save(t, f"{d} is still open on GitHub, so its task came back")
 
     def propose_merges(self, account):
         """Propose merging open pull requests the account can merge now, and keep pending
