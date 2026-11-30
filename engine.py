@@ -1487,7 +1487,9 @@ class Engine:
             # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
             if not self.owns("task:" + t["id"]):
                 continue
-            if t["status"] == "question" and t.get("related_snapshot"):
+            # Only a question related results could settle is prepared again for them; one for the user waits.
+            # See "Resuming preparation when local evidence is available" in task-execution.md.
+            if t["status"] == "question" and t.get("related_snapshot") and t.get("awaits_evidence"):
                 parent = by_id.get(t.get("parent")) if t.get("depth") else None
                 siblings = steps.get((t["project"], t.get("parent")), []) if parent else []
                 evidence = self.related_evidence(t, parent, steps.get((t["project"], t["id"]), []), siblings)
@@ -2133,6 +2135,7 @@ class Engine:
             decision_kind=category,
             decision_id=digest(t["project"], " ".join(question.casefold().split())),
             reason="Waiting for your answer",
+            awaits_evidence=bool(response.get("awaits_evidence")),
         )
 
     def save_prepared_files(self, task, edits, originals, *, partial):

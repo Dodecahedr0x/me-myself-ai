@@ -635,7 +635,7 @@ class BugIntegrationTests(unittest.TestCase):
         with patch("worker.run_agent", side_effect=[
             dict(outcome="question", text="What output?", independent_steps=[
                 dict(title="Inspect report.py", body="Explain the current calculation.")]),
-            dict(question="What output?"),
+            dict(question="What output?", awaits_evidence=True),
         ]):
             self.engine.process(parent["id"])
         child = digest(parent["id"], "Inspect report.py")
@@ -658,6 +658,29 @@ class BugIntegrationTests(unittest.TestCase):
             self.assertEqual(agent.call_args_list[0].args[1]["children"][0]["result"], "Uses the first value.")
             self.engine.tick()
             self.assertNotIn("task:" + parent["id"], self.engine.jobs)
+
+    def test_question_for_the_user_is_not_rerun_when_a_step_finishes(self):
+        """task-execution.md: only a question related results could settle is prepared again for them."""
+        parent = self.engine.new_task("Fix the report", "Reporting", "Check negative totals.", kind="coding")
+        with patch("worker.run_agent", side_effect=[
+            dict(outcome="question", text="Who should review the fix?", independent_steps=[
+                dict(title="Inspect report.py", body="Explain the current calculation.")]),
+            dict(question="Who should review the fix?", awaits_evidence=False),
+        ]):
+            self.engine.process(parent["id"])
+        child = digest(parent["id"], "Inspect report.py")
+        with patch("worker.run_agent", return_value=dict(outcome="done", text="Uses the first value.")):
+            self.engine.process(child)
+        self.engine.suggestions.next_scan = self.now + 3600
+        for conn in self.engine.db.rows("connections"):
+            self.engine.db.put("connections", dict(conn, next=self.now + 3600))
+        with patch("worker.run_agent", side_effect=AssertionError("No agent should run")) as agent:
+            self.engine.tick()
+            for job in list(self.engine.jobs.values()):
+                job.result(timeout=5)
+            agent.assert_not_called()
+        waiting = self.engine.db.get("tasks", parent["id"])
+        self.assertEqual((waiting["status"], waiting["question"]), ("question", "Who should review the fix?"))
 
     def test_legacy_git_permission_failure_retries_only_once(self):
         error = f"Git cannot access {self.repo}. Check MeMyselfAI's folder permissions, then retry."
