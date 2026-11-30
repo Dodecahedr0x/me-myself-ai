@@ -495,7 +495,7 @@ class BugIntegrationTests(unittest.TestCase):
         with patch("worker.run_agent", side_effect=[first, RuntimeError("Offline")]):
             self.engine.process(task["id"])
         row = self.engine.db.get("tasks", task["id"])
-        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["status"], "scheduled")  # a failed run retries on its own; Retry starts it now
         self.assertEqual((Path(row["worktree"]) / "notes.txt").read_text(), "Reviewed the input")
         self.assertEqual(row["changes"], first["files"])
         self.engine.action(dict(op="retry", id=task["id"]))
