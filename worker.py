@@ -135,8 +135,9 @@ are an array of {title, due} with due in Unix seconds. Ask if timing is unclear.
 needs a checkout and task.worktree is empty, return kind coding so the app can prepare it.
 registered_checkout identifies a matching project registration. When task.worktree is set,
 the checkout is already linked. The files field is a bounded selection of its contents.
-When a file is missing, use available_paths to name its relative path. The app can supply
-another selection. omitted_files explains why a named file could not be supplied. A
+When a file is missing, list its relative path from available_paths in read_files and the app
+supplies one more selection before your question reaches the user. Leave read_files empty when no file is needed:
+naming a file in text does not request it. omitted_files explains why a named file could not be supplied. A
 file budget, excluded path or unavailable command is a worker limit. For those cases,
 identify the exact remaining step instead of requesting a new checkout or credentials.
 Use parent_task for the original request and answers. Use completed sibling and child
@@ -256,6 +257,7 @@ _SCHEMAS = {
         complete_after_send=_BOOL,
         next_step=_TEXT,
         independent_steps=_array(_object("title body", title=_TEXT, body=_TEXT)),
+        read_files=_array(_TEXT),
         needs_platform={"type": "string", "enum": ["macos", "linux"]},
         unverified=_array(_TEXT),
     ),
@@ -512,6 +514,12 @@ def _validate(role, result):
                 _string(item, "unverified item", limit=1000)
             if "next_step" in result:
                 _string(result["next_step"], "next_step", empty=True)
+            if "read_files" in result:
+                wanted = result["read_files"]
+                if not isinstance(wanted, list) or len(wanted) > MAX_FILES:
+                    raise WorkerError("Invalid read_files list.")
+                for path in wanted:
+                    _string(path, "read_files path", limit=512)
             if "independent_steps" in result:
                 steps = result["independent_steps"]
                 if not isinstance(steps, list) or len(steps) > 6:

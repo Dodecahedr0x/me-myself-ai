@@ -210,6 +210,15 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
             self.assertIs(worker._validate("decision", payload)["awaits_evidence"], expected)
 
 
+class ReadFilesTests(unittest.TestCase):
+    def test_read_files_must_be_a_short_list_of_paths(self):
+        base = dict(outcome="question", text="Need a file", kind="coding", commitments=[])
+        self.assertEqual(worker._validate("task", dict(base, read_files=["src/lib.rs"]))["read_files"], ["src/lib.rs"])
+        for bad in ("src/lib.rs", [1], ["x"] * (worker.MAX_FILES + 1)):
+            with self.assertRaises(worker.WorkerError):
+                worker._validate("task", dict(base, read_files=bad))
+
+
 class WorktreeTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
