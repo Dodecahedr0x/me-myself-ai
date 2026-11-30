@@ -523,6 +523,32 @@ class EngineTests(unittest.TestCase):
         self.engine.action(dict(op="revert_skill", id=skill["id"]))
         self.assertNotEqual((self.db.root / "skills/workflow.md").read_text(), skill["body"])
 
+    def test_bot_comments_need_no_discovery_agent(self):
+        """task-workflow.md: a comment by a [bot] account is handled without an agent; bot PRs are judged."""
+        github = dict(self.conn, id="repo", kind="github", config={"repository": "org/client"})
+        self.db.put("connections", github)
+
+        def item(key, author, body="Walkthrough"):
+            return dict(self.raw(key), body=body, destination="org/client#7",
+                        context=dict(repository="org/client", number=7, author=author, state="open"))
+
+        bot = self.event(item("comment:org/client:1", "coderabbitai[bot]"), github)
+        with patch.object(self.engine, "infer", side_effect=AssertionError("No agent for a bot comment")):
+            self.engine.discover(bot)
+            edited = self.event(item("comment:org/client:1", "coderabbitai[bot]", "Walkthrough, edited"), github)
+            self.assertEqual(edited, bot)
+            self.engine.discover(bot)
+        self.assertEqual(self.db.get("events", bot)["state"], "ignored")
+        self.assertIsNone(self.db.get("tasks", bot))
+        self.assertTrue(any("Automated comment by coderabbitai[bot]" in a["detail"] for a in self.db.history()))
+        judged = []
+        for key, author in (("comment:org/client:2", "teammate"), ("issue:org/client:8", "dependabot[bot]")):
+            event = self.event(item(key, author), github)
+            with patch.object(self.engine, "infer", side_effect=lambda *a, **k: judged.append(a[0]) or dict(
+                    relevant=False, owned=False, reason="Nothing to do")):
+                self.engine.discover(event)
+        self.assertEqual(judged, ["discovery", "discovery"])
+
     def test_style_requires_review(self):
         self.engine.action(dict(op="style", text="Lead with the answer"))
         task = self.db.rows("tasks")[0]

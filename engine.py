@@ -1787,6 +1787,9 @@ class Engine:
                 out = dict(owned=False, relevant=False, reason="Already delivered by this app")
             elif r.get("owned"):
                 out = dict(owned=True, relevant=False, reason="Another person owns this work.")
+            elif bot := self.bot_comment(r):
+                out = dict(owned=False, relevant=False,
+                           reason=f"Automated comment by {bot}. The pull request or issue is judged from its own activity.")
             else:
                 out = self.infer(
                     "discovery",
@@ -1884,6 +1887,12 @@ class Engine:
                 self.db.log("Discovery failed", str(exc), e["project"], key)
             if report:
                 raise
+
+    @staticmethod
+    def bot_comment(raw):
+        """The bot login of a GitHub comment written by an app account, else "". See task-workflow.md."""
+        author = str((raw.get("context") or {}).get("author") or "")
+        return author if raw.get("key", "").startswith("comment:") and author.endswith("[bot]") else ""
 
     def previously_sent(self, e):
         if not e["raw"].get("authored"):
