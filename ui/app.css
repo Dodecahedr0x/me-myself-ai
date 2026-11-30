@@ -572,7 +572,7 @@ a.stat:hover {text-decoration:none}
 @keyframes chat-dot {0%,80%,100% {opacity:.3;transform:none} 40% {opacity:1;transform:translateY(-3px)}}
 @media (prefers-reduced-motion:reduce) {.chat-msg.typing span {animation:none}}
 .chat-empty {margin:auto;max-width:280px;text-align:center;color:var(--muted);font-size:13px;display:grid;gap:8px;justify-items:center}
-#ov-composer {padding:10px 12px 12px;border-top:1px solid var(--line);display:grid;gap:8px}
+#ov-composer,#ib-composer {padding:10px 12px 12px;border-top:1px solid var(--line);display:grid;gap:8px}
 .chat-quick .chip {padding:4px 10px;font-size:12.5px}
 #chat-form {border:1px solid #d3d6d0;border-radius:12px;padding:8px 10px}
 #chat-form:focus-within {border-color:var(--green);box-shadow:0 0 0 3px #24544022}
@@ -664,9 +664,21 @@ dialog.palette {width:min(560px,92vw);padding:0}
 .palette-list {list-style:none;padding:0;margin:10px 0 0;max-height:50vh;overflow-y:auto}
 .palette-list li {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-radius:9px;cursor:pointer}
 .palette-list li[aria-selected=true],.palette-list li:hover {background:#eef4ef}
+.inbox-row.hermes-row {border-left-color:var(--green-dark);background:#f7faf8;margin-bottom:6px}
+.inbox-row.hermes-row .row-icon {background:var(--mint);color:var(--green-dark)}
+.inbox-row.hermes-row.selected {background:#eef4ef}
+.hermes-name {color:var(--ink);font-weight:600;margin-right:2px}
+.pill.neutral {background:var(--grey-bg);color:var(--muted)}
+.inbox.chat-open #inbox-detail {display:flex;flex-direction:column;padding:0;overflow:hidden}
+.inbox-chat {display:flex;flex-direction:column;flex:1;min-height:0}
+.inbox-chat .detail-top {display:none;margin:0;padding:10px 14px 0}
+.inbox.chat-open #inbox-composer {display:none}
 @media (max-width:1400px) {
   .inbox.diff-open {grid-template-columns:minmax(0,1fr) minmax(380px,44%)}
   .inbox.diff-open .inbox-diff {display:none}
+}
+@media (max-width:1100px) {
+  .inbox-chat .detail-top {display:flex}
 }
 @media (max-width:720px) {
   .board {grid-template-columns:repeat(5,minmax(240px,80vw))}

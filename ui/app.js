@@ -369,14 +369,18 @@ function renderOverview() {
   if (!$("#ov-top")) return;
   setIfChanged($("#ov-top"),setupCard()+dashboardStats());
   setIfChanged($("#ov-main"),overviewMain());
-  setIfChanged($("#ov-chat-head"),chatHead());
-  const thread=$("#ov-thread"), html=chatThread();
+  renderChat($("#ov-chat-head"),$("#ov-thread"),$("#ov-composer"));
+}
+// The Hermes chat, on Overview and pinned at the top of the inbox.
+function renderChat(head,thread,box) {
+  setIfChanged(head,chatHead());
+  const html=chatThread();
   if (thread.rendered!==html) {
     const pinned=!thread.rendered || thread.scrollHeight-thread.scrollTop-thread.clientHeight<60;
     setIfChanged(thread,html);
     if (pinned) thread.scrollTop=thread.scrollHeight;
   }
-  const busy=!!(state.orchestrator?.pending||chatSending), box=$("#ov-composer"), signature=[busy,!!state.orchestrator].join("|");
+  const busy=!!(state.orchestrator?.pending||chatSending), signature=[busy,!!state.orchestrator].join("|");
   if (box.dataset.signature!==signature) {
     const focused=box.contains(document.activeElement) && document.activeElement.id==="chat-text";
     box.innerHTML=chatComposer(); box.dataset.signature=signature;
@@ -386,7 +390,7 @@ function renderOverview() {
 async function sendChat(text) {
   text=String(text||"").trim();
   if (!text || chatSending || state.orchestrator?.pending) return;
-  chatSending=true; renderOverview();
+  chatSending=true; render();
   try {
     await request("/api/action",{op:"orchestrator_prompt",text});
     chatDraft=""; const area=$("#chat-text"); if (area) area.value="";
@@ -945,6 +949,27 @@ function inboxScope(t) {
     (repo && t.project?'<span class="muted">· '+esc(t.project)+'</span>':"")+on+'</span>';
 }
 const lineOne=t=>t.ask_line||t.title;
+// The orchestrator thread is pinned above the rows. See inbox-experience.md#inbox.
+const HERMES="@hermes";
+const hermesLast=()=>[...(state.orchestrator?.messages||[])].reverse().find(m=>m.role!=="user");
+const hermesFresh=()=>{const m=hermesLast(); return !!m && Number(m.at)>Number(localStorage.getItem("hermes-seen")||0);};
+function chatLine(text) {
+  // The first line of substance: headings and lone bold labels are skipped.
+  const lines=plain(text).split("\n").filter(l=>l.trim() && !/^\s*(#|\*\*[^*]+\*\*:?\s*$)/.test(l));
+  const line=(lines[0]||plain(text)).replace(/^[>*\-\s]+|\*\*|`/g,"").trim();
+  return line.length<=110?line:line.slice(0,109).replace(/\s+\S*$/,"")+"…";
+}
+function hermesRow() {
+  const o=state.orchestrator;
+  if (!o) return "";
+  const selected=selectedTask===HERMES, last=hermesLast(), fresh=hermesFresh(), busy=o.pending||chatSending;
+  const line=busy?"Hermes is answering…":last?chatLine(last.text):"Ask Hermes what is on your plate.";
+  const status=!o.enabled?"Paused":o.error?"Needs attention":o.last_sweep?"Last sweep "+relativeDate(o.last_sweep):"No sweep yet";
+  return '<div class="task-entry inbox-row hermes-row'+(selected?" selected":"")+'" data-row="'+HERMES+'">'+
+    '<span class="row-icon">'+icon("review",18)+'</span><div class="row-main"><button type="button" class="task-open" data-action="inbox-select" data-id="'+HERMES+'" aria-current="'+selected+'" title="Chat with Hermes, the agent that finds and plans your work"><strong>'+esc(line)+'</strong></button>'+
+    '<span class="row-two"><strong class="hermes-name">Hermes</strong>· '+esc(status)+'</span></div>'+
+    '<div class="row-side">'+(fresh?'<span class="pill decision">New</span>':'<span class="pill neutral">Pinned</span>')+(last?'<time title="'+esc(fullDate(last.at))+'">'+esc(relativeDate(last.at))+'</time>':"")+'</div></div>';
+}
 function inboxRow(t) {
   const kind=inboxKind(t), selected=String(selectedTask)===String(t.id);
   return '<div class="task-entry inbox-row '+kind+(selected?" selected":"")+'" data-row="'+esc(t.id)+'">'+
@@ -954,6 +979,9 @@ function inboxRow(t) {
     '<div class="row-side">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div></div>';
 }
 function inboxList(shown) {
+  return hermesRow()+inboxRows(shown);
+}
+function inboxRows(shown) {
   if (!shown.length) return '<div class="inbox-empty">'+icon("done",28)+'<strong>Nothing needs you</strong><p>Agents keep working. A task appears here when its agent needs a decision, finishes, fails or is blocked.</p>'+button("Open the board","go-board","tasks","secondary")+'</div>';
   const urgent=shown.filter(t=>t.urgent), rest=shown.filter(t=>!t.urgent);
   return (urgent.length?'<h2 class="inbox-heading urgent">'+icon("flag",15)+'Urgent</h2>'+urgent.map(inboxRow).join("")+(rest.length?'<h2 class="inbox-heading">Needs you</h2>':""):"")+rest.map(inboxRow).join("");
@@ -1069,16 +1097,30 @@ const inboxSkeleton='<div class="inbox" id="inbox"><section class="inbox-list" a
 function renderInbox() {
   const {all,shown}=inboxTasks();
   // After you answer a card, the next one is already on screen.
-  if (selectedTask==null || !shown.some(t=>String(t.id)===String(selectedTask))) {
+  if (selectedTask===HERMES && !state.orchestrator) selectedTask=null;
+  if (selectedTask!==HERMES && (selectedTask==null || !shown.some(t=>String(t.id)===String(selectedTask)))) {
     const was=lastOrder.indexOf(String(selectedTask));
     const keep=selectedTask!=null && findTask(selectedTask) && was<0 && inboxNarrowOpen;
-    if (!keep) selectedTask=(was>=0?shown[Math.min(was,shown.length-1)]:shown[0])?.id ?? null;
+    if (!keep) selectedTask=(was>=0?shown[Math.min(was,shown.length-1)]:shown[0])?.id ?? (state.orchestrator?HERMES:null);
   }
   lastOrder=shown.map(t=>String(t.id));
-  const t=selectedTask!=null?findTask(selectedTask):null;
-  $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && !!t);
+  const chat=selectedTask===HERMES, t=!chat && selectedTask!=null?findTask(selectedTask):null;
+  $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && (!!t || chat));
+  $("#inbox").classList.toggle("chat-open",chat);
+  if (chat) { const last=hermesLast(); if (last) localStorage.setItem("hermes-seen",String(last.at)); }
   setIfChanged($("#inbox-head"),inboxHead(all));
   setIfChanged($("#inbox-rows"),inboxList(shown));
+  if (chat) {
+    const detail=$("#inbox-detail");
+    if (!$("#ib-thread")) {
+      setIfChanged(detail,'<div class="inbox-chat"><div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button></div>'+
+        '<div id="ib-chat-head"></div><div class="chat-thread" id="ib-thread" aria-live="polite"></div><div id="ib-composer"></div></div>');
+    }
+    renderChat($("#ib-chat-head"),$("#ib-thread"),$("#ib-composer"));
+    renderDiff(null);
+    const box=$("#inbox-composer"); if (box.dataset.signature!=="chat") { box.innerHTML=""; box.dataset.signature="chat"; }
+    return;
+  }
   setIfChanged($("#inbox-detail"),inboxDetail(t));
   renderDiff(t);
   const c=composerState(t), signature=[t?.id,t?.version,c.allowed,c.answering].join("|"), box=$("#inbox-composer");
@@ -2078,6 +2120,7 @@ document.addEventListener("keydown",e=>{
     if (t && visible && key==="e") {
       e.preventDefault(); if (!press(card.querySelector(".option.recommended"))) notify("No recommended option here. Pick a number or press R to reply."); return;
     }
+    if (selectedTask===HERMES && key==="r") {e.preventDefault(); $("#chat-text")?.focus(); return;}
     if (t && key==="r") {e.preventDefault(); handleAction({dataset:{action:"inbox-instruct",id:t.id}}); return;}
     if (t && key==="l") {e.preventDefault(); openLater(t.id); return;}
     if (key==="s") {

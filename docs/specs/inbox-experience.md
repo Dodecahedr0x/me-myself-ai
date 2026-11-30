@@ -2,7 +2,7 @@
 
 **Status** — Implemented in the desktop app, except where marked *planned*. Covers [US-20, US-21, US-22, US-28, US-40 and US-41](../user-stories.md). It replaces the inbox described in the [desktop workspace](dashboard.md#inbox-view). Overview, Tasks, connection, project, rule, settings and activity-log behavior in that spec stays in force. The row rules live in `inbox.py`, and `tests/test_inbox.py` checks them.
 
-Not built yet: the orchestrator thread pinned above the inbox (it stays on Overview), a stated-deadline field other than commitments, dragging a found task to Queued, and the first-run steps below.
+Not built yet: a stated-deadline field other than commitments, dragging a found task to Queued, and the first-run steps below.
 
 ## Intent
 
@@ -22,7 +22,7 @@ This model is taken from [Agentbox](https://github.com/savannahfeder/agentbox), 
 
 ## Inbox
 
-The inbox lists only rows that need the user, in the one order described under [Priority](#priority). *Planned:* the [orchestrator](hermes-orchestrator.md) thread pinned above the list. The rows fall under two headings:
+The inbox lists only rows that need the user, in the one order described under [Priority](#priority). The [orchestrator](hermes-orchestrator.md) thread is pinned above them on every instance that has one. Its row shows the first line of substance from Hermes' latest message, skipping headings and lone bold labels, with Hermes' status and last sweep. It is marked **New** until the user opens it, which is remembered in the browser, and **Pinned** otherwise. Opening it shows the same chat as on Overview in place of the card: the thread, with its task cards, quick prompts and the message box. **R** focuses the message box, J and K move between it and the rows, and a typed message survives the refresh. When nothing needs the user, the chat opens by default. Below it, the rows fall under two headings:
 
 1. **Urgent.** A row is urgent when the user tagged it Urgent, a commitment in it is due within 24 hours, or the delivery outcome is uncertain. Urgent rows sit under their own heading, and an urgent row shows even while put off until later.
 2. **Needs you.** Proposals waiting for approval, questions, failures after automatic retries, and finished results the user has not read yet.
@@ -153,6 +153,7 @@ An explicit sample workspace still demonstrates the whole flow without accounts.
 - An agent's options never include an approval, and the service refuses an option id the row does not offer.
 - Picking an agent option sends the task back to its agent with that instruction.
 - A finished run leaves an unread result in Needs you until it is marked done or replied to.
+- The orchestrator row is first in the list. Opening it shows the chat, and **R** focuses its message box. A task card linked in the chat opens that task's card.
 - **1–9**, **E**, **R**, **L**, **N**, **S**, **B**, **Z**, **Esc** and **⌘K** perform their actions. Letter keys are inert while typing in a field. With the list showing in a narrow window, **E** does nothing. Every action is also reachable by pointer.
 - Pasting a three-item list into compose creates three rows with independent agents.
 - A project higher in the order comes before a High task in a lower project. Urgent beats both. With one free slot, the task in the top project starts first.

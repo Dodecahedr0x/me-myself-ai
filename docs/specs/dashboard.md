@@ -71,7 +71,7 @@ The Inbox is the landing view. It has the sidebar, the list of rows that need th
 
 - **Sidebar.** Brand, then Overview, Inbox, Board, Tasks, Activity, Projects and Connections. Inbox carries a badge with the number of rows that need the user. Context, Decision rules, Skills & style, Setup and Settings follow. The footer names the agent provider and the delivery mode and links to Settings → Agents.
 - **Header.** "Inbox", how many tasks need the user and how many are put off, **New task**, **Board**, and a menu with the command palette, the ignore list and All tasks. **Project** narrows the list to one project, including its child projects. The choice is remembered in the browser and also applies to the board. A project that no longer exists falls back to All projects.
-- **Rows** follow the inbox spec. Clicking a row opens its card.
+- **Rows** follow the inbox spec, below the pinned Hermes chat. Clicking a row opens its card, and clicking the Hermes row opens the chat in the card's place.
 - **Instruct box.** At the foot of the card, "Reply to the agent…" sends feedback, or the answer when the task is waiting for one, against the version on screen. A reply to a finished task sends it back to its agent. **⌘↵** sends. Typed text survives the five-second refresh and switching between tasks. The box is disabled with a reason when the task cannot take instructions, such as a closed task or an uncertain delivery.
 - **Narrow windows.** Under 1400 pixels the changes move into a tab on the card. Under 1100 pixels the card replaces the list, with a **Back to inbox** button. Under 720 pixels the sidebar becomes the existing menu.
 
