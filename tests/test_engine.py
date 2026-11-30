@@ -549,6 +549,34 @@ class EngineTests(unittest.TestCase):
                 self.engine.discover(event)
         self.assertEqual(judged, ["discovery", "discovery"])
 
+    def test_ignored_closed_items_are_not_rechecked_until_they_change(self):
+        """task-workflow.md: a closed GitHub item judged as needing nothing is not judged again."""
+        github = dict(self.conn, id="repo", kind="github", config={"repository": "org/client"})
+        self.db.put("connections", github)
+        closed = self.event(dict(self.raw("closed"), context=dict(state="closed", merged=True)), github)
+        open_ = self.event(dict(self.raw("open"), context=dict(state="open")), github)
+        for key in (closed, open_):
+            e = self.db.get("events", key)
+            e.update(state="ignored", next=self.now - 1)  # judged irrelevant 4 hours ago
+            self.db.put("events", e)
+
+        def discovered():
+            with patch.object(self.engine, "discover") as discover:
+                self.engine.tick()
+                for job in list(self.engine.jobs.values()):
+                    concurrent.futures.wait([job])
+                return {call.args[0] for call in discover.call_args_list}
+
+        self.assertEqual(discovered(), {open_})
+        failed = self.event(dict(self.raw("failed"), context=dict(state="closed")), github)
+        with patch.object(self.engine, "infer", side_effect=RuntimeError("agent offline")):
+            self.engine.discover(failed)
+        self.now += 301  # A failed first judgement of a closed item is retried.
+        self.assertIn(failed, discovered())
+        reopened = self.event(dict(self.raw("closed"), context=dict(state="open"), body="Reopened"), github)
+        self.assertEqual(reopened, closed)
+        self.assertIn(closed, discovered())
+
     def test_style_requires_review(self):
         self.engine.action(dict(op="style", text="Lead with the answer"))
         task = self.db.rows("tasks")[0]

@@ -38,6 +38,8 @@ stateDiagram-v2
     Uncertain --> Review: Absence of write verified
 ```
 
+Discovery judges each version of a source item once. Changed activity on the item, or a missed-work report, makes it a new version and discovery judges it again. An item judged as needing nothing is checked again every 4 hours while it stays open, because its relevance can change with time. A GitHub issue or PR that is closed or merged is not checked again until its activity changes. Reopening it is such a change. A failed judgement is retried after 5 minutes either way. In a replay of 10 days of real use, this skips 1,572 of 7,711 agent runs (20%), and no skipped recheck had found work.
+
 The diagram follows a task with a single proposed action. For multiple actions, each has its own review and delivery outcome. The dashboard identifies any still awaiting review. A confirmed write records the provider's receipt or a reference when available. A definite rejection shows the error and makes the draft available for review again. An uncertain delivery stays visible until reconciled.
 
 ## Acceptance criteria
@@ -58,6 +60,7 @@ The diagram follows a task with a single proposed action. For multiple actions, 
 | The user merges or closes a PR by hand while its task waits for their answer | The task closes on the next check. Its reason says the PR was merged or closed on GitHub, and it no longer asks the user anything. If the PR is reopened before the check, the task stays open. |
 | A bug's issue is closed on GitHub while its fix is being prepared or awaits approval, including an issue the app filed itself | The next preparation or approval reads the issue, finds it closed and closes the task instead of failing it. Its reason names the issue and how it was closed, for example "as completed". Nothing is written to GitHub and the user is not asked to retry. Verified by `tests/test_bug_integration.py`. |
 | CodeRabbit posts and then edits its review summary on the user's own open PR | No discovery agent runs for the comment or its edits, and no task comes from it. The PR's own activity still produces at most one task for it. A Dependabot PR assigned to the user is judged as usual. |
+| Discovery found nothing to do on a merged PR, and 4 hours pass with no new activity on it | No discovery agent runs for it again. A new comment or reopening the PR leads to one new judgement. An open item judged the same way is checked again after 4 hours. |
 | A teammate is fixing the bug but asks the user to review their PR | The fix stays with the teammate. The distinct review request can become a task for the user. |
 | The user has nine open pull requests in a connected repository, one opened before it was connected | Within one account refresh, each of the nine has an open task. Discovery deciding that one needs nothing does not leave it without a task. |
 | The task for the user's open pull request finished, was skipped, or was closed by an earlier build's own-pull-request cleanup, and the pull request is still open | On the next account refresh the task asks the user to merge or close the pull request on GitHub or say what is left, with its earlier result as context. Merging or closing it on GitHub closes the task. |

@@ -1516,7 +1516,12 @@ class Engine:
         for e in events:
             if (e.get("connection") and e["connection"] not in owned) or self.scope.matches(e):
                 continue
-            if e["state"] == "new" or (e["state"] == "ignored" and e.get("next", 0) <= now):
+            # An unchanged closed item judged irrelevant stays judged; a failed judgement retries.
+            # See task-workflow.md.
+            closed = ((e.get("raw") or {}).get("context") or {}).get("state") == "closed"
+            recheck = (e["state"] == "ignored" and e.get("next", 0) <= now
+                       and (not closed or e.get("discovery_failed")))
+            if e["state"] == "new" or recheck:
                 submit("discover:" + e["id"], self.discover, e["id"], self.pool)
         if self.legacy_questions and "format-question" not in self.jobs:
             submit("format-question", self.format_existing_question, self.legacy_questions.pop(), self.pool)
@@ -1878,6 +1883,7 @@ class Engine:
                     self.followups(key, e["project"], out.get("commitments", []), r["destination"])
                 e["state"] = "handled" if (out.get("relevant") or out.get("owned")) else "ignored"
                 e["next"] = self.now() + 4 * 3600
+                e.pop("discovery_failed", None)
                 self.db.put("events", e)
                 self.db.log("Discovery", out.get("reason", "Reviewed source"), e["project"], key)
         except Exception as exc:
@@ -1886,7 +1892,7 @@ class Engine:
             with self.db.atomic():
                 latest = self.db.get("events", key)
                 if latest and latest["generation"] == e["generation"]:
-                    e.update(state="ignored", next=self.now() + 300)
+                    e.update(state="ignored", next=self.now() + 300, discovery_failed=True)
                     self.db.put("events", e)
                 self.db.log("Discovery failed", str(exc), e["project"], key)
             if report:
