@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from engine import Engine, digest
 import selfcheck
+import worker
 
 
 class BugIntegrationTests(unittest.TestCase):
@@ -896,6 +897,63 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertEqual((queued["status"], queued["project"], queued["repository"]),
                          ("queued", "fixture/report", str(self.repo)))
         self.assertEqual(self.engine.db.get("events", event)["project"], queued["project"])
+
+    def repository_not_on_this_machine(self, clone_error=None):
+        """The issue's repository exists only on GitHub: no registered or discoverable copy here."""
+        event = self.unregistered_source()
+        self.repo = self.repo.rename(self.repo.parents[3] / "elsewhere")
+        clones = []
+
+        def clone(remote, target, token=None):
+            clones.append(remote)
+            if clone_error:
+                raise worker.WorkerError(clone_error)
+            subprocess.run(["git", "clone", "-q", str(self.repo), str(target)], check=True)
+            subprocess.run(["git", "-C", str(target), "remote", "set-url", "origin", remote], check=True)
+            return Path(target).resolve()
+
+        mock = patch("engine.worker.clone_checkout", side_effect=clone)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return event, clones
+
+    def waiting_for_checkout(self, event, title="Inspect calculation"):
+        return self.engine.new_task(title, "Global", kind="coding", event=event, status="question",
+                                    repository_question=True, question="Where is this task’s local checkout?")
+
+    def test_missing_repository_is_cloned_instead_of_asked(self):
+        """task-execution.md: a GitHub task with no local copy of its repository uses a clone."""
+        event, clones = self.repository_not_on_this_machine()
+        first = self.waiting_for_checkout(event)
+        second = self.waiting_for_checkout(event, "Inspect totals")
+        self.engine.resume_repository_questions()
+        self.assertEqual(clones, ["https://github.com/fixture/report"])
+        cloned = str(self.state_dir.resolve() / "checkouts" / "github.com_fixture_report")
+        for task in (first, second):
+            resumed = self.engine.db.get("tasks", task["id"])
+            self.assertEqual((resumed["status"], resumed["repository"], resumed["question"]),
+                             ("queued", cloned, ""))
+        self.assertTrue((Path(cloned) / "report.py").is_file())
+        later = self.waiting_for_checkout(event, "Inspect averages")
+        self.engine.resume_repository_questions()
+        self.assertEqual(self.engine.db.get("tasks", later["id"])["repository"], cloned)
+        self.assertEqual(len(clones), 1)  # Later tasks reuse the clone.
+
+    def test_failed_clone_keeps_the_question_and_waits_an_hour(self):
+        event, clones = self.repository_not_on_this_machine("could not read Username for 'https://github.com'")
+        task = self.waiting_for_checkout(event)
+        for _ in range(3):
+            self.engine.resume_repository_questions()
+        waiting = self.engine.db.get("tasks", task["id"])
+        self.assertEqual((waiting["status"], waiting["question"]),
+                         ("question", "Where is this task’s local checkout?"))
+        self.assertEqual(len(clones), 1)
+        logged = [a for a in self.engine.db.history() if a["kind"] == "Repository not cloned"]
+        self.assertEqual(len(logged), 1)
+        self.assertIn("could not read Username", logged[0]["detail"])
+        self.now += 3601
+        self.engine.resume_repository_questions()
+        self.assertEqual(len(clones), 2)
 
     def test_missing_checkout_can_be_selected_in_task(self):
         event = self.unregistered_source()

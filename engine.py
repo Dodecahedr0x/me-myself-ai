@@ -131,6 +131,7 @@ class Engine:
         self.origin_cache = {}
         self.next_github_share = 0
         self.clone_lock = threading.Lock()
+        self.clone_failures = {}  # origin -> time before which a failed clone is not retried
         self.toolchain_lock = threading.Lock()  # One toolchain install at a time on this instance.  # One clone at a time; a waiting caller then reuses the finished one.
         self.next_balance = 0
         # The app MCP server. The HTTP service sets mcp_url once it listens.
@@ -362,7 +363,7 @@ class Engine:
         except ValueError:
             return
         try:
-            paths = self.repository_candidates(task, conn, origins)
+            paths = self.repository_candidates(task, conn, origins, clone=True)
             parent = self.step_parent(task) or {}
             selected = task.get("repository") or parent.get("repository")
             repository = selected if selected in paths else self.match_repository(task, conn, paths)
@@ -1113,7 +1114,22 @@ class Engine:
         except Exception:
             return None
 
-    def clone_for(self, origin, remote):
+    def clone_missing(self, slug):
+        """A GitHub task's repository with no copy on this machine is cloned rather than asked about. A failure
+        is logged once and not retried for an hour. See "Global work and project repositories" in
+        task-execution.md."""
+        origin = "github.com/" + slug
+        if self.clone_failures.get(origin, 0) > self.now():
+            return None
+        try:
+            with self.clone_lock:
+                return self.clone_for(origin, "https://" + origin, "for a task whose repository was not on this machine")
+        except (ValueError, OSError, worker.WorkerError) as exc:
+            self.clone_failures[origin] = self.now() + 3600
+            self.db.log("Repository not cloned", f"{origin}: {exc}")
+            return None
+
+    def clone_for(self, origin, remote, purpose="for a task handed to this instance"):
         self.origin_cache.clear()
         path = self.find_checkout(origin)
         if path:
@@ -1130,7 +1146,7 @@ class Engine:
             local["paths"] = list(dict.fromkeys(local["paths"] + [path]))
             self.db.put("local", local)
         self.origin_cache.clear()
-        self.db.log("Repository cloned", f"{origin} into {path} for a task handed to this instance")
+        self.db.log("Repository cloned", f"{origin} into {path} {purpose}")
         return path
 
     def package(self, item, to):
@@ -2193,7 +2209,7 @@ class Engine:
         github_item = github_issue or github_pull
         candidates = None
         if (github_item or parent) and not location:
-            candidates = self.repository_candidates(t, repo_source)
+            candidates = self.repository_candidates(t, repo_source, clone=True)
             if parent and not repository:
                 repository = parent.get("repository", "")
             if repository not in candidates:
@@ -2214,7 +2230,7 @@ class Engine:
                                                        token=self.github_token(self.origin_of(repository))))
             else:
                 if candidates is None:
-                    candidates = self.repository_candidates(t, repo_source)
+                    candidates = self.repository_candidates(t, repo_source, clone=True)
                 if repository not in candidates:
                     repository = self.match_repository(t, repo_source, candidates)
                 if not repository:
@@ -2610,7 +2626,7 @@ class Engine:
             next_step=out.get("next_step", ""),
         )
 
-    def repository_candidates(self, t, conn, origins=None):
+    def repository_candidates(self, t, conn, origins=None, clone=False):
         paths = self.repositories(t["project"], clone=True)
         github = conn and conn["kind"] == "github"
         slug = conn["config"].get("repository", "").casefold() if github else ""
@@ -2647,6 +2663,10 @@ class Engine:
                                 if path not in origins and bugflow.checkout_repository(path) == slug]
             registered = set(self.repositories(self.global_project))
             matches = [path for path in origins[key] if path not in registered or path in paths]
+            # A registered folder this app cannot read asks for access instead: the user has a copy.
+            if not matches and clone and access_error is None and slug not in self.scope.slugs:
+                cloned = self.clone_missing(slug)
+                matches = [cloned] if cloned else []
         if access_error and (not matches or not github):
             raise access_error
         return matches
