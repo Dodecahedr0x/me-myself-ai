@@ -189,6 +189,12 @@ textarea {resize:vertical;min-height:90px}
 .facts dt {color:var(--muted)}.facts dd {margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .detail-group {margin:10px 0 0}
 .detail-group h3 {margin-bottom:6px}
+.diff {margin:6px 0;padding:8px 0;border:1px solid var(--line);border-radius:5px;background:var(--surface);font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overflow-x:auto;tab-size:4;max-height:420px;overflow-y:auto}
+.diff span {display:block;padding:0 12px;min-width:max-content;min-height:1.45em}
+.diff .diff-head,.diff .diff-hunk,.diff .diff-note {color:var(--muted)}
+.diff .diff-add {background:var(--mint);color:var(--green-dark)}
+.diff .diff-del {background:var(--red-bg);color:var(--red)}
+summary .diff-add {color:var(--green-dark)} summary .diff-del {color:var(--red)}
 .quote {padding:11px 13px;border:1px solid var(--line);border-radius:5px;background:var(--surface);margin:6px 0;font:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .detail-actions {display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:4px 0 8px}
 .task-tabs button[aria-selected=true] {border-color:var(--green);color:var(--green-dark);font-weight:600}
@@ -542,6 +548,41 @@ a.stat:hover {text-decoration:none}
 .report-list li {display:flex;justify-content:space-between;gap:8px;padding:3px 0;font-size:13px;border-bottom:1px dashed var(--line)}
 .report-list li span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .report-list li b {font-weight:600;font-variant-numeric:tabular-nums}
+/* Overview panels: blockers, waiting time, tasks by project. See docs/specs/dashboard.md#overview-dashboard. */
+.panel-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+.panel-grid>.block+.block {margin-top:0}
+.panel.wide {grid-column:1/-1}
+@container (max-width:700px) {.panel-grid {grid-template-columns:1fr}}
+.panel .section-title {margin-bottom:6px}
+.panel-figure {font-size:13px;color:var(--muted);margin:2px 0 10px}
+.panel-figure strong {font-size:22px;color:var(--ink);font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-right:4px}
+.panel-empty {display:flex;align-items:center;gap:10px;padding:14px 0;color:var(--muted)}.panel-empty svg {color:var(--green)}
+.share-bar {display:flex;gap:2px;height:10px;margin-bottom:10px}
+.share-bar i {display:block;min-width:4px;border-radius:4px}
+.meters {list-style:none;padding:0;margin:0;display:grid;gap:2px}
+.meter-row {display:grid;grid-template-columns:minmax(120px,190px) minmax(0,1fr) 32px;align-items:center;gap:10px;width:100%;padding:5px 6px;margin:0 -6px;border:0;border-radius:8px;background:none;text-align:left;font-size:13px;color:var(--ink)}
+button.meter-row:hover {background:var(--soft)}
+.meter-label {display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meter-row b {font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+.meter-track {display:flex;gap:2px;height:10px;border-radius:4px;background:var(--grey-bg);overflow:hidden}
+.meter-track i {display:block;height:100%;border-radius:4px}
+.meter-track.stacked i {min-width:4px}
+.swatch {display:inline-block;width:10px;height:10px;flex:none;border-radius:3px}
+.legend {display:flex;flex-wrap:wrap;gap:6px 16px;list-style:none;padding:0;margin:0 0 8px;font-size:12px;color:var(--muted)}
+.legend li {display:flex;align-items:center;gap:6px}
+.panel .report-list {margin-top:12px}
+.b-approval {background:#eda100}.b-answer {background:#2a78d6}.b-checkout {background:#1baf7a}.b-failed {background:#d03b3b}.b-delivery {background:#6250d6}
+.p-failed {background:#d03b3b}.p-attention {background:#eda100}.p-progress {background:#1baf7a}.p-done {background:#2a78d6}
+.bars.short {height:84px;gap:10px}
+.bars.short li.stale i {background:#d03b3b}
+.bar-axis.even span {flex:1;text-align:center}
+.mini-stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}
+@container (max-width:700px) {.mini-stats {grid-template-columns:repeat(2,minmax(0,1fr))}}
+.mini-stat {display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--muted);font-size:13px}
+.mini-stat svg {color:var(--green)}
+.mini-stat strong {color:var(--ink);font-size:17px;font-weight:650;font-variant-numeric:tabular-nums}
+.mini-stat:hover {text-decoration:none;border-color:#b9beb7}
+@container (max-width:480px) {.meter-row {grid-template-columns:minmax(90px,1fr) minmax(0,1.2fr) 28px}}
 .dash-chat {position:sticky;top:12px;display:flex;flex-direction:column;height:calc(100vh - 82px);min-height:420px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--card);overflow:hidden}
 .chat-head {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
 .chat-head p {font-size:12px;color:var(--muted);margin-top:1px}
@@ -612,15 +653,20 @@ a.stat:hover {text-decoration:none}
 .inline-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;padding-top:10px}
 .settings-panel .section-note {margin-top:8px}
 @media (max-width:560px) {.settings-tabs a {padding:7px 8px;font-size:12px}.settings-panel .entry {flex-wrap:wrap}.settings-panel .entry-text {flex-basis:calc(100% - 40px)}.settings-panel .entry .entry-actions {padding-left:32px;justify-content:flex-start}.choice-row {flex-wrap:wrap}.choice-row .entry-actions {padding:0 0 8px 32px}}
+.load-more {display:flex;justify-content:center;padding:12px 0}
+.loading-list {opacity:.6;transition:opacity .15s}
+/* Learned page: the learning history. See docs/specs/learning-from-interactions.md. */
+.learned-entry {align-items:flex-start;padding:10px 2px}
+.learned-entry .entry-text p {color:var(--ink);font-size:13px;margin-top:3px;white-space:pre-wrap}
+.learned-entry .entry-text p span {color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;margin-right:4px}
+.learned-entry .entry-text p.learned-before {color:var(--muted);text-decoration:line-through;text-decoration-color:var(--line)}
+.learned-entry .entry-text small {display:block;margin-top:4px;color:var(--muted);font-size:12px}
+.learned-entry .text-link {border:0;background:none;padding:0;font:inherit;cursor:pointer;display:inline}
 
 /* Focus card, options, board, palette and changes pane. See docs/specs/inbox-experience.md. */
 .inbox.diff-open {grid-template-columns:minmax(260px,.8fr) minmax(380px,1fr) minmax(320px,.9fr)}
 .inbox-diff {overflow-y:auto;border-left:1px solid var(--line);background:#fbfbf9;padding:18px 16px}
-.diff-head {display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
-.diff {margin:0;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-.diff .add {background:#e6f3ea;color:#1d4d33;display:inline-block;width:100%}
-.diff .del {background:var(--red-bg);color:var(--red);display:inline-block;width:100%}
-.diff .hunk {color:var(--muted);font-weight:600}
+.pane-head {display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .inbox-heading {display:flex;align-items:center;gap:6px;margin:6px 2px 10px;font-size:12px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
 .inbox-heading.urgent {color:var(--red)}
 #inbox-rows {display:grid;gap:10px}

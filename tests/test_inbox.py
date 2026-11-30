@@ -257,32 +257,6 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIn("three automatic retries", row["reason"])
 
-    # Notifications
-
-    def test_a_row_entering_needs_you_notifies_once_with_line_one_only(self):
-        self.engine.new_task("Existing", "A", status="failed", result="Old failure.")
-        posted = []
-        with patch.object(self.engine, "post_notification", side_effect=posted.append):
-            self.engine.notify_new_rows(self.db.rows("tasks"), self.now)
-            self.assertEqual(posted, [])  # what needed the user before is not announced again
-            self.engine.new_task("Send notes", "A", status="question", question="Which notes?")
-            self.engine.notify_new_rows(self.db.rows("tasks"), self.now)
-            self.engine.notify_new_rows(self.db.rows("tasks"), self.now)
-            self.assertEqual(posted, ["Which notes?"])
-            self.engine.ui_focused = True
-            self.engine.new_task("Another", "A", status="question", question="Which day?")
-            self.engine.notify_new_rows(self.db.rows("tasks"), self.now)
-            self.assertEqual(posted, ["Which notes?"])
-
-    def test_notifications_can_be_turned_off(self):
-        self.engine.action(dict(op="settings", notifications=False))
-        posted = []
-        with patch.object(self.engine, "post_notification", side_effect=posted.append):
-            self.engine.notify_new_rows([], self.now)
-            self.engine.new_task("Send notes", "A", status="question", question="Which notes?")
-            self.engine.notify_new_rows(self.db.rows("tasks"), self.now)
-        self.assertEqual(posted, [])
-
     # Code changes beside the card
 
     def test_task_diff_shows_worktree_changes_and_new_files(self):

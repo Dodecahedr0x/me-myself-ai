@@ -1,6 +1,6 @@
 # Inbox, focus card and board
 
-**Status** — Implemented in the desktop app, except where marked *planned*. Covers [US-20, US-21, US-22, US-28, US-40 and US-41](../user-stories.md). It replaces the inbox described in the [desktop workspace](dashboard.md#inbox-view). Overview, Tasks, connection, project, rule, settings and activity-log behavior in that spec stays in force. The row rules live in `inbox.py`, and `tests/test_inbox.py` checks them.
+**Status** — Implemented in the desktop app, except where marked *planned*. Covers [US-20, US-21, US-22, US-28, US-46 and US-47](../user-stories.md). It replaces the inbox described in the [desktop workspace](dashboard.md#inbox-view). Overview, Tasks, connection, project, rule, settings and activity-log behavior in that spec stays in force. The row rules live in `inbox.py`, and `tests/test_inbox.py` checks them.
 
 Not built yet: a stated-deadline field other than commitments, dragging a found task to Queued, and the first-run steps below.
 
@@ -94,7 +94,7 @@ One order serves both the inbox and the queue. Urgent comes first, then the proj
 
 ## Failures
 
-A run that fails for any reason other than a timeout is retried on its own after 30 minutes, 2 hours and 8 hours. Timeouts keep their faster retries. Meanwhile the task sits in Waiting on the board, with the next retry in its reason. After the last retry fails, the task is Failed and reaches the inbox. Retry starts a fresh agent at once, including while an automatic retry is waiting, and resets the count. A successful run resets it too.
+A run whose agent process fails, for example when the CLI exits with an error or returns an unreadable result, is retried on its own after 30 minutes, 2 hours and 8 hours. Timeouts keep their faster retries. Failures only the user can resolve, such as overlapping edits on a moved branch, a spent command budget or a full disk, reach the inbox at once. Meanwhile the task sits in Waiting on the board, with the next retry in its reason. After the last retry fails, the task is Failed and reaches the inbox. Retry starts a fresh agent at once, including while an automatic retry is waiting, and resets the count. A successful run resets it too.
 
 ## Later
 
@@ -131,7 +131,7 @@ The sidebar keeps its pages and adds Board under Inbox. The command palette reac
 
 ## Notifications
 
-When a row enters Needs you and the dashboard window is not focused, the Mac service posts one system notification. It contains the row's line one and nothing else. A row notifies at most once per five minutes. Rows that already needed the user when the service started are not announced. The dashboard reports focus to the service when the window gains or loses it. The user can turn notifications off in Settings → Delivery or from the palette. A Linux or headless instance does not notify. A Mac notifies for rows that sync from paired instances too, because it checks every task it holds.
+Implemented as described in [notifications](dashboard.md#notifications): the Mac app notifies once per state change for rows that need the user, including rows from paired instances, and a headless instance does not notify. The user can turn notifications off in Settings or from the palette. *Planned:* batching per row, and notifying for unread results the user filed themselves.
 
 ## First run
 
@@ -157,9 +157,8 @@ An explicit sample workspace still demonstrates the whole flow without accounts.
 - **1–9**, **E**, **R**, **L**, **N**, **S**, **B**, **Z**, **Esc** and **⌘K** perform their actions. Letter keys are inert while typing in a field. With the list showing in a narrow window, **E** does nothing. Every action is also reachable by pointer.
 - Pasting a three-item list into compose creates three rows with independent agents.
 - A project higher in the order comes before a High task in a lower project. Urgent beats both. With one free slot, the task in the top project starts first.
-- A failed run is retried after 30 minutes, 2 hours and 8 hours before it reaches the inbox.
+- A failed agent run is retried after 30 minutes, 2 hours and 8 hours before it reaches the inbox. An unresolved overlap reaches the inbox at once.
 - A row put off until later leaves the inbox and returns when its agent needs the user again. Undo restores a closed question with its choices, and is refused once the task changed.
 - The board places each state in its column. Dragging a row to Done closes it. No drag dispatches a write.
 - No row asks the user whether discovered work should be done.
-- A notification contains only line one, is not repeated for the same row within five minutes, is not sent while the dashboard is focused, and is not sent when turned off.
 - A narrow window keeps the inbox, card and board usable.

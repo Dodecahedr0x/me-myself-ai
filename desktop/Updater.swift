@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Security
 
 /// Keeps a copy installed in Applications current from this repository's GitHub releases. See docs/specs/app-updates.md.
 @MainActor
@@ -14,7 +15,9 @@ final class Updater {
 
     /// The status line shown in the menu bar menu.
     private(set) var line = ""
-    var onChange: ((String) -> Void)?
+    /// True while a check, download or install is in progress, so the toast knows when the outcome is in.
+    private(set) var working = false
+    var onChange: ((String, Bool) -> Void)?
     /// Called once the new bundle is in place. The app quits and the helper reopens it.
     var onInstalled: (() -> Void)?
 
@@ -57,7 +60,7 @@ final class Updater {
         }
         guard !busy else { return }
         busy = true
-        set("Version \(current) · checking for updates…")
+        set("Version \(current) · checking for updates…", working: true)
         Task {
             do {
                 try await update()
@@ -68,9 +71,10 @@ final class Updater {
         }
     }
 
-    private func set(_ text: String) {
+    private func set(_ text: String, working: Bool = false) {
         line = text
-        onChange?(text)
+        self.working = working
+        onChange?(text, working)
     }
 
     private static func allowed(_ url: URL) -> Bool {
@@ -139,7 +143,7 @@ final class Updater {
         guard Updater.allowed(asset.browser_download_url) else { throw Failure("unexpected download address") }
         let expected = try await digest(of: asset, in: release)
 
-        set("Downloading version \(version)…")
+        set("Downloading version \(version)…", working: true)
         let staging = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: bundle, create: true)
         defer { try? fm.removeItem(at: staging) }
         let (download, downloadResponse) = try await URLSession.shared.download(for: request(asset.browser_download_url))
@@ -149,7 +153,8 @@ final class Updater {
         let zip = staging.appendingPathComponent(asset.name)
         try fm.moveItem(at: download, to: zip)
 
-        set("Installing version \(version)…")
+        set("Installing version \(version)…", working: true)
+        let installedBundle = bundle
         let fresh = try await Task.detached { () throws -> URL in
             guard try Updater.sha256(zip) == expected else { throw Failure("the download doesn't match its published hash") }
             let expanded = staging.appendingPathComponent("expanded")
@@ -162,6 +167,9 @@ final class Updater {
             guard Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) == 0 else {
                 throw Failure("the new app's signature is broken")
             }
+            guard Updater.keepsIdentity(of: installedBundle, in: app) else {
+                throw Failure("the new app isn't signed by the same certificate")
+            }
             guard let info = Bundle(url: app), info.bundleIdentifier == Updater.identifier,
                   info.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version else {
                 throw Failure("the new app isn't MeMyselfAI \(version)")
@@ -169,7 +177,7 @@ final class Updater {
             return app
         }.value
         _ = try fm.replaceItemAt(bundle, withItemAt: fresh)
-        set("Restarting into version \(version)…")
+        set("Restarting into version \(version)…", working: true)
         relaunch()
         onInstalled?()
     }
@@ -191,6 +199,26 @@ final class Updater {
             throw Failure("the release's hash file is unreadable")
         }
         return hash.lowercased()
+    }
+
+    /// macOS keeps granted permissions only while the app's designated requirement still matches.
+    /// A certificate-signed copy accepts only an update that meets its requirement. An ad-hoc copy's
+    /// requirement is its own build hash, which no other build meets, so it accepts any intact build once.
+    nonisolated static func keepsIdentity(of installed: URL, in candidate: URL) -> Bool {
+        var current: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(installed as CFURL, [], &current) == errSecSuccess, let current,
+              SecCodeCopyDesignatedRequirement(current, [], &requirement) == errSecSuccess, let requirement else {
+            return false
+        }
+        var text: CFString?
+        if SecRequirementCopyString(requirement, [], &text) == errSecSuccess,
+           let text = text as String?, text.hasPrefix("cdhash ") {
+            return true
+        }
+        var next: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(candidate as CFURL, [], &next) == errSecSuccess, let next else { return false }
+        return SecStaticCodeCheckValidity(next, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement) == errSecSuccess
     }
 
     nonisolated static func sha256(_ file: URL) throws -> String {
