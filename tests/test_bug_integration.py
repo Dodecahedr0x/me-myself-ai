@@ -407,6 +407,23 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertEqual(self.row()["status"], "done", self.row()["result"])
         self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
 
+    def test_issue_edits_still_become_a_fix_branch_after_the_task_was_relabeled(self):
+        # An earlier pass labeled the task with the agent's own kind ("pull_request"). Saved edits on an open
+        # issue still ship as a fix branch: the label must not send the write-up to the issue as a comment again.
+        task = self.own_issue()
+        self.key = task["id"]
+        self.engine.db.put("tasks", {**self.row(), "kind": "pull_request"})
+        coded = dict(outcome="draft", kind="pull_request", text="**PR title:** Sum the values.",
+                     files=[dict(path="report.py", content=self.fixed)])
+        with patch("engine.worker.run_agent", return_value=coded):
+            branch = self.prepare("publish branch")
+        self.assertEqual(self.row()["kind"], "bug")
+        self.approve(branch)
+        self.approve(self.prepare("create pull request"))
+        self.engine.process(self.key)
+        self.assertEqual(self.row()["status"], "done", self.row()["result"])
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
+
     def advance(self, files):
         """Move the folder's origin/main past the fix's base, as a maintainer's fetch would, leaving the folder's
         branch, index and uncommitted files alone. The fixture GitHub reports the same new head."""
