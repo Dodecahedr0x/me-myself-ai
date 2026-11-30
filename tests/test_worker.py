@@ -202,6 +202,13 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
         self.assertIn("two upcoming milestones", result["context"])
         self.assertEqual(result["choices"], [pick])
 
+    def test_decision_awaits_evidence_only_when_it_says_so(self):
+        for given, expected in ((True, True), (False, False), ("yes", False), (None, False)):
+            payload = dict(question="Who reviews?", context="", choices=[])
+            if given is not None:
+                payload["awaits_evidence"] = given
+            self.assertIs(worker._validate("decision", payload)["awaits_evidence"], expected)
+
 
 class WorktreeTests(unittest.TestCase):
     def setUp(self):

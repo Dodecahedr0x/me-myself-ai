@@ -193,7 +193,10 @@ particular task. Include optional deadline (Unix seconds) for an explicit future
 Only infer standing style from the user's own words, excluding quotes and generated drafts.""",
     "decision": """Use the task-interaction skill and supplied evidence to present the decision.
 Return question, context, choices and the precise decision kind. In dry mode, or if authority or evidence is insufficient, omit answer.
-An independently authorized answer must be supported by the supplied rules and facts.""",
+An independently authorized answer must be supported by the supplied rules and facts.
+Set awaits_evidence true only when a result from a step this task started, or an answer on its parent task, could settle
+the question without the user. Leave it false for the user's judgement, preferences, authority, credentials, or checks
+only they can make.""",
     "improvement": """Examine the missed-work report and reviewed examples. Return {body:string,
 reason:string} with the complete revised discovery Markdown preserving useful existing
 instructions, and a reason grounded in evidence. Keep ownership checks and distinguish actual
@@ -269,7 +272,8 @@ _SCHEMAS = {
         style=_TEXT,
     ),
     "decision": _object("question context choices", question=_TEXT, context=_TEXT,
-                        choices=_array(_object("label detail", label=_TEXT, detail=_TEXT)), kind=_TEXT, answer=_TEXT),
+                        choices=_array(_object("label detail", label=_TEXT, detail=_TEXT)), kind=_TEXT, answer=_TEXT,
+                        awaits_evidence=_BOOL),
     "improvement": _object("body reason", body=_TEXT, reason=_TEXT),
     "style": _object("body", body=_TEXT, question=_TEXT),
 }
@@ -431,6 +435,7 @@ def _validate(role, result):
             _string(result["question"], "question", empty=True)
     elif role == "decision":
         original = _string(result.get("question"), "question").strip()
+        result["awaits_evidence"] = result.get("awaits_evidence") is True
         context = _string(result.get("context"), "context", empty=True)
         line = original.splitlines()[0].strip()
         result["question"] = line if len(line) <= 120 else line[:119].rsplit(" ", 1)[0] + "…"
