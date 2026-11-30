@@ -192,6 +192,22 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(self.db.get("tasks", key)["project"], expected)
             self.assertEqual(self.db.get("events", key)["connection"], self.conn["id"])
 
+    def test_discovery_reads_activity_without_the_task_checkout(self):
+        # The task for this activity has a checkout on another instance (the server's path). Discovery only
+        # reads the activity, so it runs in the app's own workspace instead of failing on that checkout.
+        key = self.event()
+        self.engine.new_task("Reply", "A", event=key, id=key,
+                             worktree="/var/lib/memyselfai/workspace/worktrees/clones/task-" + key)
+        self.db.put("events", {**self.db.get("events", key), "project": "A"})  # discovery files it under the task's project
+        response = dict(relevant=False, owned=False, reason="Nothing new")
+        with patch("engine.worker.run_agent", return_value=response) as run:
+            self.engine.discover(key)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[3].parent, (self.db.root / "agent-workspaces").resolve())
+        self.assertEqual(self.db.get("events", key)["state"], "ignored")
+        kinds = [r[0] for r in self.db.conn.execute("SELECT kind FROM activity WHERE task=?", (key,))]
+        self.assertNotIn("Discovery failed", kinds)
+
     def test_manual_connection_has_workspace_scope(self):
         form = dict(op="connect", kind="github", label="Platform", config={"repository": "org/platform"})
         with patch("engine.connectors.store_secret") as keychain:

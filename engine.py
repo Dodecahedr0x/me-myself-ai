@@ -701,7 +701,9 @@ class Engine:
         return not self.settings()["dry"] and all(self.rule(t["project"], k) == "auto" for k in kinds)
 
     def agent_directory(self, role, project, key, task):
-        if task and task.get("worktree") and task["project"] == project:
+        # Discovery only reads activity and never needs the code. A task's checkout may also live on another
+        # instance (a server path on this Mac), so opening it would fail on every re-read of the activity.
+        if role != "discovery" and task and task.get("worktree") and task["project"] == project:
             return worker.resume_worktree(task["worktree"], self.db.root / "worktrees", task["id"], task.get("repository"))
 
         root = self.db.root.resolve() / "agent-workspaces"
