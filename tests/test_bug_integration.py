@@ -859,7 +859,7 @@ class BugIntegrationTests(unittest.TestCase):
         (tree / "z_target.py").write_text("target")
         (tree / "z_other.py").write_text("other")
         with patch("worker.run_agent", side_effect=[
-            dict(outcome="question", text="Please provide z_other.py"),
+            dict(outcome="question", text="Please provide z_other.py", read_files=["./z_other.py"]),
             dict(outcome="done", text="Both files inspected."),
         ]) as agent:
             self.engine.process(task["id"])
@@ -870,6 +870,23 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertEqual(second["files"]["z_other.py"], "other")
         self.assertLessEqual(len(second["files"]), 24)
         self.assertEqual(self.engine.db.get("tasks", task["id"])["status"], "done")
+
+    def test_file_named_in_a_question_for_the_user_is_not_a_file_request(self):
+        """task-execution.md: only read_files asks for another selection; a file named in text does not."""
+        task = self.engine.new_task("Inspect z_target.py", "Reporting", kind="coding")
+        from worker import prepare_worktree
+        tree = prepare_worktree(self.repo, self.state_dir / "worktrees", task["id"])
+        for n in range(25):
+            (tree / f"a{n:02}.py").write_text("fixture")
+        (tree / "z_other.py").write_text("other")
+        question = "Should `z_other.py` keep its old behaviour once the fix lands?"
+        with patch("worker.run_agent", side_effect=[
+            dict(outcome="question", text=question),
+            dict(question=question, context="", choices=[]),
+        ]) as agent:
+            self.engine.process(task["id"])
+        self.assertEqual([c.args[0] for c in agent.call_args_list], ["task", "decision"])
+        self.assertEqual(self.engine.db.get("tasks", task["id"])["status"], "question")
 
     def unregistered_source(self):
         self.engine.add_project("Reporting", [])

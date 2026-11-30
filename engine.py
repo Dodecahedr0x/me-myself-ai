@@ -2427,12 +2427,15 @@ class Engine:
         else:
             asked = context
             out = self.infer("task", context, t["project"], t["id"])
-            if location and out["outcome"] == "question":
-                prepared = out.get("files") or []
-                if prepared:
-                    self.save_prepared_files(t, prepared, files, partial=True)
+            # One more bounded read only for files the agent lists in read_files; a file named in a question
+            # for the user is not a request. See "Resuming preparation when local evidence is available".
+            prepared = (out.get("files") or []) if location and out["outcome"] == "question" else []
+            if prepared:
+                self.save_prepared_files(t, prepared, files, partial=True)
+            if location and out["outcome"] == "question" and out.get("read_files"):
                 requested_omissions = {}
-                extra = worker.worktree_context(location, out["text"] + "\n" + hints, requested_omissions)
+                wanted = "\n".join("`" + path.strip().removeprefix("./") + "`" for path in out["read_files"])
+                extra = worker.worktree_context(location, wanted + "\n" + hints, requested_omissions)
                 new_context = extra.keys() - files.keys() - {edit["path"] for edit in prepared}
                 if new_context or requested_omissions.keys() - omissions.keys():
                     files = extra
