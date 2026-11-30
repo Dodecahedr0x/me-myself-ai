@@ -849,8 +849,30 @@ class WorktreeHandoffTests(GitBase):
         self.assertTrue(self.vps.owns("task:" + t["id"]))
         self.assertEqual(taken["repository"], str(self.vps_checkout.resolve()))
         self.assertEqual(taken["worktree"], "")
-        self.assertEqual(taken["status"], "queued")
+        # Waiting for the user's answer: keeps its question instead of running and asking it again.
+        self.assertEqual((taken["status"], taken["question"]), ("question", "Which approach?"))
         self.assertIn("could not be reached", taken["reason"])
+        self.vps.action(dict(op="answer", id=t["id"], version=taken["version"], text="The simpler one"))
+        self.assertEqual(self.vps.db.get("tasks", t["id"])["status"], "queued")
+        seen = []
+        with patch("engine.worker.run_agent", side_effect=lambda role, payload, *a: seen.append(payload) or dict(
+                outcome="question", kind="coding", text="Which approach?")):
+            self.vps.process(t["id"])
+        resumed = self.vps.db.get("tasks", t["id"])
+        self.assertTrue(resumed["worktree"].startswith(str(self.vps.db.root.resolve())), resumed)
+        self.assertIn("The simpler one", json.dumps(seen[0]))
+
+    def test_takeover_requeues_a_running_worktree_task(self):
+        self.vps.action(dict(op="instance_checkout", path=str(self.vps_checkout)))
+        t, _ = self.coding_task()
+        with self.laptop.db.atomic():
+            self.laptop.db.put("tasks", {**self.laptop.db.get("tasks", t["id"]), "status": "working", "question": ""})
+        self.laptop.record_origins()
+        self.link()
+        self.clock.advance(engine.TAKEOVER_SECONDS + 1)
+        self.assertGreaterEqual(self.vps.auto_takeover(), 1)
+        taken = self.vps.db.get("tasks", t["id"])
+        self.assertEqual((taken["status"], taken["worktree"]), ("queued", ""))
 
     def test_coding_task_without_repository_stays(self):
         self.busy(self.laptop)

@@ -1235,7 +1235,11 @@ class Engine:
                 note = f"Taken over from {peer['name']}, which went silent"
                 if item in checkouts:
                     t["repository"] = checkouts[item]
-                if t.get("worktree"):
+                if t.get("worktree") and t["status"] == "question":
+                    # Keep the question: running again would only ask it again. Answering starts a fresh worktree.
+                    t.update(worktree="", reason=f"Waiting for your answer. The worktree on {peer['name']} could "
+                             "not be reached, so this task restarts from a fresh one once answered")
+                elif t.get("worktree"):
                     t.update(worktree="", status="queued", draft="",
                              reason=f"Restarted here: the worktree on {peer['name']} could not be reached")
                 elif t["status"] == "sending":
@@ -2221,7 +2225,7 @@ class Engine:
         github_item = github_issue or github_pull
         candidates = None
         if (github_item or parent) and not location:
-            candidates = self.repository_candidates(t, repo_source, clone=True)
+            candidates = self.with_verified_checkout(t, self.repository_candidates(t, repo_source, clone=True))
             if parent and not repository:
                 repository = parent.get("repository", "")
             if repository not in candidates:
@@ -2242,7 +2246,7 @@ class Engine:
                                                        token=self.github_token(self.origin_of(repository))))
             else:
                 if candidates is None:
-                    candidates = self.repository_candidates(t, repo_source, clone=True)
+                    candidates = self.with_verified_checkout(t, self.repository_candidates(t, repo_source, clone=True))
                 if repository not in candidates:
                     repository = self.match_repository(t, repo_source, candidates)
                 if not repository:
@@ -2640,6 +2644,15 @@ class Engine:
             complete_after_send=out.get("complete_after_send", False),
             next_step=out.get("next_step", ""),
         )
+
+    def with_verified_checkout(self, t, candidates):
+        """A task handed over or taken over carries this instance's checkout of its recorded origin. That
+        checkout stays usable even when no project registers it. See "Automatic takeover" in instances-and-sync.md."""
+        path, origin = t.get("repository"), t.get("repository_origin")
+        if (path and origin and path not in candidates and not self.scope.checkout(path)
+                and self.origin_of(path) == origin):
+            return candidates + [path]
+        return candidates
 
     def repository_candidates(self, t, conn, origins=None, clone=False):
         paths = self.repositories(t["project"], clone=True)
