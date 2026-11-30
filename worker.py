@@ -181,7 +181,15 @@ gives, for each GitHub issue the task names, its state, the pull requests GitHub
 app's own tasks for it on every paired instance with their branch, pull request and unpublished changes.
 Decide from that. No fix in the evidence means there is none yet: do the work, or finish and say what
 you found and what you left alone. A lookup in missing_context is a note in unverified, not a question.
-state_question means you asked such a question; answer it yourself from the evidence.""",
+state_question means you asked such a question; answer it yourself from the evidence.
+
+The user reads your result in an inbox, one row at a time. Follow the message rules in the
+task-interaction skill. ask is line one of the row: what the user must decide or know, under 110
+characters, plain words, no file names, written last so it matches your options. summary is what you
+did and found in plain sentences, at most about 200 words, one idea per sentence, no headings. options
+are up to four next steps the user could send back to you, each {label, detail, recommended}, with
+exactly one recommended. An option only resumes this task with that instruction; approving a send and
+closing the task are added by the app, so never offer them yourself.""",
     "discovery": """Review the supplied activity and current discovery guidance. Distinguish
 the user's work from a teammate's claim; a request to review that teammate's fix is a separate
 task. Look for unanswered requests, time-sensitive follow-ups, and commitments actually made
@@ -260,6 +268,9 @@ _SCHEMAS = {
         read_files=_array(_TEXT),
         needs_platform={"type": "string", "enum": ["macos", "linux"]},
         unverified=_array(_TEXT),
+        ask=_TEXT,
+        summary=_TEXT,
+        options=_array(_object("label detail recommended", label=_TEXT, detail=_TEXT, recommended=_BOOL)),
     ),
     "discovery": _object(
         "relevant title reason kind owned commitments",
@@ -274,8 +285,8 @@ _SCHEMAS = {
         style=_TEXT,
     ),
     "decision": _object("question context choices", question=_TEXT, context=_TEXT,
-                        choices=_array(_object("label detail", label=_TEXT, detail=_TEXT)), kind=_TEXT, answer=_TEXT,
-                        awaits_evidence=_BOOL),
+                        choices=_array(_object("label detail recommended", label=_TEXT, detail=_TEXT, recommended=_BOOL)),
+                        kind=_TEXT, answer=_TEXT, awaits_evidence=_BOOL),
     "improvement": _object("body reason", body=_TEXT, reason=_TEXT),
     "style": _object("body", body=_TEXT, question=_TEXT),
 }
@@ -453,7 +464,8 @@ def _validate(role, result):
             label = _string(choice.get("label"), "choice label").strip()
             detail = _string(choice.get("detail"), "choice detail").strip()
             if len(label) <= 32 and len(label.splitlines()) == 1 and label.casefold() not in seen:
-                choices.append(dict(label=label, detail=detail))
+                picked = choice.get("recommended") is True and not any(c.get("recommended") for c in choices)
+                choices.append(dict(label=label, detail=detail, **({"recommended": True} if picked else {})))
                 seen.add(label.casefold())
             if len(choices) == 3:
                 break
@@ -529,7 +541,34 @@ def _validate(role, result):
                         raise WorkerError("Invalid independent task.")
                     _string(step.get("title"), "independent task title", limit=300)
                     _string(step.get("body"), "independent task body", limit=16000)
+            _presentation(result)
     return result
+
+
+def _presentation(result):
+    """The row's line one, summary and options. Bounded here; the app adds approve and close itself."""
+    if "ask" in result:
+        line = next((s.strip() for s in _string(result["ask"], "ask", empty=True).splitlines() if s.strip()), "")
+        result["ask"] = line if len(line) <= 110 else line[:109].rsplit(" ", 1)[0] + "…"
+    if "summary" in result:
+        result["summary"] = _string(result["summary"], "summary", empty=True).strip()[:2400]
+    if "options" in result:
+        if not isinstance(result["options"], list):
+            raise WorkerError("Invalid options.")
+        options, seen = [], set()
+        for o in result["options"]:
+            if not isinstance(o, dict):
+                raise WorkerError("Invalid option.")
+            label = _string(o.get("label"), "option label").strip()
+            detail = _string(o.get("detail", ""), "option detail", empty=True, limit=1000).strip()
+            if len(label) > 80 or len(label.splitlines()) != 1 or label.casefold() in seen:
+                continue
+            seen.add(label.casefold())
+            options.append(dict(label=label, detail=detail,
+                                recommended=o.get("recommended") is True and not any(x["recommended"] for x in options)))
+            if len(options) == 4:
+                break
+        result["options"] = options
 
 
 def _executable(provider):

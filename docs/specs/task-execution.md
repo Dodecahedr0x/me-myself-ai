@@ -55,7 +55,7 @@ When a task asks a question, the decision agent also says whether a related resu
 
 Verify that a file listed in `read_files` after 24 other files reaches the worker, and that a question naming a file without listing it runs no second agent. A waiting parent or delegated step whose question awaits evidence gets another preparation pass when a related step finishes or a parent answer arrives, including across restart. A waiting task whose question is for the user runs no agent when a related step finishes. An unchanged result cannot cause a retry loop. Upgrade recovery retries existing checkout and parent-context questions when a matching registration is available. Genuine user decisions, ignored work, disconnected sources and pending deliveries retain their normal controls.
 
-Git timeouts during local preparation receive two delayed retries. A persistent timeout leaves the task available for manual retry with the folder and error recorded.
+Git timeouts during local preparation receive two delayed retries. A persistent timeout leaves the task available for manual retry with the folder and error recorded. A failed agent run is retried on its own after 30 minutes, 2 hours and 8 hours before it reaches the user. See [Failures](inbox-experience.md#failures).
 
 If macOS blocks reading the registered repository's identity, the scheduler checks it in the background once per recovery pass and shares the result across waiting tasks. Granting folder access resumes eligible tasks without a settings change or restart.
 

@@ -12,7 +12,8 @@ Claude Code uses its existing sign-in in safe mode. Codex uses its default file-
 | --- | --- |
 | Discovery | Relevance, title, reason, decision kind, ownership for this specific task, commitments and optional style suggestion |
 | Task | Local result, local command request, outbound draft, question or skip, with text, decision kind, commitments and optional local file replacements or style suggestion. A question can include up to six independent tasks with a title and body. Drafts can identify whether verified delivery satisfies the remaining criteria and which step still needs attention. |
-| Decision | A one-line question, context for the task detail and up to three choices with short labels and explanations. A separately proposed autonomous answer is evaluated against project rules. |
+| Decision | A one-line question, context for the task detail and up to three choices with short labels and explanations, at most one marked recommended. A separately proposed autonomous answer is evaluated against project rules. |
+| Task presentation | Optional on every task result: `ask` for the inbox row's line one, `summary` of what the agent did, and up to four `options` the user can send back. They follow the message rules in the task-interaction skill. See [inbox, focus card and board](inbox-experience.md#focus-card). The app adds approval and close options itself. |
 | Improvement | Full proposed discovery Markdown and the reason for changing it |
 | Style | A proposed instruction grounded in user-authored evidence, or empty text if there is no reusable guidance. A question can clarify the scope of a possible preference. |
 

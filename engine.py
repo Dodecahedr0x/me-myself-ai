@@ -15,6 +15,7 @@ from pathlib import Path
 import agents
 import app_mcp
 import bugflow
+import inbox
 import notifications
 import mergeflow
 import orchestrator
@@ -134,6 +135,7 @@ class Engine:
         self.clone_failures = {}  # origin -> time before which a failed clone is not retried
         self.toolchain_lock = threading.Lock()  # One toolchain install at a time on this instance.  # One clone at a time; a waiting caller then reuses the finished one.
         self.next_balance = 0
+        self.presentation = {}
         # The app MCP server. The HTTP service sets mcp_url once it listens.
         self.mcp_sessions = app_mcp.Sessions()
         self.mcp_tools = app_mcp.Tools(self)
@@ -618,11 +620,17 @@ class Engine:
             activity_meta = self.db.activity_meta(parents)
             # The page polls this every few seconds, so tasks carry previews; /api/task has the full text.
             tasks = [self.dashboard_task(t, preview=True) for t in self.db.dashboard_tasks()]
+            now = self.now()
+            ranks = inbox.project_ranks(self.db.rows("projects"))
+            for place, t in enumerate(sorted(tasks, key=lambda t: inbox.importance(t, ranks, now))):
+                t.update(ask_line=inbox.ask(t), options=inbox.options(t), urgent=inbox.urgent(t, now),
+                         importance=place, needs_you=inbox.needs_you(t))
             if self.instances.peers():
                 for c in connections:
                     if not self.owns("connection:" + c["id"]):
                         c["owner"] = self.instances.owner_name("connection:" + c["id"])
             return dict(
+                now=now,
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
                 activity=activity,
@@ -763,11 +771,18 @@ class Engine:
                 if wrap_up:
                     request = dict(request, local_commands_remaining=0, setup_steps_remaining=0,
                                    command_budget_exhausted=True)
-                answer = worker.run_agent(role, request, provider, directory, **deadline, **({"mcp": mcp} if mcp else {}))
+                try:
+                    answer = worker.run_agent(role, request, provider, directory, **deadline, **({"mcp": mcp} if mcp else {}))
+                except worker.WorkerError as exc:
+                    exc.agent_process = type(exc) is worker.WorkerError  # the CLI run itself failed; it may pass on its own
+                    raise
                 if initial:
                     self.require_current_task(initial)
                 if answer.get("outcome") not in ("run", "setup"):
                     self.db.log("Agent result", json.dumps(answer, ensure_ascii=False), project, task)
+                    if role == "task" and task:
+                        # What the row says and offers. Applied when the run's result is saved.
+                        self.presentation[task] = {k: answer[k] for k in ("ask", "summary", "options") if answer.get(k)}
                     ran = [r for r in results if not r.get("setup")]
                     if ran:
                         # What the app observed, not what the agent says. Pull requests quote it.
@@ -1487,7 +1502,9 @@ class Engine:
         for row in tasks:
             if row.get("depth"):
                 steps.setdefault((row["project"], row["parent"]), []).append(row)
-        for t in sorted(tasks, key=lambda t: t.get("created", 0)):
+        ranks = inbox.project_ranks(self.db.rows("projects"))
+        # The user's order decides who starts when there are more tasks than slots. See inbox-experience.md.
+        for t in sorted(tasks, key=lambda t: inbox.importance(t, ranks, now)):
             # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
             if not self.owns("task:" + t["id"]):
                 continue
@@ -2042,13 +2059,21 @@ class Engine:
                 if t.get("special") == "self_check":
                     update = selfcheck.record_results(self, t, checks)
                 latest.update(update)
-                for spent in ("agent_retries", "budget_continuations", "earlier_command_results"):
+                for spent in ("agent_retries", "budget_continuations", "earlier_command_results", "failure_retries"):
                     latest.pop(spent, None)
+                shown = self.presentation.pop(key, {})
+                latest.update(ask=shown.get("ask", ""), summary=shown.get("summary", ""),
+                              agent_options=shown.get("options", []))
+                # The agent needs the user again, so a snooze ends; a finished result waits to be read.
+                latest.pop("snoozed_until", None)
+                latest.pop("undo", None)
+                latest["unread"] = latest["status"] == "done"
                 self.save(latest, latest.get("question") or latest.get("reason") or latest["status"])
                 if latest["status"] == "question" and latest.get("repository_question"):
                     # A registration may have changed while the decision agent was running.
                     self.repository_recheck.set()
         except Exception as exc:
+            self.presentation.pop(key, None)
             if isinstance(exc, worker.WorkerStopped):
                 return  # the app is quitting; the task stays working and is queued again on restart
             with self.db.atomic():
@@ -2082,10 +2107,20 @@ class Engine:
                         delay = (30, 120)[attempt]
                         latest.update(status="scheduled", due=self.now() + delay, agent_retries=attempt + 1,
                                       result=str(exc), reason=f"Retrying agent preparation in {delay} seconds")
+                    elif latest.get("failure_retries", 0) < len(inbox.RETRY_DELAYS) and getattr(exc, "agent_process", False):
+                        # The agent process itself failed, which can pass on its own: three spaced retries, then
+                        # Needs you. Failures only the user can resolve, such as an overlap, reach them at once.
+                        attempt = latest.get("failure_retries", 0)
+                        delay = inbox.RETRY_DELAYS[attempt]
+                        latest.update(status="scheduled", due=self.now() + delay, failure_retries=attempt + 1,
+                                      result=str(exc), reason="Failed. Retrying on its own in " + {1800: "30 minutes", 7200: "2 hours"}.get(delay, "8 hours"))
                     else:
                         latest.update(status="failed", result=str(exc))
+                        latest.pop("snoozed_until", None)
                         if isinstance(exc, (worker.AgentTimeout, worker.CheckoutTimeout)):
                             latest["reason"] = "Preparation timed out after two automatic retries"
+                        elif latest.get("failure_retries"):
+                            latest["reason"] = "Failed again after three automatic retries"
                     self.save(latest, str(exc))
         self.wake.set()
 
@@ -3177,6 +3212,10 @@ class Engine:
             return {"event": event_id}
         if op == "approve":
             return self.approve(key, d.get("version"))
+        if op == "pick":
+            return self.pick(d)
+        if op == "task_diff":
+            return self.task_diff(key)
         if op.startswith("instance_") or op == "move":
             return self.instance_action(op, d)
         if op == "connect":
@@ -3229,11 +3268,71 @@ class Engine:
                 else:
                     self.new_task(required(d, "title", 300), selfcheck.PROJECT, required(d, "body", 12000),
                                   source="App testing", kind="bug", special=op)
-            elif op == "task":
+            elif op in {"task", "compose"}:
                 project = required(d, "project", 180) if d.get("project") else self.global_project
                 if not self.db.get("projects", project):
                     raise ValueError("Choose an existing project.")
-                self.new_task(required(d, "title", 1000), project, str(d.get("body", "")))
+                if op == "task":
+                    self.new_task(required(d, "title", 1000), project, str(d.get("body", "")))
+                else:
+                    items = inbox.split_compose(d.get("text"))
+                    for title, body in items:
+                        self.new_task(title, project, body)
+                    self.wake.set()
+                    return {"created": len(items)}
+            elif op == "rank_projects":
+                names = d.get("names")
+                projects = {p["name"]: p for p in self.db.rows("projects")}
+                if not isinstance(names, list) or len(set(names)) != len(names) or any(n not in projects for n in names):
+                    raise ValueError("Order existing projects.")
+                for name, p in projects.items():
+                    place = names.index(name) if name in names else None
+                    if p.get("rank") != place:
+                        if place is None:
+                            p.pop("rank", None)
+                        else:
+                            p["rank"] = place
+                        self.db.put("projects", p)
+                self.db.log("Project order", " > ".join(names))
+            elif op in {"set_priority", "snooze", "seen", "undo"}:
+                t = self.db.get("tasks", key)
+                if not t:
+                    raise ValueError("Task was not found.")
+                if op == "undo":
+                    undo = t.get("undo")
+                    if not undo or undo.get("version") != t["version"]:
+                        raise ValueError("Nothing to undo. The task changed since.")
+                    for field in inbox.UNDOABLE:
+                        if undo.get(field) is None:
+                            t.pop(field, None)
+                        else:
+                            t[field] = undo[field]
+                    t.pop("undo")
+                    self.save(t, "Undone")
+                    self.wake.set()
+                    return
+                if t["status"] in TERMINAL - {"done"} or t["status"] in BUSY:
+                    raise ValueError("This task is closed or sending.")
+                self.remember_undo(t)
+                if op == "set_priority":
+                    if d.get("priority") not in inbox.PRIORITIES:
+                        raise ValueError("Choose Urgent, High, Medium or Low.")
+                    t["priority"] = d["priority"]
+                    self.save(t, "Priority " + d["priority"])
+                elif op == "seen":
+                    if t["status"] != "done":
+                        raise ValueError("Only a finished task can be marked done.")
+                    t["unread"] = False
+                    self.save(t, "Marked done by user")
+                else:
+                    until = d.get("until")
+                    if type(until) not in (int, float) or not (until == 0 or self.now() < until <= self.now() + inbox.SNOOZE_LIMIT):
+                        raise ValueError("Choose a time within the next year.")
+                    if until:
+                        t["snoozed_until"] = until
+                    else:
+                        t.pop("snoozed_until", None)
+                    self.save(t, "Snoozed until " + time.strftime("%Y-%m-%d %H:%M", time.localtime(until)) if until else "Snooze ended")
             elif op in {"report", "style"}:
                 body = required(d, "text")
                 self.new_task(
@@ -3383,20 +3482,23 @@ class Engine:
                         self.save(t, "User verified absence of write")
                 elif op == "close_task":
                     if t["status"] != "closed":
+                        self.remember_undo(t)
                         t.update(status="closed", draft="", question="", reason="Closed by you")
                         self.save(t, "Closed by user")
                         self.context.interaction("closed", "Closed this task as handled by me: " + t["title"], t)
                 elif t["status"] == "closed":
                     raise ValueError("This task is closed.")
                 elif op == "dismiss":
+                    self.remember_undo(t)
                     t.update(status="dismissed", draft="", question="")
                     self.save(t, "Dismissed by user")
                     self.context.interaction("dismissed", "Dismissed this task: " + t["title"], t)
                 elif op == "retry":
-                    if t["status"] not in {"failed", "question"}:
+                    waiting_retry = t["status"] == "scheduled" and t.get("failure_retries")
+                    if t["status"] not in {"failed", "question"} and not waiting_retry:
                         raise ValueError("Only failed tasks or tasks awaiting an answer can be retried.")
                     t.update(status="queued", question="", decision_id="", repository_question=False, due=0, checkout_retries=0)
-                    for spent in ("agent_retries", "budget_continuations"):
+                    for spent in ("agent_retries", "budget_continuations", "failure_retries"):
                         t.pop(spent, None)
                     self.save(t, "Retry requested")
                 else:
@@ -3414,7 +3516,7 @@ class Engine:
                         text = choice.get("value", choice["label"])
                     else:
                         text = required(d, "text")
-                    if t["status"] in TERMINAL:
+                    if t["status"] in TERMINAL and not (op == "feedback" and t["status"] == "done"):
                         raise ValueError("This task is closed.")
                     if op == "answer" and t.get("calendar_question"):
                         if text not in self.calendars():
@@ -3465,7 +3567,10 @@ class Engine:
                     if choice:
                         entry["detail"] = choice["detail"]
                     t["feedback"].append(entry)
-                    t.update(status="queued", draft="", question="", due=0, new_feedback="" if choice else text)
+                    # Feedback on a finished task sends it back to its agent.
+                    t.update(status="queued", draft="", question="", due=0, new_feedback="" if choice else text,
+                             unread=False)
+                    t.pop("undo", None)
                     self.save(t, text)
                     self.context.interaction(
                         "answer" if op == "answer" else "correction",
@@ -3483,6 +3588,57 @@ class Engine:
             else:
                 raise ValueError("Unknown action")
         self.wake.set()
+
+    def remember_undo(self, t):
+        """What Z restores. Valid only while the task stays at the version this change saves."""
+        t["undo"] = {**{k: t.get(k) for k in inbox.UNDOABLE}, "version": t["version"] + 1}
+
+    def pick(self, d):
+        """Run one numbered option of a row, resolved by id against the version on screen."""
+        key = required(d, "id", 100)
+        with self.dispatch_lock:
+            t = self.db.get("tasks", key)
+            if not t:
+                raise ValueError("Task was not found.")
+            if d.get("version") != t["version"]:
+                raise ValueError("This task changed. Choose from its current options.")
+            chosen = next((o for o in inbox.options(t) if o["id"] == d.get("option")), None)
+            if not chosen:
+                raise ValueError("Choose one of the displayed options.")
+            kind, _, index = chosen["id"].partition(":")
+            if kind == "approve":
+                return self.approve(key, t["version"])
+            if kind == "answer":
+                return self.action(dict(op="answer", id=key, choice=int(index), version=t["version"]))
+            if kind == "local":
+                o = t["agent_options"][int(index)]
+                return self.action(dict(op="feedback", id=key, text=o["label"] + (". " + o["detail"] if o.get("detail") else "")))
+            if kind in {"retry", "seen"}:
+                return self.action(dict(op=kind, id=key))
+            if kind == "close":
+                return self.action(dict(op="close_task", id=key))
+            raise ValueError("Use the control on the task for this option.")
+
+    def task_diff(self, key):
+        """The task worktree's changes against its base, for the pane beside the card. Read-only."""
+        t = self.db.get("tasks", key)
+        path = Path(t.get("worktree") or "") if t else None
+        if not path or not t.get("worktree") or not path.is_dir():
+            raise ValueError("This task has no worktree on this instance.")
+        limit, parts = 300_000, []
+        try:
+            run = lambda *args: subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=20,
+                                               check=True).stdout.decode("utf-8", "replace")
+            parts.append(run("diff", "--no-color", "--no-ext-diff", "HEAD"))
+            for name in [n for n in run("ls-files", "--others", "--exclude-standard", "-z").split("\0") if n][:50]:
+                file = path / name
+                if file.is_file() and not file.is_symlink():
+                    text = file.read_bytes()[:100_000].decode("utf-8", "replace")
+                    parts.append(f"New file {name}\n" + "".join("+" + line + "\n" for line in text.splitlines()))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("Could not read this task's changes.") from exc
+        text = "\n".join(p for p in parts if p)
+        return {"diff": text[:limit], "truncated": len(text) > limit}
 
     def gh_login(self):
         """The signed-in GitHub CLI account, if any, checked at most every two minutes."""
