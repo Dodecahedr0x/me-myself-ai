@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 
 import bugflow
@@ -15,20 +16,40 @@ import connectors
 REPOSITORY = "Dodecahedr0x/me-myself-ai"
 PROJECT = "MeMyselfAI"
 FIXTURES = ("test_http", "test_bug_integration")
+TIMEOUT = 120
+HARNESS_ERROR = "The installed workflow checks could not run. Rebuild the app and retry."
 
 
-def run():
+def run(fixtures=FIXTURES, timeout=TIMEOUT):
+    """Run the fixture modules in a clean child process.
+
+    Returns {count, passed, failures, skipped}. Raises RuntimeError, a retryable run error, when the
+    harness is unavailable, exits abnormally, prints unreadable output or does not finish in time.
+    """
     with tempfile.TemporaryDirectory(prefix="memyselfai-check-") as home:
-        process = subprocess.run(
-            [sys.executable, "-E", "-s", "-B", str(Path(__file__).resolve())],
-            cwd=home,
-            env={"HOME": home, "TMPDIR": home, "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"},
-            capture_output=True,
-            timeout=120,
-        )
+        try:
+            process = subprocess.run(
+                [sys.executable, "-E", "-s", "-B", str(Path(__file__).resolve()), *fixtures],
+                cwd=home,
+                env={"HOME": home, "TMPDIR": home, "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"},
+                capture_output=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"The installed workflow checks did not finish within {timeout} seconds. Retry the run."
+            ) from None
+        except OSError:
+            raise RuntimeError(HARNESS_ERROR) from None
         if process.returncode:
-            raise RuntimeError("The installed workflow checks could not run. Rebuild the app and retry.")
-        return json.loads(process.stdout)
+            raise RuntimeError(HARNESS_ERROR)
+        try:
+            checks = json.loads(process.stdout)
+        except ValueError:
+            raise RuntimeError(HARNESS_ERROR) from None
+        if not isinstance(checks, dict) or not isinstance(checks.get("failures"), list):
+            raise RuntimeError(HARNESS_ERROR)
+        return checks
 
 
 def record_results(engine, task, checks):
@@ -47,8 +68,15 @@ def record_results(engine, task, checks):
             )
         if case["id"] not in findings:
             findings.append(case["id"])
-    return dict(status="done", findings=findings,
-                result=f"{checks['count']} checks ran, {len(checks['failures'])} failed.")
+    # Skips are reported with their reasons but never become bug findings.
+    skipped = checks.get("skipped", [])
+    failed = len(checks["failures"])
+    passed = checks.get("passed", max(0, checks["count"] - failed - len(skipped)))
+    lines = [f"{checks['count']} checks ran: {passed} passed, {len(skipped)} skipped, {failed} failed."]
+    if skipped:
+        lines.append("Skipped:")
+        lines.extend(f"- {entry['test']}: {entry['reason']}" for entry in skipped)
+    return dict(status="done", findings=findings, result="\n".join(lines))
 
 
 def prepare_finding(engine, task):
@@ -103,19 +131,54 @@ def prepare_finding(engine, task):
     return dict(change, review_base=base, complete_after_send=True, question="", new_feedback="")
 
 
+class _Result(unittest.TestResult):
+    """Keeps the exception line of each error and failure.
+
+    The last traceback line is not always the exception: assertEqual on strings ends with a diff.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.diagnostics = {}
+
+    def _note(self, test, err):
+        try:
+            text = "".join(traceback.format_exception_only(err[0], err[1])).strip()
+        except Exception:
+            text = ""
+        if text:
+            self.diagnostics.setdefault(test.id(), text)
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self._note(test, err)
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self._note(test, err)
+
+
 if __name__ == "__main__":
     from importlib import import_module
 
     sys.path.insert(0, str(Path(__file__).resolve().parent / "tests"))
     suite = unittest.TestSuite()
-    for name in FIXTURES:
+    for name in sys.argv[1:] or FIXTURES:
         suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(import_module(name)))
-    result = unittest.TestResult()
+    result = _Result()
     suite.run(result)
-    if not result.testsRun or result.skipped:
+    if not result.testsRun:
+        # Nothing loaded: the harness is unusable, which the parent reports as a retryable error.
         sys.exit(1)
+    home = os.environ["HOME"]
+
+    def scrub(text):
+        return text.replace(home, "<temporary folder>")
+
     failures = []
     for case, detail in result.errors + result.failures:
-        diagnostic = detail.strip().splitlines()[-1].replace(os.environ["HOME"], "<temporary folder>")
-        failures.append({"test": case.id(), "diagnostic": diagnostic[:1200]})
-    print(json.dumps({"count": result.testsRun, "failures": failures}))
+        diagnostic = result.diagnostics.get(case.id()) or detail.strip().splitlines()[-1]
+        failures.append({"test": case.id(), "diagnostic": scrub(diagnostic)[:1200]})
+    skipped = [{"test": case.id(), "reason": scrub(str(reason))[:1200]} for case, reason in result.skipped]
+    passed = max(0, result.testsRun - len(failures) - len(skipped))
+    print(json.dumps({"count": result.testsRun, "passed": passed, "failures": failures, "skipped": skipped}))
