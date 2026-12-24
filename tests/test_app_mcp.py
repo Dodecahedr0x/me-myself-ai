@@ -27,6 +27,8 @@ class Fixture(unittest.TestCase):
         self.now = 1_800_000_000
         self.engine = Engine(self.directory.name, lambda: self.now)
         self.addCleanup(self.engine.close)
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.db = self.engine.db
         self.engine.add_project("A", "")
         self.mail = dict(id="mail", kind="email", label="work mail", config={}, status="Connected")
@@ -129,7 +131,7 @@ class OrchestratorTests(Fixture):
         out, error = self.call(self.orchestrator(), "dispatch_task", type="wire_money", title="x",
                                evidence=self.email)
         self.assertTrue(error)
-        self.assertEqual(self.db.rows("tasks"), [])
+        self.assertEqual({t["status"] for t in self.db.rows("tasks")}, {"backlog"})
 
     def test_orchestrator_cannot_ask_the_user_to_decide(self):
         names = {t["name"] for t in app_mcp.handle(self.tools, self.orchestrator(),

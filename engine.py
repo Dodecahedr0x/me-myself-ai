@@ -83,11 +83,36 @@ TERMINAL = {"closed", "dismissed", "skipped", "done"}
 # An owner silent this long is taken over automatically. See "Automatic takeover" in instances-and-sync.md.
 TAKEOVER_SECONDS = 900
 BUSY = {"sending", "uncertain"}
+# Ticket board: priorities and the agent review loop. See docs/specs/ticket-board.md.
+DEFAULT_PRIORITY = 3
+REVIEW_ROUNDS = 3
+REVIEW_ERRORS = 2
+# Proposals the app fills in from work that was already reviewed.
+UNREVIEWED_OPERATIONS = {"calendar_event", "create issue", "create pull request"}
+
+
+def priority(t):
+    return t["priority"] if t.get("priority") in (1, 2, 3, 4) else DEFAULT_PRIORITY
+
+
+def valid_priority(value):
+    if type(value) is not int or value not in (1, 2, 3, 4):
+        raise ValueError("Choose a priority from 1 (urgent) to 4 (low).")
+    return value
+
+
+def unpromoted(t):
+    """A ticket nobody has started: waiting for inspection, or inspected and found not worth doing."""
+    return t["status"] == "backlog" or (t["status"] == "skipped" and bool(t.get("declined")))
+
+
 # A run that failed because a deleted app build took its files with it. See desktop-runtime.md.
 MISSING_APP_FILE = re.compile(r"No such file or directory: '[^']*\.app/Contents/")
 
 
 class Engine:
+    unpromoted = staticmethod(unpromoted)
+
     def __init__(self, root, clock=time.time):
         self.db = Store(root)
         # Pairing, the synced log and item ownership. See docs/specs/instances-and-sync.md.
@@ -409,7 +434,8 @@ class Engine:
                 if t["status"] != "paused":
                     self.save(t, "Paused by the workspace ignore list")
             elif t["status"] == "paused":
-                t.update(status="scheduled" if t.get("due", 0) > self.now() else "queued",
+                t.update(status="backlog" if t.pop("paused_backlog", False)
+                         else "scheduled" if t.get("due", 0) > self.now() else "queued",
                          reason="Removed from the ignore list")
                 self.save(t, t["reason"])
 
@@ -542,7 +568,7 @@ class Engine:
                 projects=sorted(self.db.rows("projects"), key=lambda p: not p.get("global")),
             )
 
-    def new_task(self, title, project, body="", **fields):
+    def new_task(self, title, project, body="", log=True, **fields):
         task = dict(
             id=uid(),
             title=title,
@@ -567,18 +593,21 @@ class Engine:
         task.update(fields)
         if task["reason"]:
             task["surfaced_reason"] = task["reason"]
-        self.save(task, "Task created")
+        self.save(task, "Task created" if log else "")
         return task
 
     def save(self, t, message, connection=""):
         if t["status"] not in TERMINAL | BUSY and self.scope.task(t):
+            if t["status"] == "backlog":
+                t["paused_backlog"] = True
             t.update(status="paused", reason="Paused by the workspace ignore list", draft="", question="")
         if t["status"] != "question" or t.get("checkout_inaccessible"):
             t.pop("answer_choices", None)
             t.pop("question_context", None)
         t["version"] += 1
         self.db.put("tasks", t)
-        self.db.log(t["status"], message, t["project"], t["id"], connection)
+        if message:
+            self.db.log(t["status"], message, t["project"], t["id"], connection)
 
     def rule(self, project, kind):
         row = self.db.get("rules", digest(project, kind))
@@ -596,6 +625,8 @@ class Engine:
             kinds.add("commitment")
         if t.get("takeover_version") == t["version"]:
             return False  # a version prepared by an instance that went silent is sent only after approval
+        if t.get("unreviewed_version") == t["version"]:
+            return False  # agent review did not pass this version, so only the user can send it
         return not self.settings()["dry"] and all(self.rule(t["project"], k) == "auto" for k in kinds)
 
     def agent_directory(self, role, project, key, task):
@@ -1045,7 +1076,7 @@ class Engine:
                 elif t["status"] == "sending":
                     t.update(status="uncertain", result=note + " during a send. Check whether it was delivered "
                              "before sending again.")
-                elif t["status"] == "working":
+                elif t["status"] in {"working", "reviewing"}:
                     t["status"] = "queued"
                 if t["status"] == "review":
                     t["takeover_version"] = t["version"] + 1  # save() moves the version to this value
@@ -1179,6 +1210,11 @@ class Engine:
             if t["status"] in TERMINAL or self.pinned(t) or not self.owns("task:" + t["id"]):
                 continue
             target = next((p for p in task_peers if self.can_take(t, p["capacity"])), None)
+            if t["status"] == "backlog":
+                # Inspected by whoever reads the account, so it goes where its connection goes.
+                e = self.db.get("events", t.get("event", ""))
+                c = self.db.get("connections", e["connection"]) if e else None
+                target = peers[0] if c and self.movable_connection(c) and self.owns("connection:" + c["id"]) else None
             if target:
                 wanted["task:" + t["id"]] = target
         for c in self.db.rows("connections"):
@@ -1287,7 +1323,8 @@ class Engine:
         for row in tasks:
             if row.get("depth"):
                 steps.setdefault((row["project"], row["parent"]), []).append(row)
-        for t in sorted(tasks, key=lambda t: t.get("created", 0)):
+        # Reviews first, since they finish started work, then the highest priority. See ticket-board.md.
+        for t in sorted(tasks, key=lambda t: (t["status"] != "reviewing", priority(t), t.get("created", 0))):
             # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
             if not self.owns("task:" + t["id"]):
                 continue
@@ -1306,6 +1343,10 @@ class Engine:
                 if ("task:" + t["id"] not in self.jobs and not absent and running < slots
                         and not self.waiting_for_platform(t)):
                     submit("task:" + t["id"], self.process, t["id"], self.pool)
+                    running += 1
+            elif t["status"] == "reviewing" and t.get("due", 0) <= now:
+                if "task:" + t["id"] not in self.jobs and not absent and running < slots:
+                    submit("task:" + t["id"], self.check_work, t["id"], self.pool)
                     running += 1
             if t["status"] == "review" and t.get("approved_version") == t["version"]:
                 submit("send:" + t["id"], self.approved_send, (t["id"], t["version"]), self.sync_pool)
@@ -1382,7 +1423,10 @@ class Engine:
                 generation=(prev or {}).get("generation", 0) + 1,
             )
             t = self.db.get("tasks", key)
-            if t and t["status"] not in TERMINAL | BUSY:
+            if t and unpromoted(t):
+                t.update(status="backlog", declined=False, title=raw["title"], body=raw["body"], reason="")
+                self.save(t, "New activity; waiting for inspection")
+            elif t and t["status"] not in TERMINAL | BUSY:
                 t.update(
                     status="skipped" if raw.get("owned") else "queued",
                     body=raw["body"],
@@ -1391,6 +1435,12 @@ class Engine:
                 )
                 self.save(t, "Source updated; previous draft retired")
             self.db.put("events", e)
+            if not t and not raw.get("authored"):
+                # Every item lands in the backlog; an inspector decides whether it is promoted.
+                # The "Activity read" entry below already opens its history.
+                self.new_task(raw["title"], e["project"] or self.global_project, raw["body"], log=False, id=key,
+                              event=key, status="backlog", source=raw.get("context", {}).get("google_service") or conn["kind"],
+                              url=raw.get("url", ""), account=raw["account"], destination=raw["destination"])
             if not raw.get("authored"):
                 for related in self.db.rows("events"):
                     if related["id"] == key or not self.same_thread(e, related):
@@ -1398,7 +1448,7 @@ class Engine:
                     other = self.db.get("tasks", related["id"])
                     if (
                         other
-                        and other["status"] in {"working", "review", "queued"}
+                        and other["status"] in {"working", "reviewing", "review", "queued"}
                         and not other.get("milestones")
                     ):
                         other.update(status="queued", draft="", reason="New activity in the source thread")
@@ -1620,7 +1670,8 @@ class Engine:
                 if not c or c.get("unavailable"):
                     return
                 t = self.db.get("tasks", key)
-                if t:
+                waiting = bool(t and unpromoted(t))
+                if t and not waiting:
                     e["project"] = t["project"]
                 elif not e["project"]:
                     suggested = out.get("project")
@@ -1629,14 +1680,10 @@ class Engine:
                     e["state"] = "handled" if t and t["status"] == "closed" else "new"
                     self.db.put("events", e)
                     return
-                if not t and (out.get("relevant") or out.get("owned")):
+                if (not t or waiting) and (out.get("relevant") or out.get("owned")):
                     if len(inferred_paths) == 1 and not self.scope.path(inferred_paths[0]):
                         e["project"] = self.checkout_project(c, inferred_paths[0])
-                    self.new_task(
-                        out.get("title") or r["title"],
-                        e["project"],
-                        r["body"],
-                        id=key,
+                    fields = dict(
                         source=r.get("context", {}).get("google_service") or c["kind"],
                         event=key,
                         url=r.get("url", ""),
@@ -1646,6 +1693,19 @@ class Engine:
                         destination=r["destination"],
                         status="skipped" if out.get("owned") else "queued",
                     )
+                    if out.get("priority") and (t or {}).get("priority_by") != "user":
+                        fields.update(priority=out["priority"], priority_by="inspector")
+                    title = out.get("title") or r["title"]
+                    if t:
+                        t.update(fields, title=title, project=e["project"], body=r["body"], declined=False,
+                                 surfaced_reason=fields["reason"])
+                        self.save(t, "Someone else is handling this" if out.get("owned") else "Promoted to Todo")
+                    else:
+                        self.new_task(title, e["project"], r["body"], id=key, **fields)
+                elif waiting and t["status"] == "backlog":
+                    t.update(status="skipped", declined=True, project=e["project"],
+                             reason=out.get("reason") or "Nothing to do here.")
+                    self.save(t, "Not promoted: " + t["reason"])
                 elif t and out.get("owned") and t["status"] not in BUSY | TERMINAL:
                     t.update(status="skipped", draft="")
                     self.save(t, out.get("reason") or "Someone else is handling this")
@@ -1812,7 +1872,7 @@ class Engine:
                     return
                 if t.get("special") == "self_check":
                     update = selfcheck.record_results(self, t, checks)
-                latest.update(update)
+                latest.update(self.staged(latest, update))
                 latest.pop("agent_retries", None)
                 self.save(latest, latest.get("question") or latest.get("reason") or latest["status"])
                 if latest["status"] == "question" and latest.get("repository_question"):
@@ -1843,6 +1903,130 @@ class Engine:
                             latest["reason"] = "Preparation timed out after two automatic retries"
                     self.save(latest, str(exc))
         self.wake.set()
+
+    # Agent review: a second agent checks finished work. See "Agent review" in ticket-board.md.
+
+    def staged(self, t, update):
+        """Send finished work to agent review first, when this kind of result is reviewed."""
+        outcome = update.get("status")
+        if outcome not in {"review", "done"}:
+            return update
+        operation = update.get("operation", t.get("operation", "reply"))
+        closing = outcome == "done" and (t.get("receipts") or t.get("milestones"))
+        if (not self.settings().get("agent_review", True) or t.get("sample") or t.get("special") or closing
+                or (outcome == "review" and operation in UNREVIEWED_OPERATIONS)):
+            return dict(update, required_changes=[], previous_attempt="")
+        return dict(update, status="reviewing", review_outcome=outcome, review_errors=0, due=0)
+
+    def review_context(self, t):
+        e = self.db.get("events", t.get("event", "")) if t.get("event") else None
+        proposal = t["draft"] if t["review_outcome"] == "review" else ""
+        context = dict(
+            task={k: t.get(k) for k in ("title", "body", "kind", "feedback", "account", "destination", "operation",
+                                        "commitments", "unverified")},
+            proposal=proposal,
+            result=t["result"],
+            verification=t.get("verification", []),
+            required_changes=t.get("required_changes", []),
+            reviews=t.get("reviews", [])[-REVIEW_ROUNDS:],
+            event=e["raw"] if e else {},
+            thread=self.thread_context(e) if e else [],
+            now=self.now(),
+        )
+        if t.get("operation") != "publish branch" or not proposal:
+            # A branch proposal already carries the full files.
+            context["changes"] = t.get("changes", [])
+        # Leave room for the instructions and thread; a cut is stated so it is never mistaken for the whole.
+        budget = worker.MAX_INPUT // 2
+        while len(json.dumps(context, ensure_ascii=False, default=str).encode()) > budget:
+            changes = context.get("changes") or []
+            whole = max((c for c in changes if len(c["content"]) > 2000), key=lambda c: len(c["content"]), default=None)
+            if whole:
+                context["changes"] = [
+                    dict(c, content=c["content"][:len(c["content"]) // 2], truncated=True) if c is whole else c
+                    for c in changes]
+            elif len(context["proposal"]) > 4000:
+                context.update(proposal=context["proposal"][:len(context["proposal"]) // 2], proposal_truncated=True)
+            else:
+                break
+        return context
+
+    def check_work(self, key):
+        with self.db.atomic():
+            t = self.db.get("tasks", key)
+            if not t or t["status"] != "reviewing" or t.get("due", 0) > self.now() or not self.owns("task:" + key):
+                return
+            if self.scope.task(t):
+                self.save(t, "Paused by the workspace ignore list")
+                return
+        verdict, error = None, "Agent review was turned off."
+        if self.settings().get("agent_review", True):
+            try:
+                verdict = self.infer("review", self.review_context(t), t["project"], key)
+            except Exception as exc:
+                if isinstance(exc, worker.WorkerStopped):
+                    return  # the app is quitting; the ticket is reviewed after the restart
+                error = str(exc)
+        with self.db.atomic():
+            latest = self.db.get("tasks", key)
+            if latest["version"] != t["version"] or not self.owns("task:" + key):
+                return
+            if not verdict and self.settings().get("agent_review", True) and t.get("review_errors", 0) < REVIEW_ERRORS:
+                latest.update(review_errors=t.get("review_errors", 0) + 1, due=self.now() + 60)
+                self.save(latest, "Agent review will be retried: " + error)
+            else:
+                self.apply_review(latest, verdict, error)
+        self.wake.set()
+
+    def apply_review(self, t, verdict, error=""):
+        """Move a reviewed ticket: on to the user or Done, or back to Todo with the required changes."""
+        outcome = t["review_outcome"]
+        passed = bool(verdict) and verdict["verdict"] == "pass"
+        changes = [] if passed or not verdict else verdict["changes"]
+        rounds = 0 if passed or not verdict else t.get("review_round", 0) + 1
+        summary = verdict["summary"] if verdict else "Not reviewed: " + error
+        entry = dict(verdict=verdict["verdict"] if verdict else "unavailable", summary=summary, changes=changes,
+                     at=self.now())
+        t.update(reviews=(t.get("reviews", []) + [entry])[-12:], review_errors=0, review_outcome="", due=0,
+                 required_changes=changes, review_round=rounds)
+        if changes and rounds < REVIEW_ROUNDS:
+            # A branch proposal repeats whole files that are already in the worktree.
+            text = outcome == "review" and t.get("operation") != "publish branch"
+            t.update(status="queued", previous_attempt=t["draft"] if text else t["result"],
+                     draft="", reason="Changes requested: " + summary)
+            if t.get("changes") and (outcome == "done" or t.get("operation") == "publish branch"):
+                t["partial_changes"] = True  # the edits stay, and an agent works on them again
+            self.save(t, "Agent review requested changes: " + summary)
+            return
+        t.update(review_round=0, previous_attempt="")
+        if passed:
+            t.update(status=outcome)
+            self.save(t, "Agent review passed: " + summary)
+            return
+        points = "\n".join("- " + c for c in changes)
+        if changes and outcome == "done":
+            t.update(status="failed", previous_attempt=t["result"], reason="Agent review did not pass",
+                     result=f"Agent review still requested changes after {REVIEW_ROUNDS} rounds.\n{summary}\n{points}")
+        else:
+            t.update(status=outcome, unreviewed_version=t["version"] + 1)  # save() moves the version to this value
+        self.save(t, "Handed over without passing agent review: " + summary)
+
+    def promote(self, t, note, **fields):
+        """Move a backlog or declined ticket to Todo without waiting for an inspector."""
+        t.update(fields, status="queued", declined=False, due=0)
+        self.save(t, note)
+        e = self.db.get("events", t.get("event", ""))
+        if e and e["state"] in {"new", "ignored"}:
+            e["state"] = "handled"
+            self.db.put("events", e)
+
+    def prioritize(self, t, value, by, reason=""):
+        """Store a priority without a new version, so proposals and running agents stay valid."""
+        t.update(priority=valid_priority(value), priority_by=by)
+        self.db.put("tasks", t)
+        name = ("Urgent", "High", "Medium", "Low")[value - 1]
+        self.db.log("Priority", f"{name}, set by {'you' if by == 'user' else 'the ' + by}" + (f": {reason}" if reason else ""),
+                    t["project"], t["id"])
 
     @staticmethod
     def calendar_answers(calendars):
@@ -2266,7 +2450,7 @@ class Engine:
             notice = self.infer(
                 "task",
                 {
-                    "instruction": "Prepare a short reporter notification in approved style using the verified PR URL. Preserve any reporter mention. Return a draft or a clarification question.",
+                    "instruction": "Prepare a short reporter notification in approved style using the verified PR URL. Preserve any reporter mention. Make every change in task.required_changes. Return a draft or a clarification question.",
                     "verified_message": canonical,
                     "task": t,
                     "event": e["raw"],
@@ -2407,7 +2591,7 @@ class Engine:
         return matches[0] if len(matches) == 1 else None
 
     def recover(self, t):
-        before = {x["id"] for x in self.db.rows("tasks")}
+        before = {x["id"] for x in self.db.rows("tasks") if not unpromoted(x)}
         end = t["created"]
         start = end - 10800
         gaps = []
@@ -2532,7 +2716,8 @@ class Engine:
                 self.discover(e["id"], t["body"])
             except Exception as exc:
                 gaps.append(e["raw"]["title"] + ": " + str(exc))
-        recovered = [e["id"] for e in events if e["id"] not in before and self.db.get("tasks", e["id"])]
+        found = {x["id"] for x in self.db.rows("tasks") if not unpromoted(x)} - before
+        recovered = [e["id"] for e in events if e["id"] in found]
         window = (
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start))
             + " to "
@@ -2811,7 +2996,11 @@ class Engine:
                 event = self.db.get("events", event_id)
                 if not event or self.scope.matches(event):
                     raise ValueError("This item belongs to an ignored scope.")
-                if not self.db.get("tasks", event_id):
+                ticket = self.db.get("tasks", event_id)
+                if ticket and ticket["status"] == "skipped" and unpromoted(ticket):
+                    ticket.update(status="backlog", declined=False, reason="You asked for another look")
+                    self.save(ticket, ticket["reason"])
+                if not ticket or unpromoted(ticket):
                     event.update(state="new", user_requested=True, generation=event["generation"] + 1)
                     self.db.put("events", event)
                 self.wake.set()
@@ -2871,7 +3060,20 @@ class Engine:
                 project = required(d, "project", 180) if d.get("project") else self.global_project
                 if not self.db.get("projects", project):
                     raise ValueError("Choose an existing project.")
-                self.new_task(required(d, "title", 1000), project, str(d.get("body", "")))
+                fields = {}
+                if d.get("priority") not in (None, ""):
+                    fields = dict(priority=valid_priority(d["priority"]), priority_by="user")
+                self.new_task(required(d, "title", 1000), project, str(d.get("body", "")), **fields)
+            elif op in {"promote", "prioritize"}:
+                t = self.db.get("tasks", key)
+                if not t:
+                    raise ValueError("Task was not found.")
+                if op == "prioritize":
+                    self.prioritize(t, d.get("priority"), "user")
+                elif not unpromoted(t):
+                    raise ValueError("This ticket has already left the backlog.")
+                else:
+                    self.promote(t, "Promoted by you", reason="Promoted by you")
             elif op in {"report", "style"}:
                 body = required(d, "text")
                 self.new_task(
@@ -2908,6 +3110,10 @@ class Engine:
                     if type(d["slots"]) is not int or not 0 <= d["slots"] <= 64:
                         raise ValueError("Enter between 0 and 64 agent slots, or 0 for the default.")
                     s["slots"] = d["slots"]
+                if "agent_review" in d:
+                    if type(d["agent_review"]) is not bool:
+                        raise ValueError("Invalid agent review setting.")
+                    s["agent_review"] = d["agent_review"]
                 if "preference" in d:
                     if d["preference"] not in {"first", "overflow", "never"}:
                         raise ValueError("Choose where tasks should run.")
@@ -2956,6 +3162,11 @@ class Engine:
                     connectors.delete_secret(key)
                 self.db.delete("connections", key)
                 self.db.log("Disconnected", saved["label"], connection=key)
+                for t in self.db.rows("tasks"):
+                    e = self.db.get("events", t.get("event", "")) if t["status"] == "backlog" else None
+                    if e and not self.db.get("connections", e["connection"]):
+                        t.update(status="closed", reason="Its account was disconnected before inspection.")
+                        self.save(t, t["reason"])
             elif op in {"accept_skill", "revert_skill", "reject_skill"}:
                 s = self.db.get("skills", key)
                 if not s:
@@ -3122,7 +3333,7 @@ class Engine:
                     if choice:
                         entry["detail"] = choice["detail"]
                     t["feedback"].append(entry)
-                    t.update(status="queued", draft="", question="", due=0, new_feedback="" if choice else text)
+                    t.update(status="queued", draft="", question="", due=0, review_round=0, new_feedback="" if choice else text)
                     self.save(t, text)
                     if op == "answer" and t.get("decision_id"):
                         for dependent in self.db.rows("tasks"):

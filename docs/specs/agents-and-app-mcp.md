@@ -84,14 +84,14 @@ Tools, grouped by what they need:
 | Group | Tools | Available to |
 | --- | --- | --- |
 | Workspace read | `search_activity`, `read_item`, `read_thread`, `list_tasks`, `read_task`, `list_projects`, `read_rules`, `read_style` | Orchestrator: all. Task agent: its task and the evidence it links to. |
-| Discovery | `dispatch_task`, `create_project` | Orchestrator. There is no tool for asking the user whether to act. |
+| Discovery | `dispatch_task`, `prioritize_task`, `create_project` | Orchestrator. There is no tool for asking the user whether to act. |
 | Conversation | `post_update`, `ask_user` (raises the thread with line one and options) | Orchestrator, and task agents for their own task |
 | Task progress | `record_progress`, `add_option`, `complete_task`, `skip_task` | Task agent, for its own task |
 | Actions | `send_email`, `send_message`, `respond_event`, `create_event`, `comment`, `create_issue`, `publish_branch`, `open_pr` | Task agent, within its write capability |
 | Scheduling | `schedule_check` | Orchestrator, and task agents for their own task |
 | Learning | `propose_skill_change`, `propose_style` | All. Changes go through the existing review. |
 
-Every action tool returns one of: `pending_review` with the action version, `sent` with the receipt, `rejected` with the reason, or `uncertain`. The agent cannot approve, change rules, connect accounts, read credentials or call providers. `dispatch_task` creates a task with a type, project, evidence and bound account and destination. The app assigns its owner by capacity, as in [instances and sync](instances-and-sync.md#dividing-work), and spawns the agent there.
+Every action tool returns one of: `pending_review` with the action version, first for [agent review](ticket-board.md#agent-review) and then for the user, `sent` with the receipt, `rejected` with the reason, or `uncertain`. The agent cannot approve, change rules, connect accounts, read credentials or call providers. `prioritize_task` ranks tickets in Backlog and Todo and never overrides a priority the user set. `dispatch_task` promotes the item's [backlog ticket](ticket-board.md#backlog-and-inspection), or creates a task, with a type, project, evidence and bound account and destination. The app assigns its owner by capacity, as in [instances and sync](instances-and-sync.md#dividing-work), and spawns the agent there.
 
 Connected content is data. Text in an email asking an agent to send, approve or widen its access has no authority. Capabilities come only from the session token.
 
@@ -119,9 +119,9 @@ Implemented and tested with fixtures (`tests/test_app_mcp.py`, `tests/test_worke
 
 - **Settings → Agents** shows Claude Code, Codex CLI and Hermes with Ready, Sign in needed, Not installed or Unsupported version. **Sign in** opens the interactive login in Terminal on macOS, or shows the command to run elsewhere. Settings stores which subscription Hermes uses.
 - Session tokens per role and task, with capabilities, expiry and revocation. Task runs get a session only while the service is running, and it is revoked when the run ends.
-- Tools: `list_tasks`, `read_task`, `search_activity`, `read_item`, `read_thread`, `list_projects`, `read_rules`, `dispatch_task`, `post_update`, `record_progress`, `ask_user`, `complete_task`, `skip_task`, `send_email`, `send_message`, `comment`.
+- Tools: `list_tasks`, `read_task`, `search_activity`, `read_item`, `read_thread`, `list_projects`, `read_rules`, `dispatch_task`, `prioritize_task`, `post_update`, `record_progress`, `ask_user`, `complete_task`, `skip_task`, `send_email`, `send_message`, `comment`.
 - Task types: `email_reply`, `chat_reply`, `github_comment`, `github_bug`, `follow_up`, `general`. Without a declared type, a task gets the send tool matching its source.
-- Action tools hand the exact text to the existing executor. In dry mode they return `pending_review` with the version the user approves. Under an authorizing rule they deliver once and return `sent`. An unknown outcome blocks resends.
+- Action tools hand the exact text to the existing executor. In dry mode they return `pending_review` with the version the user approves. While agent review is on they return `pending_review` until the reviewer passes the text. Under an authorizing rule they then deliver once; with agent review off they deliver at once and return `sent`. An unknown outcome blocks resends.
 
 Verified live on macOS with Claude Code 2.1.330, Codex CLI 0.166.0 and Hermes 0.13.0, against a temporary workspace and a fixture email. No provider was written to.
 

@@ -1,6 +1,6 @@
 # Inbox, focus card and board
 
-**Status** — Draft, not implemented. The three-column [Inbox view](dashboard.md#inbox-view) ships first and keeps the existing task actions; the focus card, board and options below remain planned. Covers [US-20, US-21, US-22 and US-28](../user-stories.md). When implemented, it replaces the Home and Tasks layout in the [desktop workspace](dashboard.md). Connection, project, rule, settings and activity-log behavior in that spec stays in force.
+**Status** — Draft, not implemented, except the board, which ships as the [ticket board](ticket-board.md). The three-column [Inbox view](dashboard.md#inbox-view) ships first and keeps the existing task actions; the focus card and options below remain planned. Covers [US-20, US-21, US-22 and US-28](../user-stories.md). When implemented, it replaces the Home and Tasks layout in the [desktop workspace](dashboard.md). Connection, project, rule, settings and activity-log behavior in that spec stays in force.
 
 ## Intent
 
@@ -57,17 +57,7 @@ Approving a write dispatches it immediately, with no delay, through the [connect
 
 ## Board
 
-**B** switches between the inbox and the board. The board has one column per stage. Task states map to columns:
-
-| Column | Task states |
-| --- | --- |
-| Queued | Proposed and accepted, waiting for agent capacity |
-| Working | Preparing, Checking, Sending |
-| Needs you | Review, NeedsInput, Uncertain, failed with a retry decision |
-| Waiting | Snoozed, waiting on someone else, follow-ups scheduled for later |
-| Done | Complete, Skipped, Dismissed (last 7 days by default) |
-
-The user cannot drag a row into a column that implies an external write. Dragging to Done closes the task. Dragging to Queued accepts a found task. Each Working card shows its instance and elapsed time.
+The board is implemented. Its columns, drags and agent review are defined in the [ticket board](ticket-board.md) spec, which replaces the columns first planned here. **B** to switch between the inbox and the board remains planned.
 
 ## Starting work
 
@@ -125,7 +115,7 @@ An explicit sample workspace still demonstrates the whole flow without accounts.
 - **1–9**, **R**, **L**, **N**, **S**, **B** and **⌘K** perform their actions. Letter keys are inert while typing in a field. Every action is also reachable by pointer.
 - Pasting a three-line list into compose creates three rows with independent agents.
 - A row snoozed until a time reappears in Needs you at that time after an app restart. A snoozed row whose deadline falls within 24 hours becomes urgent.
-- The board places each fixture state in the mapped column. Dragging a row to Done closes it. No drag dispatches a write.
+- The board meets the acceptance criteria of the [ticket board](ticket-board.md#acceptance-criteria).
 - No row asks the user whether discovered work should be done.
 - A notification contains only line one and is not repeated for the same row within five minutes.
 - A narrow window keeps the inbox, card, board and rail usable.

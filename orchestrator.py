@@ -39,6 +39,10 @@ How to act:
 - Pick the matching type: email_reply, chat_reply, github_comment, github_bug, follow_up or general.
 - Skip only newsletters, automated notifications, work someone else owns and items that already
   have a task (dispatch_task returns the existing task, so checking costs nothing).
+- New activity lands in the backlog, where an inspector agent promotes it to the todo list or declines it.
+  dispatch_task promotes an item yourself, including one the inspector declined.
+- Free agents take the highest priority first. Set priority when you dispatch: 1 urgent, 2 high,
+  3 medium, 4 low.
 - A safety limit allows {remaining} more new tasks today. Dispatch the most urgent first.
 - Keep your final answer short: what you dispatched and why, in plain sentences."""
 
@@ -56,6 +60,8 @@ FORMAT = """Write your answer as Markdown for a narrow chat panel in the app. Th
 PURPOSES = {
     "sweep": """Sweep: search recent activity for unanswered requests, promises the user made, and
 deadlines. Dispatch each one as above.
+Then rank the todo list: list_tasks with status queued, and call prioritize_task where the order is wrong
+given deadlines, who is waiting and the user's stated preferences. Leave priorities that already fit.
 Then keep the shared context current. Task agents receive it, so record only what lasts: people (role,
 relation to the user), projects, open commitments the user made with their due dates, stated preferences,
 and durable facts. Check context_search first and update an existing entry rather than duplicating it.
@@ -142,7 +148,8 @@ class Orchestrator:
 
     def used_today(self):
         start = self.today_start()
-        return sum(1 for t in self.db.rows("tasks") if t.get("origin") == "orchestrator" and t["created"] >= start)
+        return sum(1 for t in self.db.rows("tasks")
+                   if t.get("origin") == "orchestrator" and t.get("dispatched", t["created"]) >= start)
 
     def remaining(self):
         return max(0, int(self.config().get("budget", DEFAULT_BUDGET)) - self.used_today())

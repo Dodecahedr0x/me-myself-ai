@@ -56,6 +56,8 @@ class BugIntegrationTests(unittest.TestCase):
         self.state_dir = root / "state"
         self.engine = Engine(self.state_dir, lambda: self.now)
         self.addCleanup(lambda: self.engine.close())
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.engine.add_project("Reporting", str(self.repo))
         self.slack = dict(
             id="slack-id",

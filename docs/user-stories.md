@@ -41,6 +41,7 @@
 | US-37 | Know which work is ready to hand off. | Decision rules shows that status replies in one project had 5 uncorrected deliveries. I allow autonomous handling in one click. [Context and schedules](specs/context-and-schedules.md) |
 | US-38 | Install the app once and have it keep itself up to date. | I put MeMyselfAI in Applications. When a new version is published on GitHub, it downloads it, checks it, replaces itself and reopens on its own. [App updates](specs/app-updates.md) |
 | US-39 | Have every open issue I wrote or own worked on, including ones older than my connection. | An issue I filed last month in a repository I connect today becomes a task. When its agent finishes, I approve a fix branch and PR in the inbox; it never closes silently with the edits left on disk. [Connectors](specs/connectors.md), [Task execution](specs/task-execution.md) |
+| US-40 | Watch work move across a board, from what my accounts bring in to what is done, and step in only at human review. | A GitHub issue lands in the backlog. An agent judges it worth doing and gives it high priority. Another fixes it, a reviewer sends it back once for a missing test, and the finished branch waits for me under Human review. [Ticket board](specs/ticket-board.md) |
 
 No task waits on me to run a build or test, extending US-07 and US-26. A fix prepared on the VPS moves to my Mac to build the app there. With the Mac asleep, the pull request says the build is still to verify. [Checks this machine cannot run](specs/task-execution.md#checks-this-machine-cannot-run)
 

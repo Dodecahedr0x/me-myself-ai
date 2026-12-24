@@ -63,6 +63,8 @@ If macOS blocks reading the registered repository's identity, the scheduler chec
 | Email requesting information | The agent identifies each requested element, checks that the outgoing answer covers each one, and records successful delivery of that answer. Missing information leaves the task open for clarification. |
 | Commitment | The promised outcome has been delivered according to the follow-up task's own completion criteria. |
 
+A finished proposal or local result is first checked by a separate reviewer agent, which can return it with required changes. A new agent then continues in the same worktree. See [agent review](ticket-board.md#agent-review).
+
 Completing one external action advances the task. The agent checks the remaining criteria before marking the whole task complete. In dry mode, a prepared issue, PR, notification, or email can await confirmation while the dashboard shows which criteria are still outstanding.
 
 Coding work on an open GitHub issue follows the same workflow. When the agent reports it finished and has saved edits, the task becomes a bug fix: it proposes the fix branch and then the PR for approval, instead of closing as done. The edits never stay unpublished in a private clone. When the user wrote the issue, the verified PR completes the task without a notification to themselves. Earlier builds closed such tasks as done. On start the app reopens each one whose issue is still open and has no branch, PR or receipt. It sets the old clone aside under app storage, keeping its files, and redoes the work from the current default branch, because publishing needs that base.

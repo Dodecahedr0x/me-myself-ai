@@ -4,7 +4,7 @@
 
 Home summarizes the task queue, pending suggestions, recent activity, projects and style reviews. Tasks needing attention appear first. The status counts open the corresponding filtered queue. Home offers task creation and shows the current agent provider and delivery mode. Its Connections section contains a single **Manage connections** button that opens the Connections page, where the user can choose providers and inspect accounts. Tasks also offers suggestions and the full searchable queue. Activity contains the full timeline.
 
-Use warm white surfaces, graphite text and green actions throughout the workspace. Task status is written out, with an amber margin marker on rows that need a decision. Keep the task title and preview together. In activity logs, align local event times in a column next to the event description and show the date for earlier days. At narrow widths, filters and actions can wrap. Keyboard focus stays visible on rows, links and controls.
+Use neutral white and light grey surfaces, graphite text and green actions throughout the workspace, with a compact sidebar. Task status is written out, with an amber margin marker on rows that need a decision. Keep the task title and preview together. In activity logs, align local event times in a column next to the event description and show the date for earlier days. At narrow widths, filters and actions can wrap. Keyboard focus stays visible on rows, links and controls.
 
 Each connected account opens its own chronological activity log. Slack workspaces include their monitored channels and GitHub accounts include their repositories. Each Google address and enabled desktop chat source has an independent log. Use stable source IDs so renaming an account cannot mix its history with another account. Include sync outcomes, observed activity and related task or delivery records. Previously recorded events can be attributed when their stored source is known. Opening a log preserves access to the full timeline via its connection filter. A connection with no recorded activity has a distinct empty state.
 
@@ -46,7 +46,7 @@ Settings is one page with four tabs. Each control sits on its tab and saves when
 | Tab | Contents |
 |---|---|
 | **Delivery** (default) | Dry mode and Live mode as two radio cards, each saying what it lets leave without you, and a link to Decision rules. |
-| **Agents** | *Task agent*: Claude Code and Codex CLI as a radio list with their state, version and **Sign in** when needed. The chosen one is marked *Prepares tasks*. A note says the CLI may send task context to its AI service. One **Check again** rechecks every agent. *Orchestrator*: the Hermes row with its state, a **Uses** subscription picker, **Sign in**, **Open dashboard** and **Retry install**. |
+| **Agents** | *Task agent*: Claude Code and Codex CLI as a radio list with their state, version and **Sign in** when needed. The chosen one is marked *Prepares tasks*. A note says the CLI may send task context to its AI service. One **Check again** rechecks every agent. **Agent review** turns the [reviewer](ticket-board.md#agent-review) on or off; it is on by default. *Orchestrator*: the Hermes row with its state, a **Uses** subscription picker, **Sign in**, **Open dashboard** and **Retry install**. |
 | **Instances** | This instance and every paired one, with Rename, Add checkout, Add instance, Join and Remove. With a paired instance, *This instance's share* adds **Tasks on this instance** (Run here first, Overflow only, Never run agents) and **Agent slots**. |
 | **Workspace** | Folder access, the ignore list with its counts, and loading the sample workspace. |
 
@@ -67,9 +67,9 @@ Settings is one page with four tabs. Each control sits on its tab and saves when
 
 ## Inbox view
 
-The Inbox is the landing view. It has three columns: the sidebar, the task list and the open task. It follows the reference layout the user supplied on 2026-11-24. The [Overview dashboard](#overview-dashboard) remains available as **Overview**.
+The [board](ticket-board.md) is the landing view, and the Inbox lists only what needs the user. It has three columns: the sidebar, the task list and the open task. It follows the reference layout the user supplied on 2026-11-24. The [Overview dashboard](#overview-dashboard) remains available as **Overview**.
 
-- **Sidebar.** Brand, then Overview, Inbox, Tasks, Activity, Projects and Connections. Inbox carries a badge with the number of tasks that need attention. Context, Decision rules, Skills & style, Setup and Settings follow. The footer names the agent provider and the delivery mode and links to Settings → Agents.
+- **Sidebar.** Brand, then Board, Inbox, Overview, Tasks, Activity, Projects and Connections. Inbox carries a badge with the number of tasks that need attention. Context, Decision rules, Skills & style, Setup and Settings follow. The footer names the agent provider and the delivery mode and links to Settings → Agents.
 - **Header.** "Inbox", one line saying these tasks need the user to keep agents moving, and an **Auto-group** switch. The switch is remembered in the browser.
 - **Summary cards.** Needs attention, In progress, Completed (24h) and Blocked. Each card filters the list or opens Tasks for that group. Completed counts done tasks whose last recorded event is under 24 hours old.
 - **Filter chips.** All, Decision, Failed and Blocked, each with a count. Decision is a proposal awaiting approval or a question. Failed is a failed task. Blocked is a delivery whose outcome is uncertain or a question caused by an inaccessible checkout. **Project** narrows the list, cards and chips to one project, including its child projects, and **All projects** clears it. The choice is remembered in the browser. A project that no longer exists falls back to All projects. Opening a task from elsewhere that the filter hides clears it. **Sort by** offers Priority (failed, decision, blocked, then newest) and Newest.

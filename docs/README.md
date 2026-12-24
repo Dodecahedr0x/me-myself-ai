@@ -37,8 +37,10 @@ flowchart LR
     Connectors --> Suggestions
     Suggestions -->|Start suggested work| Tasks
     Discovery -->|Check workspace ignore list| Scope[Eligible projects and repositories]
-    Scope -->|Assign named project or Global| Tasks[Local task queue]
-    Tasks -->|Spawn for each task| CLI[Claude Code or Codex CLI]
+    Scope -->|Every new item becomes a backlog ticket| Backlog[Backlog]
+    Backlog -->|Inspector agent promotes, with a priority| Tasks[Todo: local task queue]
+    Tasks <-->|Every ticket by stage, drag to promote or return| Board[Board: landing page]
+    Tasks -->|Highest priority first, one agent per task| CLI[Claude Code or Codex CLI]
     Projects["Global scope and named projects"] -->|Registered repositories| Clone[Private task clone]
     GitHub -->|Match connected owner/repository to local Git origin| Projects
     Clone --> Worktree
@@ -48,12 +50,14 @@ flowchart LR
     CLI -->|Other preparation| Directory[Private app workspace folder]
     Style[Approved style file] --> CLI
     Interaction[Bundled task-interaction skill] --> CLI
-    CLI -->|Results and drafts| Dashboard[Desktop dashboard]
+    CLI -->|Results and drafts| Reviewer[Reviewer agent]
+    Reviewer -->|Changes requested| Tasks
+    Reviewer -->|Passed work| Dashboard[Desktop dashboard]
     Dashboard -->|Choose folder and verify Git access| Worktree
     Dashboard -.->|Optional correction| CLI
     Dashboard -->|Answer a queue question| Tasks
     Dashboard -->|User rules and confirmations| Executor[Action executor]
-    CLI -->|Proposed action| Executor
+    Reviewer -->|Passed proposal| Executor
     Executor -->|Authorized write| Sources["Connected Slack, mail or GitHub account"]
     Executor -->|Delivered commitment creates follow-up| Tasks
     HermesCurator[Hermes orchestrator] <-->|App MCP: context and schedule tools| ContextStore[Context store and schedules]
@@ -72,7 +76,7 @@ The app's own Hermes keeps a shared context store current through the app MCP se
 
 These are drafts, partly implemented. The shared agent setup, the app MCP server, the scheduled Hermes orchestrator, the headless VPS service, and pairing, sync and ownership between instances work today. Splitting work by capacity and handing work over before sleep also work. So do moving coding tasks with their worktrees and automatically taking over from a lost instance. Coordination between instances never asks the user. Only repository writes and sends do. The inbox and the connector catalog are still planned. Each spec has a status section.
 
-The dashboard becomes an inbox. Each task is one row with one agent. A row appears only when its agent needs the user, and the user answers with a numbered option from the keyboard. A board shows every task by stage. Unlike inboxes for coding agents, most rows come from discovery across mail, chat, social, calendar and code accounts, including proposed projects. A managed Hermes agent runs that discovery as a standing orchestrator. The user can prompt it and get updates from it. Hermes reads connected accounts, and for each item that needs action it dispatches a fresh Claude Code or Codex task agent that writes and sends the reply. Every kind of task follows that same flow. All agents share one setup: the user signs into a Claude or ChatGPT subscription once, and connects each account once. Agents act only through the app's own MCP server, which gives each one the capabilities of its role and task. Dry mode is unchanged. Every external write still needs approval of its exact version, and an approved write is sent immediately.
+The dashboard becomes an inbox. Each task is one row with one agent. A row appears only when its agent needs the user, and the user answers with a numbered option from the keyboard. The [board](specs/ticket-board.md), which works today, shows every task by stage. Unlike inboxes for coding agents, most rows come from discovery across mail, chat, social, calendar and code accounts, including proposed projects. A managed Hermes agent runs that discovery as a standing orchestrator. The user can prompt it and get updates from it. Hermes reads connected accounts, and for each item that needs action it dispatches a fresh Claude Code or Codex task agent that writes and sends the reply. Every kind of task follows that same flow. All agents share one setup: the user signs into a Claude or ChatGPT subscription once, and connects each account once. Agents act only through the app's own MCP server, which gives each one the capabilities of its role and task. Dry mode is unchanged. Every external write still needs approval of its exact version, and an approved write is sent immediately.
 
 The app can run on the laptop, on a VPS the user controls, or on both as one workspace. Paired instances sync directly with each other, including logins, with no middleman. Every task, connection and the orchestrator has exactly one owner instance, and only the owner acts on it. Ownership moves only by a handoff from the current owner, so each instance keeps working on what it owns without the others. They split work by capacity through handoffs.
 
@@ -104,6 +108,7 @@ The first project for this workflow is MeMyselfAI itself. Tasks can test the app
 
 - [User stories](user-stories.md) describe what the user can delegate and when they might intervene.
 - [Task discovery, preparation, and approval](specs/task-workflow.md) is the draft behavioral spec for the first workflow.
+- [Ticket board](specs/ticket-board.md) defines how work moves from the backlog through inspection, priority order and agent review to human review and done.
 - [Task agents and completion](specs/task-execution.md) defines isolation, follow-ups, and the evidence needed to close bugs and emails.
 - [Decision rules, writing style, and trust](specs/delegation-and-style.md) defines when agents may act, how they learn the user's voice, and how the user decides to leave dry mode.
 - [Reviewing activity and learning from missed work](specs/activity-and-improvement.md) shows how an in-app report triggers recovery and improves future discovery using Markdown skills.

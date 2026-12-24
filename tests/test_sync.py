@@ -701,6 +701,21 @@ class CapacityTests(CapacityBase):
         self.clock.advance(120)
         self.assertFalse(self.laptop.absent(), "waking resumes work")
 
+    def test_backlog_ticket_moves_only_with_its_connection(self):
+        """The instance that reads an account also inspects its tickets. See ticket-board.md."""
+        with self.laptop.db.atomic():
+            for conn in (dict(id="mail", kind="email", label="Mail", config={}, status="Connected", next=10**12),
+                         dict(id="gh", kind="github", label="Repo", config={"repository": "a/b"}, next=10**12,
+                              auth_method="gh_repository", status="Connected")):
+                self.laptop.db.put("connections", conn)
+                self.laptop.ingest(conn, dict(key="1", timestamp=self.clock(), title="Hi", body="", account="me",
+                                              destination=conn["id"], authored=False, owned=False, context={}))
+        tickets = {t["destination"]: t["id"] for t in self.laptop.db.rows("tasks")}
+        self.link()
+        self.laptop.prepare_absence("sleeping", timeout=5, exchange=lambda capacity: self.link())
+        self.assertTrue(self.vps.owns("connection:mail") and self.vps.owns("task:" + tickets["mail"]))
+        self.assertTrue(self.laptop.owns("connection:gh") and self.laptop.owns("task:" + tickets["gh"]))
+
     def test_absence_without_a_reachable_peer_keeps_work(self):
         t = self.queued(self.laptop)
         calls = []
@@ -918,6 +933,7 @@ class TakeoverTests(CapacityBase):
         sending = self.queued(self.laptop, "Sending", status="review", draft="Hi", account="me", destination="you")
         working = self.queued(self.laptop, "Working")
         review = self.queued(self.laptop, "Review", status="review", draft="Draft", account="me", destination="you")
+        reviewing = self.queued(self.laptop, "Reviewing", status="reviewing", result="Finished work")
         local = self.queued(self.laptop, "Local", evidence=[{"source": "Git", "folder": "/tmp/repo"}])
         with self.laptop.db.atomic():
             self.laptop.db.put("tasks", {**self.laptop.db.get("tasks", sending["id"]), "status": "sending"})
@@ -933,6 +949,7 @@ class TakeoverTests(CapacityBase):
         self.assertFalse(self.vps.owns("task:" + local["id"]), "desktop-only work stays with its instance")
         self.assertEqual(self.vps.db.get("tasks", sending["id"])["status"], "uncertain")
         self.assertEqual(self.vps.db.get("tasks", working["id"])["status"], "queued")
+        self.assertEqual(self.vps.db.get("tasks", reviewing["id"])["status"], "queued", "its reviewer is gone")
         taken_review = self.vps.db.get("tasks", review["id"])
         self.assertEqual(taken_review["status"], "review")
         with patch.object(self.vps, "settings", return_value={**self.vps.settings(), "dry": False}), \

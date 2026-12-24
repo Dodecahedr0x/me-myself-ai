@@ -10,9 +10,10 @@ Claude Code uses its existing sign-in in safe mode. Codex uses its default file-
 
 | Role | Returned proposal |
 | --- | --- |
-| Discovery | Relevance, title, reason, decision kind, ownership for this specific task, commitments and optional style suggestion |
+| Discovery | Relevance, title, reason, priority, decision kind, ownership for this specific task, commitments and optional style suggestion |
 | Task | Local result, local command request, outbound draft, question or skip, with text, decision kind, commitments and optional local file replacements or style suggestion. A question can include up to six independent tasks with a title and body. Drafts can identify whether verified delivery satisfies the remaining criteria and which step still needs attention. |
 | Decision | A one-line question, context for the task detail and up to three choices with short labels and explanations. A separately proposed autonomous answer is evaluated against project rules. |
+| Review | `pass` or `changes` for another agent's finished work, with a summary and the required changes. It has no command or edit capability. See [agent review](ticket-board.md#agent-review). |
 | Improvement | Full proposed discovery Markdown and the reason for changing it |
 | Style | A proposed instruction grounded in user-authored evidence, or empty text if there is no reusable guidance. A question can clarify the scope of a possible preference. |
 

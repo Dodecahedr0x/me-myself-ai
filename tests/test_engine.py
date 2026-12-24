@@ -13,6 +13,8 @@ class EngineTests(unittest.TestCase):
         self.now = 1_800_000_000
         self.engine = Engine(self.directory.name, lambda: self.now)
         self.addCleanup(self.engine.close)
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.db = self.engine.db
         self.conn = self.connection("A")
 

@@ -1,0 +1,351 @@
+"""Backlog inspection, priorities and agent review. See docs/specs/ticket-board.md."""
+
+import concurrent.futures
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import app_mcp
+import worker
+from engine import Engine, digest
+
+PASS = dict(verdict="pass", summary="Answers the question.", changes=[])
+CHANGES = dict(verdict="changes", summary="The date is missing.", changes=["State the release date."])
+
+
+class Board(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.now = 1_800_000_000
+        self.engine = Engine(directory.name, lambda: self.now)
+        self.addCleanup(self.engine.close)
+        self.db = self.engine.db
+        self.engine.add_project("A", "")
+        self.chat = dict(id="chat", kind="slack", label="team", config={}, status="Connected", next=self.now * 2)
+        self.db.put("connections", self.chat)
+        self.calls = []
+
+    def agents(self, **answers):
+        """Stand in for the CLI: one answer per role, or a list used in order."""
+        def run(role, payload, *_, **__):
+            self.calls.append((role, payload))
+            answer = answers[role]
+            answer = answer.pop(0) if isinstance(answer, list) else answer
+            if isinstance(answer, Exception):
+                raise answer
+            return dict(answer)
+        return patch("engine.worker.run_agent", side_effect=run)
+
+    def ingest(self, key="1", body="When is the release?", **extra):
+        raw = dict(key=key, timestamp=self.now, title="Release?", body=body, destination="C1/1." + key,
+                   account="me", authored=False, owned=False, context={}, url="https://chat.example/1")
+        self.engine.ingest(self.chat, {**raw, **extra})
+        return digest("chat", key)
+
+    def found(self, **extra):
+        return dict(relevant=True, owned=False, title="Give the release date", reason="Direct question",
+                    kind="reply", commitments=[], **extra)
+
+    def task(self, key):
+        return self.db.get("tasks", key)
+
+    def draft(self, text="It ships Friday."):
+        return dict(outcome="draft", text=text, kind="reply", commitments=[], complete_after_send=True)
+
+    def todo(self, key="1"):
+        """A promoted ticket, ready for a task agent."""
+        ident = self.ingest(key)
+        with self.agents(discovery=self.found()):
+            self.engine.discover(ident)
+        return ident
+
+    def step(self, key):
+        """Run whichever agent the ticket waits for."""
+        (self.engine.process if self.task(key)["status"] == "queued" else self.engine.check_work)(key)
+        return self.task(key)
+
+
+class BacklogTests(Board):
+    def test_an_item_becomes_a_backlog_ticket_before_any_agent_runs(self):
+        with self.agents():
+            key = self.ingest()
+            self.ingest()
+            mine = self.ingest("2", authored=True)
+        self.assertEqual([t["id"] for t in self.db.rows("tasks")], [key])
+        t = self.task(key)
+        self.assertEqual((t["status"], t["title"], t["account"], t["event"]), ("backlog", "Release?", "me", key))
+        self.assertIsNone(self.task(mine))
+        self.assertEqual(self.calls, [])
+
+    def test_inspector_promotes_the_same_ticket_with_a_priority(self):
+        key = self.ingest()
+        with self.agents(discovery=self.found(priority=1, project="A")):
+            self.engine.discover(key)
+        (t,) = self.db.rows("tasks")
+        self.assertEqual((t["id"], t["status"], t["priority"], t["title"], t["project"], t["surfaced_reason"]),
+                         (key, "queued", 1, "Give the release date", "A", "Direct question"))
+
+    def test_declined_ticket_keeps_its_reason_and_returns_on_new_activity(self):
+        key = self.ingest()
+        no = dict(self.found(), relevant=False, reason="A newsletter")
+        with self.agents(discovery=[no, no, self.found()]):
+            self.engine.discover(key)
+            t = self.task(key)
+            self.assertEqual((t["status"], t["declined"], t["reason"]), ("skipped", True, "A newsletter"))
+            self.now += 5 * 3600  # the regular second look finds nothing new
+            self.engine.discover(key)
+            self.assertEqual(self.task(key)["version"], t["version"])
+            self.ingest(body="Really, when is the release?")
+            self.assertEqual(self.task(key)["status"], "backlog")
+            self.engine.discover(key)
+        self.assertEqual((self.task(key)["status"], self.task(key)["declined"]), ("queued", False))
+
+    def test_failed_inspection_leaves_the_ticket_in_the_backlog(self):
+        key = self.ingest()
+        with self.agents(discovery=worker.WorkerError("Sign in")):
+            self.engine.discover(key)
+        self.assertEqual(self.task(key)["status"], "backlog")
+        self.assertEqual(self.db.get("events", key)["next"], self.now + 300)
+
+    def test_you_can_promote_or_dismiss_without_the_inspector(self):
+        first, second = self.ingest("1"), self.ingest("2")
+        self.engine.action(dict(op="promote", id=first))
+        self.engine.action(dict(op="dismiss", id=second))
+        with self.agents(discovery=self.found()):
+            self.engine.discover(first)
+            self.engine.discover(second)
+        self.assertEqual([self.task(k)["status"] for k in (first, second)], ["queued", "dismissed"])
+        self.assertEqual(self.task(first)["title"], "Release?")
+        with self.assertRaises(ValueError):
+            self.engine.action(dict(op="promote", id=first))
+
+    def test_ignored_backlog_ticket_returns_to_the_backlog(self):
+        key = self.ingest()
+        t = self.task(key)
+        t["project"] = "A"
+        self.db.put("tasks", t)
+        self.engine.action(dict(op="set_exclusion", scope="project", value="A", ignored=True))
+        self.assertEqual(self.task(key)["status"], "paused")
+        self.engine.action(dict(op="set_exclusion", scope="project", value="A", ignored=False))
+        self.assertEqual(self.task(key)["status"], "backlog")
+
+    def test_disconnecting_an_account_clears_its_backlog(self):
+        key = self.ingest()
+        with patch("engine.connectors.delete_secret"):
+            self.engine.action(dict(op="disconnect", id="chat"))
+        self.assertEqual(self.task(key)["status"], "closed")
+
+    def test_orchestrator_promotes_backlog_and_declined_tickets_once(self):
+        backlog, declined = self.ingest("1"), self.ingest("2")
+        with self.agents(discovery=dict(self.found(), relevant=False)):
+            self.engine.discover(declined)
+        session = self.engine.mcp_sessions.get(self.engine.mcp_sessions.issue(app_mcp.ORCHESTRATOR))
+        tools = self.engine.mcp_tools
+        for key in (backlog, declined):
+            args = dict(type="chat_reply", title="Reply", evidence=key, priority=2)
+            self.assertEqual(tools.call(session, "dispatch_task", args)["status"], "queued")
+            self.assertEqual(tools.call(session, "dispatch_task", args)["status"], "exists")
+            t = self.task(key)
+            self.assertEqual((t["status"], t["task_type"], t["priority"]), ("queued", "chat_reply", 2))
+        self.assertEqual(self.engine.orchestrator.used_today(), 2)
+
+
+class PriorityTests(Board):
+    def order(self, slots=1):
+        """The jobs one scheduler pass starts, in order."""
+        self.engine.settings()
+        self.engine.action(dict(op="settings", slots=slots))
+        started = []
+
+        def submit(fn, arg=None, *_):
+            started.append((getattr(fn, "__name__", ""), arg))
+            return concurrent.futures.Future()
+
+        with patch.object(self.engine.pool, "submit", side_effect=submit), \
+                patch.object(self.engine.sync_pool, "submit", side_effect=submit):
+            self.engine.tick()
+        self.engine.jobs.clear()
+        return [arg for name, arg in started if name in {"process", "check_work"}]
+
+    def test_reviews_then_priority_then_age(self):
+        ids = {}
+        for name, fields in dict(old={}, low=dict(priority=4), newer={}, urgent=dict(priority=1)).items():
+            self.now += 1
+            ids[name] = self.engine.new_task(name, "A", **fields)["id"]
+        self.assertEqual(self.order(), [ids["urgent"]])
+        self.assertEqual(self.order(9), [ids[n] for n in ("urgent", "old", "newer", "low")])
+        self.now += 1
+        waiting = self.engine.new_task("checked", "A", status="reviewing", review_outcome="done", priority=4)["id"]
+        self.assertEqual(self.order(), [waiting])
+
+    def test_your_priority_wins_and_keeps_the_version(self):
+        key = self.ingest()
+        version = self.task(key)["version"]
+        self.engine.action(dict(op="prioritize", id=key, priority=1))
+        self.assertEqual((self.task(key)["priority"], self.task(key)["version"]), (1, version))
+        with self.agents(discovery=self.found(priority=4)):
+            self.engine.discover(key)
+        session = self.engine.mcp_sessions.get(self.engine.mcp_sessions.issue(app_mcp.ORCHESTRATOR))
+        out = self.engine.mcp_tools.call(session, "prioritize_task", dict(id=key, priority=4, reason="Can wait"))
+        self.assertEqual((out["status"], self.task(key)["priority"]), ("kept", 1))
+        for bad in (0, 5, True, "1", None):
+            with self.assertRaises(ValueError):
+                self.engine.action(dict(op="prioritize", id=key, priority=bad))
+
+    def test_orchestrator_ranks_todo_only(self):
+        key = self.todo()
+        session = self.engine.mcp_sessions.get(self.engine.mcp_sessions.issue(app_mcp.ORCHESTRATOR))
+        call = lambda: self.engine.mcp_tools.call(session, "prioritize_task", dict(id=key, priority=2, reason="Due"))
+        self.assertEqual((call()["status"], self.task(key)["priority_by"]), ("set", "orchestrator"))
+        t = self.task(key)
+        t["status"] = "review"
+        self.db.put("tasks", t)
+        with self.assertRaises(app_mcp.Refused):
+            call()
+
+
+class ReviewTests(Board):
+    def live(self):
+        self.engine.action(dict(op="settings", dry=False))
+        self.engine.action(dict(op="rule", project="Global", kind="reply", mode="auto"))
+
+    def test_pass_moves_a_proposal_to_human_review_and_sends_nothing(self):
+        key = self.todo()
+        with self.agents(task=self.draft(), review=PASS), patch("engine.connectors.send") as send:
+            self.assertEqual(self.step(key)["status"], "reviewing")
+            self.engine.autosend((key, self.task(key)["version"]))
+            t = self.step(key)
+        self.assertEqual((t["status"], t["draft"], t["reviews"][-1]["verdict"]), ("review", "It ships Friday.", "pass"))
+        role, payload = self.calls[-1]
+        self.assertEqual((role, payload["proposal"], payload["event"]["body"]),
+                         ("review", "It ships Friday.", "When is the release?"))
+        send.assert_not_called()
+
+    def test_live_mode_sends_only_after_the_pass(self):
+        self.live()
+        key = self.todo()
+        with self.agents(task=self.draft(), review=PASS), \
+                patch("engine.connectors.send", return_value="receipt") as send:
+            self.step(key)
+            self.engine.autosend((key, self.task(key)["version"]))
+            send.assert_not_called()
+            t = self.step(key)
+            self.engine.autosend((key, t["version"]))
+        send.assert_called_once()
+        self.assertEqual(self.task(key)["status"], "done")
+
+    def test_required_changes_reach_the_next_agent(self):
+        key = self.todo()
+        with self.agents(task=[self.draft("Soon."), self.draft()], review=[CHANGES, PASS]):
+            self.step(key)
+            t = self.step(key)
+            self.assertEqual((t["status"], t["draft"], t["required_changes"], t["previous_attempt"]),
+                             ("queued", "", CHANGES["changes"], "Soon."))
+            self.step(key)
+            sent = [p for r, p in self.calls if r == "task"][-1]["task"]
+            self.assertEqual((sent["required_changes"], sent["previous_attempt"]), (CHANGES["changes"], "Soon."))
+            t = self.step(key)
+            self.assertEqual([p for r, p in self.calls if r == "review"][-1]["required_changes"], CHANGES["changes"])
+        self.assertEqual((t["status"], t["required_changes"], t["previous_attempt"]), ("review", [], ""))
+        self.assertEqual([r["verdict"] for r in t["reviews"]], ["changes", "pass"])
+
+    def test_after_three_rounds_the_user_decides_even_in_live_mode(self):
+        self.live()
+        key = self.todo()
+        with self.agents(task=self.draft("Soon."), review=CHANGES), patch("engine.connectors.send") as send:
+            for _ in range(6):
+                t = self.step(key)
+            self.assertEqual((t["status"], t["draft"], t["required_changes"]), ("review", "Soon.", CHANGES["changes"]))
+            self.assertFalse(self.engine.auto(t))
+            self.engine.autosend((key, t["version"]))
+            send.assert_not_called()
+            send.return_value = "receipt"
+            self.engine.action(dict(op="approve", id=key, version=t["version"]))
+            send.assert_called_once()
+
+    def test_a_local_result_that_never_passes_fails_with_the_open_points(self):
+        key = self.engine.new_task("Summarize", "A")["id"]
+        with self.agents(task=dict(outcome="done", text="A summary", kind="task", commitments=[]),
+                         review=[CHANGES, CHANGES, CHANGES, PASS]):
+            for _ in range(6):
+                t = self.step(key)
+            self.assertEqual((t["status"], t["previous_attempt"]), ("failed", "A summary"))
+            self.assertIn("State the release date.", t["result"])
+            self.engine.action(dict(op="retry", id=key))
+            self.step(key)
+            self.assertEqual(self.step(key)["status"], "done")
+
+    def test_unavailable_reviewer_hands_over_unreviewed(self):
+        self.live()
+        key = self.todo()
+        with self.agents(task=self.draft(), review=worker.WorkerError("Sign in")):
+            self.step(key)
+            for _ in range(2):
+                self.assertEqual(self.step(key)["status"], "reviewing")
+                version = self.task(key)["version"]
+                self.assertEqual(self.step(key)["version"], version)  # not before the delay is over
+                self.now += 60
+            t = self.step(key)
+        self.assertEqual((t["status"], t["reviews"][-1]["verdict"]), ("review", "unavailable"))
+        self.assertFalse(self.engine.auto(t))
+
+    def test_a_verdict_on_an_older_version_is_dropped(self):
+        key = self.todo()
+        with self.agents(task=self.draft()):
+            self.step(key)
+
+        def meanwhile(*_, **__):
+            self.engine.action(dict(op="feedback", id=key, text="Mention the time too."))
+            return PASS
+        with patch("engine.worker.run_agent", side_effect=meanwhile):
+            self.engine.check_work(key)
+        self.assertEqual((self.task(key)["status"], self.task(key).get("reviews")), ("queued", None))
+
+    def test_a_reply_submitted_through_the_mcp_server_is_reviewed(self):
+        self.live()
+        key = self.todo()
+        sessions = self.engine.mcp_sessions
+        session = sessions.get(sessions.issue(app_mcp.TASK, key, ("send_message",)))
+        with patch("engine.connectors.send") as send:
+            out = self.engine.mcp_tools.call(session, "send_message", dict(text="It ships Friday."))
+        self.assertEqual((out["status"], self.task(key)["status"]), ("pending_review", "reviewing"))
+        send.assert_not_called()
+
+    def test_reviewing_survives_a_restart(self):
+        key = self.todo()
+        with self.agents(task=self.draft()):
+            self.step(key)
+        restarted = Engine(self.db.root, lambda: self.now)
+        self.addCleanup(restarted.close)
+        with self.agents(review=PASS):
+            restarted.check_work(key)
+        self.assertEqual(restarted.db.get("tasks", key)["status"], "review")
+
+    def test_turned_off_skips_review_and_releases_waiting_tickets(self):
+        waiting, fresh = self.todo("1"), self.todo("2")
+        with self.agents(task=self.draft()):
+            self.step(waiting)
+            self.engine.action(dict(op="settings", agent_review=False))
+            self.assertEqual(self.step(waiting)["status"], "review")
+            self.assertEqual(self.step(fresh)["status"], "review")
+        self.assertNotIn("review", [role for role, _ in self.calls])
+
+    def test_large_changes_fit_the_reviewer(self):
+        t = self.engine.new_task("Edit", "A", status="reviewing", review_outcome="done", changes=[
+            dict(path=f"f{i}.txt", content="x" * 200_000) for i in range(3)])
+        context = self.engine.review_context(t)
+        self.assertTrue(all(c["truncated"] for c in context["changes"]))
+        self.assertLess(len(str(context)), worker.MAX_INPUT)
+
+    def test_agent_answers_are_validated(self):
+        self.assertEqual(worker._validate("review", dict(PASS)), PASS)
+        for bad in (dict(PASS, verdict="maybe"), dict(CHANGES, changes=[]), dict(CHANGES, changes=[""])):
+            with self.assertRaises(worker.WorkerError):
+                worker._validate("review", bad)
+        with self.assertRaises(worker.WorkerError):
+            worker._validate("discovery", self.found(priority=9))
+
+
+if __name__ == "__main__":
+    unittest.main()

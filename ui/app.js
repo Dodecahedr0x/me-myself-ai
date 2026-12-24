@@ -4,7 +4,7 @@ const $ = selector => document.querySelector(selector);
 const esc = (value = "") => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plain = value => typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
 const titleCase = text => String(text ?? "").replace(/[_-]/g, " ").replace(/^./, c => c.toUpperCase());
-const viewNames = {inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
+const viewNames = {board:"Board", inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
 const paths = {
   ignore:'<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
   overview:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -42,6 +42,7 @@ const paths = {
   more:'<path fill="currentColor" d="M5 13.3a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6Zm7 0a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6Zm7 0a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6Z"/>',
   up:'<path d="m6 15 6-6 6 6"/>', down:'<path d="m6 9 6 6 6-6"/>', back:'<path d="M20 12H5m6-6-6 6 6 6"/>', expand:'<path d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"/>',
   context:'<circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="20" r="2"/><path d="m7 7 3 3m7-3-3 3m-2 2v5"/>',
+  board:'<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="9.5" y="4" width="5" height="11" rx="1.5"/><rect x="16" y="4" width="5" height="7" rx="1.5"/>',
   flag:'<path d="M5 22V4m0 0c6-4 8 4 15 0v11c-7 4-9-4-15 0"/>', dot:'<circle cx="12" cy="12" r="4"/>', monitor:'<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/>'
 };
 function icon(name, size = 18) {
@@ -55,9 +56,9 @@ function sourceMark(name,size=16) {
   const key=String(name).toLowerCase();
   return Object.hasOwn(sourceIcons,key)?namedIcon(sourceIcons[key],key==="github"?"GitHub":titleCase(name),size):esc(name);
 }
-const groups = {attention:["review","question","failed","uncertain"], progress:["queued","working","sending","scheduled"], completed:["done"]};
-const statusNames = {queued:"Queued",working:"In progress",review:"Awaiting approval",question:"Needs an answer",done:"Completed",failed:"Failed",skipped:"Skipped",dismissed:"Dismissed",closed:"Closed",paused:"Ignored",uncertain:"Delivery uncertain",sending:"Sending",scheduled:"Scheduled"};
-const filters = {open:"Open",all:"All tasks",attention:"Needs attention",progress:"In progress",completed:"Completed",closed:"Closed",inactive:"Skipped & dismissed"};
+const groups = {attention:["review","question","failed","uncertain"], progress:["queued","working","reviewing","sending","scheduled"], backlog:["backlog"], completed:["done"]};
+const statusNames = {backlog:"Backlog",reviewing:"Agent review",queued:"Todo",working:"In progress",review:"Awaiting approval",question:"Needs an answer",done:"Completed",failed:"Failed",skipped:"Skipped",dismissed:"Dismissed",closed:"Closed",paused:"Ignored",uncertain:"Delivery uncertain",sending:"Sending",scheduled:"Scheduled"};
+const filters = {open:"Open",all:"All tasks",attention:"Needs attention",backlog:"Backlog",progress:"In progress",completed:"Completed",closed:"Closed",inactive:"Not promoted, skipped & dismissed"};
 const compactDate = stamp => stamp ? new Date(Number(stamp)*1000).toLocaleDateString(undefined,{month:"short",day:"numeric"}) : "";
 const fullDate = stamp => stamp ? new Date(Number(stamp)*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}) : "";
 function relativeDate(stamp) {
@@ -101,10 +102,10 @@ function shell(view) {
     (key==="inbox" && waiting?'<b class="badge" aria-label="'+waiting+' need you">'+waiting+'</b>':"")+'</a>';
   const who=providerNames[state.settings.provider]||"Choose an agent";
   const account='<a class="account" href="#settings?tab=agents" aria-label="Settings: '+esc(who)+'"><span class="avatar" aria-hidden="true">'+esc(who[0])+'</span><span><strong>'+esc(who)+'</strong><small>'+(loaded?(state.settings.dry?"Dry mode":"Live mode"):"Connecting…")+'</small></span>'+icon("chevron",14)+'</a>';
-  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small></span></div><nav><div class="navgroup">'+["overview","inbox","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
+  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small></span></div><nav><div class="navgroup">'+["board","inbox","overview","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
   document.body.dataset.view=view;
   const buttons = {
-    overview:["New task","task","add"], tasks:["New task","task","add"],
+    board:["New task","task","add"], overview:["New task","task","add"], tasks:["New task","task","add"],
     activity:["Report missed work","report","flag"], projects:["Add project","project","add"],
     policies:["Add rule","rule","add"], skills:["Suggest style","style","add"]
   };
@@ -113,7 +114,7 @@ function shell(view) {
   const delivery = loaded ? '<a class="mode '+(state.settings.dry?'':'live')+'" href="#settings?tab=delivery">'+icon("shield",13)+(state.settings.dry?"Dry mode":"Live mode")+'</a>' : "";
   const provider = providerNames[state.settings.provider] || "Choose provider";
   const actions = '<div class="toolbar-actions"><a class="provider-link" href="#settings?tab=agents" aria-label="Choose the task agent">'+esc(provider)+'</a>'+delivery+(loaded?primary:"")+'</div>';
-  setIfChanged($("#bar"), '<div class="toolbar-title"><button type="button" class="iconbtn menu-toggle" data-action="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">'+icon("menu")+'</button><h1>'+esc(viewNames[view])+'</h1></div>'+actions);
+  setIfChanged($("#bar"), '<div class="toolbar-title"><button type="button" class="iconbtn menu-toggle" data-action="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">'+icon("menu")+'</button><h1>'+esc(viewNames[view])+'</h1>'+(["board","tasks"].includes(view)?layoutSwitch(view):"")+'</div>'+actions);
 }
 function empty(message, action = "") {
   return '<div class="empty"><span>'+esc(message)+'</span>'+action+'</div>';
@@ -150,15 +151,18 @@ const taskShortcuts = {
   "folder-access":["Allow folder access","projects","A"],
   review_proposal:["Review proposal","inspect","V"], answer:["Answer question","reply","A"],
   retry:["Retry preparation","sync","R"], feedback:["Give feedback","review","F"],
+  promote:["Move to Todo","arrow","P"],
   reconcile:["Record delivery outcome","check","O"], close_task:["Close task","close","C"]
 };
+const unpromoted=t=>t.status==="backlog" || t.status==="skipped" && !!t.declined;
 function taskActionNames(t) {
   const actions=[];
+  if (unpromoted(t)) actions.push("promote");
   if (t.status==="review") actions.push("review_proposal");
   if (t.status==="question") actions.push(t.checkout_inaccessible?"folder-access":"answer");
   if (t.status==="uncertain") actions.push("reconcile");
   if (["failed","question"].includes(t.status)) actions.push("retry");
-  if (["queued","review","question","failed","working","scheduled"].includes(t.status)) actions.push("feedback");
+  if (["queued","reviewing","review","question","failed","working","scheduled"].includes(t.status)) actions.push("feedback");
   if (!["closed","sending","uncertain"].includes(t.status)) actions.push("close_task");
   return actions;
 }
@@ -688,6 +692,7 @@ function agentsTab() {
   const hermes=h?entry("stack",h.label,hermesDetail(h,agentDetail(h)),subSelect+signIn(h)+hermesControls(h))
     :entry("stack","Hermes",agentSetup===null?"Checking…":"Status unavailable",subSelect);
   return section("Task agent",recheck,'<p class="section-note">Prepares every task. Install the CLI and sign in from your terminal. It may send task context, including connected activity and code, to its AI service.</p><fieldset class="choices plain"><legend>Task agent</legend>'+tasks+'</fieldset>')+
+    section("Agent review","",'<label class="switch"><input type="checkbox" name="set-agent-review" '+(state.settings.agent_review!==false?"checked":"")+'><span aria-hidden="true"></span>Review finished work</label><p class="section-note">A second agent checks each proposal and result before it reaches you. It sends work back to Todo when something is missing. This uses one more agent run per task.</p>')+
     section("Orchestrator","",'<p class="section-note">Hermes sweeps your accounts, starts tasks and posts a daily summary.</p>'+hermes);
 }
 function instancesTab() {
@@ -867,6 +872,158 @@ async function setupMutate(payload,message) {
   catch(e) { notify(e.message); }
   setupChecked=0; void refresh(); void loadSetup(true);
 }
+// Ticket board. See docs/specs/ticket-board.md.
+const boardColumns=[
+  {id:"backlog",label:"Backlog",statuses:groups.backlog,empty:"New activity lands here."},
+  {id:"todo",label:"Todo",statuses:["queued","scheduled"],empty:"Nothing waiting for an agent."},
+  {id:"progress",label:"In progress",statuses:["working","sending"],empty:"No agent is working."},
+  {id:"checking",label:"Agent review",statuses:["reviewing"],empty:"Nothing to check."},
+  {id:"human",label:"Human review",statuses:groups.attention,empty:"Nothing needs you."},
+  {id:"done",label:"Done",statuses:groups.completed,empty:"Nothing finished in the last 7 days."}
+];
+const priorityNames=["","Urgent","High","Medium","Low"];
+const priorityChoices=priorityNames.map((name,i)=>[i,name]).slice(1);
+const priorityOf=t=>[1,2,3,4].includes(t.priority)?t.priority:3;
+const BOARD_DAYS=7, BOARD_LIMIT=100;
+let boardQuery="", boardProject=localStorage.getItem("board-project")||"", draggedTask=null;
+const columnOf=t=>boardColumns.find(c=>c.statuses.includes(t.status));
+function layoutSwitch(view) {
+  return '<div class="layout-switch" role="group" aria-label="Layout">'+[["board","Board","board"],["tasks","List","tasks"]].map(([key,label,glyph])=>
+    '<a href="#'+key+'" title="'+label+'"'+(view===key?' aria-current="page"':"")+'>'+icon(glyph,14)+'<span>'+label+'</span></a>').join("")+'</div>';
+}
+// How far a ticket has come, as a filling circle.
+function stageMark(id) {
+  const fill={progress:.5,checking:.75,human:.75}[id];
+  const inner=id==="done"?'<circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5 8.2 2.1 2.1L11 6.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>':
+    '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6"'+(id==="backlog"?' stroke-dasharray="1.9 1.87"':"")+'/>'+
+    (fill?'<circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="'+(fill*12.57).toFixed(2)+' 12.57" transform="rotate(-90 8 8)"/>':"");
+  return '<svg class="stage-mark '+id+'" aria-hidden="true" width="15" height="15" viewBox="0 0 16 16">'+inner+'</svg>';
+}
+function priorityMark(value) {
+  const name=priorityNames[value];
+  const inner=value===1?'<rect x="1" y="1" width="14" height="14" rx="3.5" fill="currentColor"/><path d="M8 4.2v4.6m0 2.7v.1" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>':
+    [[2,9,5],[6.5,6,8],[11,3,11]].map(([x,y,h],i)=>'<rect x="'+x+'" y="'+y+'" width="3" height="'+h+'" rx="1" fill="currentColor"'+(i<5-value?"":' opacity=".25"')+'/>').join("");
+  return '<span class="priority-mark p'+value+'" role="img" aria-label="'+name+' priority" title="'+name+' priority"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16">'+inner+'</svg></span>';
+}
+function priorityPicker(t) {
+  if (["done","closed","dismissed","sending"].includes(t.status)) return "";
+  return '<label class="priority-picker">'+priorityMark(priorityOf(t))+'<select data-priority-for="'+esc(t.id)+'" aria-label="Priority">'+selectOptions(priorityChoices,priorityOf(t))+'</select></label>';
+}
+async function setPriority(id,priority) {
+  try { await request("/api/action",{op:"prioritize",id,priority}); await refresh(); notify("Priority set to "+priorityNames[priority].toLowerCase()+"."); }
+  catch(e) { showError(e.message); }
+  const t=findTask(id);
+  if (t && dialogState?.type==="detail") showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)});
+}
+const lastReview=t=>t.reviews?.at(-1);
+// What agent review said: the latest verdict and open points, then earlier rounds.
+function reviewNotes(t) {
+  if (!t.reviews?.length) return "";
+  const names={pass:"Passed",changes:"Changes requested",unavailable:"Not reviewed"};
+  const note=r=>'<p><strong>'+esc(names[r.verdict]||r.verdict)+'.</strong> '+esc(r.summary)+' <time class="muted" title="'+esc(fullDate(r.at))+'">'+esc(relativeDate(r.at))+'</time></p>'+
+    (r.changes?.length?'<ul>'+r.changes.map(c=>'<li>'+esc(c)+'</li>').join("")+'</ul>':"");
+  const earlier=t.reviews.slice(0,-1).reverse();
+  return group("Agent review",'<div class="review-notes '+esc(lastReview(t).verdict)+'">'+note(lastReview(t))+'</div>'+
+    (earlier.length?'<details><summary>Earlier rounds ('+earlier.length+')</summary><div class="review-notes">'+earlier.map(note).join("")+'</div></details>':""));
+}
+function cardNote(t) {
+  const r=lastReview(t), first=text=>plain(text).split("\n").map(s=>s.trim()).find(Boolean)||"";
+  switch (t.status) {
+    case "backlog": return ["","Waiting for an agent to judge it"];
+    case "queued": return t.required_changes?.length?["changes",r?.summary||t.required_changes[0]]:["",""];
+    case "scheduled": return ["","Starts "+fullDate(t.due)];
+    case "working": return ["live",t.required_changes?.length?"Making the requested changes":"Agent at work"];
+    case "sending": return ["live","Sending to "+(t.destination||"its destination")];
+    case "reviewing": return ["live","Another agent is checking this"];
+    case "review": return r && r.verdict!=="pass"?["changes",r.summary]:["",r?.summary||"Ready for your approval"];
+    case "question": return ["",first(t.question)];
+    case "failed": return ["bad",errorHead(t)];
+    case "uncertain": return ["bad","Check whether it was delivered"];
+    default: return ["",""];
+  }
+}
+function boardCard(t) {
+  const {name}=taskContext(t).find(([label])=>label==="Source")?.[2]||{name:"Local"};
+  const number=prNumber(t), place=taskRepository(t)||t.project, [tone,note]=cardNote(t);
+  const pill=t.status==="queued" && t.required_changes?.length?'<span class="pill decision">Changes requested</span>':inboxKind(t)?inboxPill(t):"";
+  const kind=t.kind && t.kind!=="task"?'<span class="card-tag">'+esc(titleCase(t.kind))+'</span>':"";
+  return '<article class="board-card'+(tone==="live"?" live":"")+'" draggable="true" data-card="'+esc(t.id)+'">'+
+    '<div class="card-place">'+sourceMark(name,13)+'<span>'+esc(String(place).split("/").slice(-2).join("/"))+(number?" #"+esc(number):"")+'</span>'+(t.owner?'<small title="Instance that owns this task">'+esc(t.owner)+'</small>':"")+'</div>'+
+    '<button type="button" class="card-open" data-action="detail" data-id="'+esc(t.id)+'">'+esc(t.title)+'</button>'+
+    (note?'<p class="card-note '+tone+'">'+(tone==="live"?"<i></i>":"")+'<span>'+esc(note.slice(0,180))+'</span></p>':"")+
+    '<div class="card-foot">'+priorityMark(priorityOf(t))+pill+kind+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div></article>';
+}
+function boardTasks() {
+  const term=boardQuery.trim().toLowerCase(), since=Date.now()/1000-BOARD_DAYS*86400, events=lastEvents();
+  const project=state.projects.some(p=>p.name===boardProject)?boardProject:"";
+  const when=t=>events.get(String(t.id))||Number(t.created||0);
+  const found=new Map(boardColumns.map(c=>[c.id,[]]));
+  for (const t of state.tasks) {
+    const column=columnOf(t);
+    if (!column || !inProject(project,t.project) || instanceFilter && t.owner!==instanceFilter) continue;
+    if (column.id==="done" && when(t)<since) continue;
+    if (term && ![t.title,t.body,t.kind,...taskContext(t).map(([,v])=>v)].some(v=>plain(v).toLowerCase().includes(term))) continue;
+    found.get(column.id).push(t);
+  }
+  for (const [id,list] of found) list.sort(id==="done"?(a,b)=>when(b)-when(a):(a,b)=>priorityOf(a)-priorityOf(b) || Number(a.created||0)-Number(b.created||0));
+  return found;
+}
+const boardSkeleton='<div class="board-page"><div id="board-filters"></div><div class="board" id="board">'+boardColumns.map(c=>
+  '<section class="board-column" data-column="'+c.id+'" aria-label="'+c.label+'"><header id="board-head-'+c.id+'"></header><div class="board-cards" id="board-cards-'+c.id+'"></div></section>').join("")+'</div></div>';
+function renderBoard() {
+  if (draggedTask!=null) return; // Replacing the card would cancel the drag.
+  const filters=$("#board-filters");
+  if (!filters.contains(document.activeElement)) setIfChanged(filters,'<div class="filters board-filters">'+searchInput("board-search",boardQuery,"Search tickets")+
+    projectSelect("board-project",state.projects.some(p=>p.name===boardProject)?boardProject:"")+instanceSelect().replace("task-instance","board-instance")+'</div>');
+  const declined=state.tasks.filter(t=>t.status==="skipped" && t.declined).length;
+  for (const [id,list] of boardTasks()) {
+    const column=boardColumns.find(c=>c.id===id);
+    setIfChanged($("#board-head-"+id),stageMark(id)+'<h2>'+column.label+'</h2><span class="board-count">'+list.length+'</span>'+
+      (id==="todo"?'<button type="button" class="iconbtn plain" data-action="task" aria-label="New task" title="New task">'+icon("add",15)+'</button>':""));
+    const more=list.length>BOARD_LIMIT?'<p class="board-more">'+(list.length-BOARD_LIMIT)+' more. '+link("Open the list","tasks")+'</p>':"";
+    const left=id==="backlog" && declined?'<button type="button" class="board-more" data-action="filter" data-filter="inactive">'+declined+' not promoted</button>':"";
+    const none=id==="backlog" && !state.connections.length?'<p class="board-empty">Connect an account and its activity lands here.<br>'+link("Connect an account","connections")+'</p>':'<p class="board-empty">'+(boardQuery||boardProject||instanceFilter?"No matching tickets.":column.empty)+'</p>';
+    setIfChanged($("#board-cards-"+id),(list.length?list.slice(0,BOARD_LIMIT).map(boardCard).join(""):none)+more+left);
+  }
+}
+// What dropping a ticket on a column does. Null means the user cannot move it there; no drop approves or sends.
+function boardMove(t,column) {
+  if (!t || columnOf(t)?.id===column) return null;
+  if (column==="todo" && unpromoted(t)) return "promote";
+  if (column==="todo" && ["reviewing","review","question","failed"].includes(t.status)) return "feedback";
+  if (column==="done" && taskActionNames(t).includes("close_task")) return "close_task";
+  return null;
+}
+function endDrag() {
+  draggedTask=null;
+  document.querySelectorAll(".board-column,.board-card").forEach(el=>el.classList.remove("can-drop","drop-here","dragging"));
+}
+document.addEventListener("dragstart",event=>{
+  const card=event.target.closest?.(".board-card");
+  if (!card) return;
+  draggedTask=card.dataset.card; event.dataTransfer.effectAllowed="move"; event.dataTransfer.setData("text/plain",draggedTask);
+  card.classList.add("dragging");
+  const t=findTask(draggedTask);
+  for (const el of document.querySelectorAll(".board-column")) el.classList.toggle("can-drop",!!boardMove(t,el.dataset.column));
+});
+document.addEventListener("dragover",event=>{
+  const column=draggedTask!=null && event.target.closest?.(".board-column");
+  document.querySelectorAll(".drop-here").forEach(el=>{ if (el!==column) el.classList.remove("drop-here"); });
+  if (!column) return;
+  event.preventDefault(); // Accept every column, so a refused drop can say why.
+  if (column.classList.contains("can-drop")) column.classList.add("drop-here");
+});
+document.addEventListener("drop",event=>{
+  const column=draggedTask!=null && event.target.closest?.(".board-column");
+  if (!column) return;
+  event.preventDefault();
+  const t=findTask(draggedTask), move=boardMove(t,column.dataset.column), same=t && columnOf(t)?.id===column.dataset.column;
+  endDrag();
+  if (move) handleAction({dataset:{action:move,id:String(t.id)}});
+  else if (!same) notify(t?.status==="review" && column.dataset.column==="progress"?"Open the ticket to approve its exact version.":"Agents move tickets there. You can promote, send back or close them.");
+  renderBoard();
+});
+document.addEventListener("dragend",()=>{ if (draggedTask!=null) { endDrag(); if (activeView==="board") renderBoard(); } });
 // Inbox view. See docs/specs/dashboard.md#inbox-view.
 let inboxFilter="all", selectedTask=null, detailTab="activity", inboxNarrowOpen=false;
 let inboxProject=localStorage.getItem("inbox-project")||"", inboxSort=localStorage.getItem("inbox-sort")||"priority", autoGroup=localStorage.getItem("inbox-autogroup")!=="off";
@@ -1062,7 +1219,7 @@ function inboxDetail(t) {
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
   const proposal=t.status==="review" || present(t.draft) && t.status!=="done" ? proposalPreview(t) : "";
   return top+'<h2 class="detail-title">'+esc(t.title)+'</h2><div class="detail-status">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    inboxCallout(t)+inboxActions(t)+proposal+
+    inboxCallout(t)+inboxActions(t)+reviewNotes(t)+proposal+
     '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
 }
@@ -1121,13 +1278,13 @@ async function retryGroup(key) {
   notify(done===members.length?done+" tasks queued for retry.":done+" of "+members.length+" tasks queued. Retry the rest one by one.");
   await refresh();
 }
-const pages = {inbox:()=>inboxSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
+const pages = {board:()=>boardSkeleton,inbox:()=>inboxSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
 function closeMenu() {
   document.body.classList.remove("menu-open"); $("#scrim").hidden=true;
   $(".menu-toggle")?.setAttribute("aria-expanded","false");
 }
 function render() {
-  const [key,params] = location.hash.slice(1).split("?"), view = Object.hasOwn(pages,key)?key:"inbox";
+  const [key,params] = location.hash.slice(1).split("?"), view = Object.hasOwn(pages,key)?key:"board";
   const scoped = view==="activity" ? new URLSearchParams(params).get("connection") || "" : "";
   if (activityConnection!==scoped) {
     activityConnection=scoped; activityProject=""; activityQuery=""; activeView="";
@@ -1138,14 +1295,17 @@ function render() {
   if (activeView===view && $("#main").contains(document.activeElement) && ["INPUT","SELECT"].includes(document.activeElement.tagName)) {
     if (view==="tasks") { setIfChanged($("#task-list"),taskList()); return; }
     if (view==="activity") { setIfChanged($("#activity-list"),activityList()); return; }
+    if (view==="board") { renderBoard(); return; }
     if (view==="inbox") { renderInbox(); return; }
     if (view==="overview") { renderOverview(); return; }
     if (view==="settings" && document.activeElement.name==="set-slots") return;
     if (view==="setup") { const p=$("#vps-progress"); if (p && !p.contains(document.activeElement)) setIfChanged(p,vpsProgress()); return; }
   }
+  if (activeView===view && view==="board") { renderBoard(); return; }
   if (activeView===view && view==="inbox") { renderInbox(); return; }
   if (activeView===view && view==="overview" && $("#ov-top")) { renderOverview(); return; }
   activeView=view; setIfChanged($("#main"),pages[view]());
+  if (view==="board") renderBoard();
   if (view==="inbox") renderInbox();
   if (view==="overview") renderOverview();
   if (view==="settings") void loadAgents();
@@ -1367,9 +1527,9 @@ function detailTask(t) {
     return button(label,action,glyph,["answer","folder-access"].includes(action)?"primary":"secondary",id);
   }).join("")+runOn(t);
   const tabs = [
-    ["actions","Actions",'<div class="detail-actions">'+status(t.status)+actions+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"))+'</div>'+
+    ["actions","Actions",'<div class="detail-actions">'+status(t.status)+priorityPicker(t)+actions+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"))+'</div>'+
       (present(t.question)?group("Agent question",'<div class="markdown-body">'+taskMarkdown.render(t.question)+'</div>'+
-        (t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"")+answerChoices(t,true)):"")+actionPreview+results+recovery],
+        (t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"")+answerChoices(t,true)):"")+reviewNotes(t)+actionPreview+results+recovery],
     ["context","Why it surfaced & context",context],
     ["activity","Task activity",(activity.length?timeline(activity):"")+history || empty("No activity recorded yet.")]
   ];
@@ -1635,10 +1795,11 @@ function handleAction(el) {
         "Save ignore list",{},"Work pauses for these repositories, projects and their subprojects. Removing an entry lets work resume.");
       return;
     }
+    case "promote": void mutate({op:action,id},"Moved to Todo."); return;
     case "self_check": void mutate({op:action},"App checks queued."); return;
     case "connect_app_repo": void mutate({op:action},"App repository connected."); return;
     case "app_finding": openForm(action,"Report an app finding",input("title","Issue title",{required:true})+input("body","Observed behavior and steps to reproduce",{type:"textarea",required:true}),"Track finding",{},"This finding will enter Tasks for the MeMyselfAI repository."); return;
-    case "task": openForm("task","New task",input("title","Task title",{required:true,placeholder:"What needs doing?"})+projectField(selectedProject)+input("body","Instructions",{type:"textarea",placeholder:"Add context and describe the outcome you need."}),"Create task"); return;
+    case "task": openForm("task","New task",input("title","Task title",{required:true,placeholder:"What needs doing?"})+projectField(selectedProject)+selectField("priority","Priority",priorityChoices,3)+input("body","Instructions",{type:"textarea",placeholder:"Add context and describe the outcome you need."}),"Create task"); return;
     case "project": {
       const p=state.projects.find(x=>x.name===project);
       openForm("project",p?"Edit project":"Add project",input("name","Project name",{value:p?.name,required:true,readonly:!!p})+parentField(p)+repositoryFields(p?.repos),"Save project",{project});
@@ -1803,6 +1964,7 @@ document.addEventListener("input",event=>{
   if (el.id==="vps-host") hostDraft=el.value;
   if (el.id==="chat-text") chatDraft=el.value;
   if (el.id==="instruct-text") inboxDrafts.set(el.form.dataset.id,el.value);
+  if (el.id==="board-search") {boardQuery=el.value;renderBoard();}
   if (el.id==="task-search") {query=el.value;setIfChanged($("#task-list"),taskList());}
   if (el.id==="activity-search") {activityQuery=el.value;setIfChanged($("#activity-list"),activityList());}
   if (el.closest("#editor")) rememberForm();
@@ -1814,6 +1976,9 @@ document.addEventListener("change",event=>{
     const fields=event.target.form.elements;
     for (const [key,value] of Object.entries({imap_host:imap,imap_port:"993",smtp_host:smtp,smtp_port:port})) fields.namedItem("cfg."+key).value=value;
   }
+  if (event.target.id==="board-project") {boardProject=event.target.value;localStorage.setItem("board-project",boardProject);renderBoard();}
+  if (event.target.id==="board-instance") {instanceFilter=event.target.value;renderBoard();}
+  if (event.target.dataset.priorityFor) {void setPriority(event.target.dataset.priorityFor,Number(event.target.value));return;}
   if (event.target.id==="auto-group") {autoGroup=event.target.checked;localStorage.setItem("inbox-autogroup",autoGroup?"on":"off");renderInbox();}
   if (event.target.id==="inbox-project") {inboxProject=event.target.value;localStorage.setItem("inbox-project",inboxProject);selectedTask=null;inboxNarrowOpen=false;renderInbox();}
   if (event.target.id==="inbox-sort") {inboxSort=event.target.value;localStorage.setItem("inbox-sort",inboxSort);renderInbox();}
@@ -1835,7 +2000,8 @@ function settingChanged(el) {
   if (key==="subscription") payload.orchestrator_subscription=value;
   if (key==="preference") payload.preference=value;
   if (key==="slots") payload.slots=Number(value||0);
-  const said={dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved."}[key];
+  if (key==="agent-review") payload.agent_review=el.checked;
+  const said={dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved.","agent-review":el.checked?"Agents now review finished work.":"Agent review off. Finished work goes straight on."}[key];
   void mutate(payload,said).then(()=>{
     $("#main").rendered=null; render(); // Puts a control back to the saved value if the save failed.
     if (key==="provider"||key==="subscription") { agentsChecked=0; void loadAgents(true); }
@@ -1858,6 +2024,7 @@ document.addEventListener("submit",event=>{
   let payload={op,...fields};
   if (ctx.id!=null) payload.id=ctx.id;
   if (op==="answer") payload.version=ctx.version;
+  if (op==="task") payload.priority=Number(fields.priority);
   if (op==="set_exclusion") payload={op,scope:ctx.scope,value:ctx.value,ignored:ctx.ignored};
   if (op==="ignorelist") payload={op,projects:new FormData(form).getAll("ignored_project"),repositories:fields.repositories.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)};
   if (op==="project") {delete payload.repo;payload.repos=new FormData(form).getAll("repo").map(p=>p.trim()).filter(Boolean);}
