@@ -1,6 +1,6 @@
 # Ticket board
 
-**Status** — Implemented, except where [Not implemented](#not-implemented) says otherwise. Covers [US-40](../user-stories.md). It replaces the board planned in [inbox, focus card and board](inbox-experience.md#board). The flow is inspired by [OpenAI Symphony](https://github.com/openai/symphony), which runs one coding agent per Linear ticket. No code is copied from it.
+**Status** — Implemented, except where [Not implemented](#not-implemented) says otherwise. Covers [US-48](../user-stories.md). It replaces the board planned in [inbox, focus card and board](inbox-experience.md#board). The flow is inspired by [OpenAI Symphony](https://github.com/openai/symphony), which runs one coding agent per Linear ticket. No code is copied from it.
 
 ## Intent
 
@@ -51,23 +51,18 @@ Tickets that are closed, dismissed, ignored or not promoted are off the board. T
 
 ## Priority
 
-| Value | Name |
-| --- | --- |
-| 1 | Urgent |
-| 2 | High |
-| 3 | Medium, also used when none is set |
-| 4 | Low |
+Priorities are Urgent, High, Medium and Low. A ticket without one counts as Medium. They are the tags defined in the [inbox spec](inbox-experience.md#priority), with one order for the inbox, the board and the queue.
 
-- When an agent slot frees up, the app starts waiting agent reviews first, because they finish started work. Then it starts the highest-priority Todo ticket, oldest first within a priority. The slot limit is unchanged.
+- When an agent slot frees up, the app starts waiting agent reviews first, because they finish started work. Then it follows the inbox order: urgent by the user, the user's project order, the priority, answered tickets, the oldest. The slot limit is unchanged.
 - The inspector sets the first priority. The orchestrator can change it on tickets in Backlog and Todo with `prioritize_task`, and each sweep asks it to rank Todo.
-- A priority the user sets wins. Agents cannot change it afterwards.
+- A priority the user sets wins. Agents cannot change it afterwards. An agent's Urgent orders the queue but does not put a row under Urgent in the inbox.
 - Changing a priority never invalidates a proposal or interrupts a running agent.
 
 ## Agent review
 
 When a task agent finishes with a proposal or a local result, the ticket goes to `reviewing`. A fresh **reviewer** agent, not the one that did the work, gets the request, the source item, the proposal or result, the changed files, the commands the app recorded, and earlier review rounds. It cannot edit, send or run anything. It answers `pass` or `changes`, with a summary and a list of required changes.
 
-- **Pass.** A proposal goes to Human review. In live mode, the normal [delivery rules](delegation-and-style.md) decide whether it is sent without the user. A local result goes to Done.
+- **Pass.** A proposal goes to Human review. In live mode, the normal [delivery rules](delegation-and-style.md) decide whether it is sent without the user. A local result goes to Done, and waits in the inbox as an unread result.
 - **Changes requested.** The ticket goes back to Todo with the list in `required_changes`. The earlier proposal or result is kept in `previous_attempt`, and the task keeps its worktree and edits. A new agent continues from there, and the next review checks the list.
 - **Limit.** After three reviews that request changes in a row, the ticket goes to the user. A proposal goes to Human review with the open points shown. A result becomes a failure that lists them.
 - **Reviewer unavailable.** A failed review is retried twice, a minute apart. Then the ticket moves on, marked as not reviewed.
@@ -82,8 +77,9 @@ Agent review never replaces the [dry-mode contract](task-workflow.md). It can on
 
 - The board is the first page of the app. Columns scroll sideways when they do not fit. Each has a status mark, a name and a count.
 - A card shows the source and place, the title, the priority, and one line on what is happening: an agent at work, the reviewer's summary, or what the user must do. **Changes requested** marks a returned ticket.
-- Within a column, cards sort by priority, then oldest first. Done sorts newest first.
-- Clicking a card opens the task's details, with its reviews and the changes requested.
+- Within a column, cards follow the inbox order. Done sorts newest first. A card put off until later stays in Human review and says until when.
+- Clicking a card that needs the user opens its focus card in the inbox. Any other card opens the task's details. Both show the reviews, the changes requested and the log.
+- **B** switches between the board and the inbox. ← → move between columns, **J** and **K** within one, and **↵** opens the selected card.
 - Filters: search, project, and instance when paired.
 - Dragging a card moves it only where the user has authority:
 
@@ -107,7 +103,16 @@ Each ticket has a **Log**, so the user can find out what went wrong without read
 - Long entries show one line and open to the full text. **Problems** shows only failures, refusals, failed commands and requested changes, with a count. **Copy log** copies the whole log as text.
 - A failed ticket has a **View log** button beside its other actions.
 - The log updates while it is open, and open entries stay open.
-- It is the existing activity history, so older tickets have one too, and paired instances share it. It does not contain the full prompt given to an agent.
+- It is the existing activity history, so older tickets have one too, and paired instances share it. It shows the latest 500 entries.
+
+### Saved instructions
+
+Each agent run on a ticket keeps the exact text the agent received: its role instructions, the rules, the ticket, the source messages and the files supplied. When a run continues after a command, the last text is kept, because it repeats the earlier ones.
+
+- **Show full instructions** on the "started" entry loads and shows it, with **Copy instructions**. **Copy log** leaves it out.
+- It is stored compressed on the instance that ran the agent and is never synced, because it contains the user's messages. Another instance says where it is instead.
+- The newest 20 runs per ticket are kept, for at most 30 days.
+- Runs from before this feature have none.
 
 ## Several instances
 
@@ -131,9 +136,9 @@ Verified in `tests/test_board.py` unless noted.
 - `dispatch_task` promotes backlog and declined tickets once, and counts them against the limit.
 - A failing CLI leaves an "Agent failed" entry on the ticket with the CLI's output and no credential. A successful app tool call, a refused one, and a run stopped by a change to the ticket each leave an entry. The `tests/test_worker.py` suite covers the captured output.
 - Requested changes appear in the log in full.
+- The saved instructions equal what the CLI receives. The 21st-newest run's and those older than 30 days are removed. Another instance's are reported as not here (`tests/test_http.py`).
 - Checked by hand in a browser with fixture data: the log's order, Problems, opening an entry, Copy log and View log; columns, cards, filters, each drag, a narrow window.
 
 ## Not implemented
 
 - Editing the columns, and moving tickets to Linear or reading them from it.
-- Keyboard movement between columns, compose from a list, and snoozing, which remain planned in [inbox, focus card and board](inbox-experience.md).

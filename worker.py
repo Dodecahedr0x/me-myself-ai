@@ -101,6 +101,14 @@ class AgentTimeout(WorkerError):
     """A local inference process exceeded its preparation deadline."""
 
 
+class CommandBudgetSpent(WorkerError):
+    """A task agent asked to run something after its wrap-up turn. Carries the results it already has."""
+
+    def __init__(self, message, results):
+        super().__init__(message)
+        self.results = results
+
+
 INSTRUCTIONS = {
     "suggestions": """Look for concrete, unfinished work the user could do next, using recent activity
 across sources. Correlate signals only when the supplied facts connect them. An app name or a file edit
@@ -129,8 +137,9 @@ are an array of {title, due} with due in Unix seconds. Ask if timing is unclear.
 needs a checkout and task.worktree is empty, return kind coding so the app can prepare it.
 registered_checkout identifies a matching project registration. When task.worktree is set,
 the checkout is already linked. The files field is a bounded selection of its contents.
-When a file is missing, use available_paths to name its relative path. The app can supply
-another selection. omitted_files explains why a named file could not be supplied. A
+When a file is missing, list its relative path from available_paths in read_files and the app
+supplies one more selection before your question reaches the user. Leave read_files empty when no file is needed:
+naming a file in text does not request it. omitted_files explains why a named file could not be supplied. A
 file budget, excluded path or unavailable command is a worker limit. For those cases,
 identify the exact remaining step instead of requesting a new checkout or credentials.
 Use parent_task for the original request and answers. Use completed sibling and child
@@ -149,13 +158,20 @@ The command already receives a clean environment without account credentials. Ke
 TMPDIR and Git settings when running fixtures. Network connections are disabled. Report observed
 test failures and exit codes as results when the request is to run tests. Use files for deliverable edits.
 A prior request for the user to run a command can be resolved by running it yourself.
+When command_budget_exhausted is set, no more run or setup outcomes are accepted: finish now with
+done, draft or question from command_results, listing any check you could not complete in unverified.
+Do not rerun a command whose result is already in command_results; change it or move on.
+task.earlier_command_results holds commands an earlier attempt at this task already ran, with their
+output: use them as evidence instead of running the same commands again.
 When setup_steps_remaining is positive and a command needs a missing toolchain or dependencies, use
 outcome setup with text "install go", "install rust", "install c" (a C/C++ compiler and linker, also
 needed when Rust reports linker `cc` not found), "fetch go <folder>", "fetch rust <folder>" or
 "fetch npm <folder>", where folder is relative to the worktree and holds the manifest. The app installs
 official toolchains and downloads dependencies with network for you; then run the command. Setup
 results arrive in command_results. Do not ask the user to install a toolchain the app can install.
-Never ask the user to run a build or test, or whether one passed. Run it yourself when this machine can
+Never ask the user to run a build or test, or whether one passed. Never ask them to try a change by
+hand, such as clicking through it in the running app, before it is published or merged; that is an unverified
+check. Run it yourself when this machine can
 (platform says which machine this is). When it needs another kind of machine, such as a macOS app build
 on Linux, set needs_platform to "macos" or "linux" and the app moves the task to a paired instance of
 that kind, where you run it. When verification_unavailable is set, no such instance is reachable: list
@@ -163,7 +179,22 @@ each check left undone in unverified and carry on with done or draft. The app re
 task and in its pull request. A check that is not possible is a note, never a reason to stop.
 When task.required_changes is set, a reviewer returned earlier work. task.previous_attempt holds that
 proposal or result, task.reviews holds the review rounds, and the worktree still has the earlier edits.
-Continue from there and make every required change. Keep the review itself out of the deliverable text.""",
+Continue from there and make every required change. Keep the review itself out of the deliverable text.
+Never ask the user about state the app records or can look up: which pull request or branch holds a
+fix, whether it is open, linked or merged, which instance has the work, or a task's status. issue_fixes
+gives, for each GitHub issue the task names, its state, the pull requests GitHub links to it and the
+app's own tasks for it on every paired instance with their branch, pull request and unpublished changes.
+Decide from that. No fix in the evidence means there is none yet: do the work, or finish and say what
+you found and what you left alone. A lookup in missing_context is a note in unverified, not a question.
+state_question means you asked such a question; answer it yourself from the evidence.
+
+The user reads your result in an inbox, one row at a time. Follow the message rules in the
+task-interaction skill. ask is line one of the row: what the user must decide or know, under 110
+characters, plain words, no file names, written last so it matches your options. summary is what you
+did and found in plain sentences, at most about 200 words, one idea per sentence, no headings. options
+are up to four next steps the user could send back to you, each {label, detail, recommended}, with
+exactly one recommended. An option only resumes this task with that instruction; approving a send and
+closing the task are added by the app, so never offer them yourself.""",
     "review": """You review work another agent finished, before the user sees it or it takes effect. You did
 not do this work. Judge only whether it does what task.title, task.body and event ask, using the supplied
 facts. proposal is the exact text or change that would leave the machine. result is the agent's own
@@ -188,12 +219,15 @@ Use the supplied global_scope for general work or when the evidence is ambiguous
 particular task. Include optional deadline (Unix seconds) for an explicit future deadline for the user, only when its date, time and timezone are supported by the evidence. Cite specific evidence in reason, including for skips. due is Unix seconds.
 Only infer standing style from the user's own words, excluding quotes and generated drafts.
 Each item is a ticket in the user's backlog. relevant promotes it to their todo list, so set it only when
-there is something for the user or their agents to do. Always set priority for a relevant item: 1 urgent
-(someone is blocked now, an outage, or due within a day), 2 high (due within days, or an important person
-or customer is waiting), 3 medium (ordinary work), 4 low (useful, but nothing suffers if it waits).""",
+there is something for the user or their agents to do. Always set priority for a relevant item: urgent
+(someone is blocked now, an outage, or due within a day), high (due within days, or an important person
+or customer is waiting), medium (ordinary work), low (useful, but nothing suffers if it waits).""",
     "decision": """Use the task-interaction skill and supplied evidence to present the decision.
 Return question, context, choices and the precise decision kind. In dry mode, or if authority or evidence is insufficient, omit answer.
-An independently authorized answer must be supported by the supplied rules and facts.""",
+An independently authorized answer must be supported by the supplied rules and facts.
+Set awaits_evidence true only when a result from a step this task started, or an answer on its parent task, could settle
+the question without the user. Leave it false for the user's judgement, preferences, authority, credentials, or checks
+only they can make.""",
     "improvement": """Examine the missed-work report and reviewed examples. Return {body:string,
 reason:string} with the complete revised discovery Markdown preserving useful existing
 instructions, and a reason grounded in evidence. Keep ownership checks and distinguish actual
@@ -253,8 +287,12 @@ _SCHEMAS = {
         complete_after_send=_BOOL,
         next_step=_TEXT,
         independent_steps=_array(_object("title body", title=_TEXT, body=_TEXT)),
+        read_files=_array(_TEXT),
         needs_platform={"type": "string", "enum": ["macos", "linux"]},
         unverified=_array(_TEXT),
+        ask=_TEXT,
+        summary=_TEXT,
+        options=_array(_object("label detail recommended", label=_TEXT, detail=_TEXT, recommended=_BOOL)),
     ),
     "discovery": _object(
         "relevant title reason kind owned commitments",
@@ -265,14 +303,15 @@ _SCHEMAS = {
         kind=_TEXT,
         owned=_BOOL,
         deadline={"type": "number"},
-        priority={"type": "integer", "enum": [1, 2, 3, 4]},
+        priority={"type": "string", "enum": ["urgent", "high", "medium", "low"]},
         commitments=_PROMISES,
         style=_TEXT,
     ),
     "review": _object("verdict summary changes", verdict={"type": "string", "enum": ["pass", "changes"]},
                       summary=_TEXT, changes=_array(_TEXT)),
     "decision": _object("question context choices", question=_TEXT, context=_TEXT,
-                        choices=_array(_object("label detail", label=_TEXT, detail=_TEXT)), kind=_TEXT, answer=_TEXT),
+                        choices=_array(_object("label detail recommended", label=_TEXT, detail=_TEXT, recommended=_BOOL)),
+                        kind=_TEXT, answer=_TEXT, awaits_evidence=_BOOL),
     "improvement": _object("body reason", body=_TEXT, reason=_TEXT),
     "style": _object("body", body=_TEXT, question=_TEXT),
 }
@@ -443,6 +482,7 @@ def _validate(role, result):
             raise WorkerError("The reviewer asked for changes without naming any.")
     elif role == "decision":
         original = _string(result.get("question"), "question").strip()
+        result["awaits_evidence"] = result.get("awaits_evidence") is True
         context = _string(result.get("context"), "context", empty=True)
         line = original.splitlines()[0].strip()
         result["question"] = line if len(line) <= 120 else line[:119].rsplit(" ", 1)[0] + "…"
@@ -458,7 +498,8 @@ def _validate(role, result):
             label = _string(choice.get("label"), "choice label").strip()
             detail = _string(choice.get("detail"), "choice detail").strip()
             if len(label) <= 32 and len(label.splitlines()) == 1 and label.casefold() not in seen:
-                choices.append(dict(label=label, detail=detail))
+                picked = choice.get("recommended") is True and not any(c.get("recommended") for c in choices)
+                choices.append(dict(label=label, detail=detail, **({"recommended": True} if picked else {})))
                 seen.add(label.casefold())
             if len(choices) == 3:
                 break
@@ -489,7 +530,7 @@ def _validate(role, result):
             _string(result.get("reason"), "reason")
             if any(type(result.get(k)) is not bool for k in ("owned", "relevant")):
                 raise WorkerError("Invalid discovery result.")
-            if result.get("priority") not in (None, 1, 2, 3, 4):
+            if result.get("priority") not in (None, "urgent", "high", "medium", "low"):
                 raise WorkerError("Invalid priority.")
         else:
             if result.get("outcome") not in ("done", "draft", "question", "skip", "run", "setup"):
@@ -521,6 +562,12 @@ def _validate(role, result):
                 _string(item, "unverified item", limit=1000)
             if "next_step" in result:
                 _string(result["next_step"], "next_step", empty=True)
+            if "read_files" in result:
+                wanted = result["read_files"]
+                if not isinstance(wanted, list) or len(wanted) > MAX_FILES:
+                    raise WorkerError("Invalid read_files list.")
+                for path in wanted:
+                    _string(path, "read_files path", limit=512)
             if "independent_steps" in result:
                 steps = result["independent_steps"]
                 if not isinstance(steps, list) or len(steps) > 6:
@@ -530,7 +577,34 @@ def _validate(role, result):
                         raise WorkerError("Invalid independent task.")
                     _string(step.get("title"), "independent task title", limit=300)
                     _string(step.get("body"), "independent task body", limit=16000)
+            _presentation(result)
     return result
+
+
+def _presentation(result):
+    """The row's line one, summary and options. Bounded here; the app adds approve and close itself."""
+    if "ask" in result:
+        line = next((s.strip() for s in _string(result["ask"], "ask", empty=True).splitlines() if s.strip()), "")
+        result["ask"] = line if len(line) <= 110 else line[:109].rsplit(" ", 1)[0] + "…"
+    if "summary" in result:
+        result["summary"] = _string(result["summary"], "summary", empty=True).strip()[:2400]
+    if "options" in result:
+        if not isinstance(result["options"], list):
+            raise WorkerError("Invalid options.")
+        options, seen = [], set()
+        for o in result["options"]:
+            if not isinstance(o, dict):
+                raise WorkerError("Invalid option.")
+            label = _string(o.get("label"), "option label").strip()
+            detail = _string(o.get("detail", ""), "option detail", empty=True, limit=1000).strip()
+            if len(label) > 80 or len(label.splitlines()) != 1 or label.casefold() in seen:
+                continue
+            seen.add(label.casefold())
+            options.append(dict(label=label, detail=detail,
+                                recommended=o.get("recommended") is True and not any(x["recommended"] for x in options)))
+            if len(options) == 4:
+                break
+        result["options"] = options
 
 
 def _executable(provider):
@@ -563,7 +637,9 @@ MCP_NAME = "memyselfai"
 MCP_GUIDE = """The memyselfai tools read this task's own thread and record progress. To send a reply,
 call the send tool for this source with the exact text; the app decides whether the user must review it
 first and returns pending_review, sent, rejected or uncertain. Never resend after uncertain. Still return
-the JSON object at the end, with outcome draft and the same text if you submitted a reply."""
+the JSON object at the end, with outcome draft and the same text if you submitted a reply. To file a new
+GitHub issue your work turned up, call create_issue with its exact title and body instead of asking the user
+where to put it; the app knows the allowed repositories and the account."""
 
 
 def _mcp_files(mcp, directory):
@@ -728,12 +804,8 @@ def _output_tail(file, env, limit=2048):
     return _SECRET.sub("[removed]", text).strip()[-limit:]
 
 
-def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=None, mcp=None) -> dict:
-    if role not in INSTRUCTIONS or not isinstance(payload, dict):
-        raise WorkerError("Unknown agent role or invalid task context.")
-    binary = _executable(provider)
-    if not binary:
-        raise WorkerError(f"The {provider} CLI is missing. Install it or select another CLI in Settings.")
+def build_prompt(role, payload, workdir=None, mcp=None) -> bytes:
+    """The exact text a CLI receives on standard input."""
     skill = ""
     if role in {"task", "decision"}:
         skill = (Path(__file__).parent / "skills/task-interaction/SKILL.md").read_text(encoding="utf-8")
@@ -751,6 +823,16 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
         raise WorkerError("Task context could not be encoded as JSON.") from exc
     if len(prompt) > MAX_INPUT:
         raise WorkerError("Task context exceeds the worker input limit.")
+    return prompt
+
+
+def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=None, mcp=None) -> dict:
+    if role not in INSTRUCTIONS or not isinstance(payload, dict):
+        raise WorkerError("Unknown agent role or invalid task context.")
+    binary = _executable(provider)
+    if not binary:
+        raise WorkerError(f"The {provider} CLI is missing. Install it or select another CLI in Settings.")
+    prompt = build_prompt(role, payload, workdir, mcp)
     printed = []
 
     def failed(error):
@@ -1168,6 +1250,142 @@ def prepare_worktree(repo, root, task_id, *, base=None, pull=None, token=None) -
     return path
 
 
+def _succeeds(repo, *args):
+    try:
+        _git(repo, *args)
+    except WorkerError:
+        return False
+    return True
+
+
+def worktree_head(path):
+    return os.fsdecode(_git(_check_worktree(path), "rev-parse", "HEAD")).strip()
+
+
+def _blob(path, rev, name):
+    """The UTF-8 text of a regular file at a revision, or None when the revision has no such file."""
+    entry = _git(path, "ls-tree", "-z", rev, "--", name).rstrip(b"\0")
+    if not entry:
+        return None
+    if entry.split()[0] not in (b"100644", b"100755"):
+        raise WorkerError(f"{name} is not a regular file at {rev[:12]}.")
+    try:
+        return _git(path, "cat-file", "blob", f"{rev}:{name}").decode("utf-8")
+    except UnicodeError:
+        raise WorkerError(f"{name} is not UTF-8 text at {rev[:12]}.") from None
+
+
+def _merge_text(ours, base, theirs):
+    """Three-way merge of one file's full text. Returns the text and whether it conflicts."""
+    if theirs == base or ours == theirs:
+        return ours, False
+    if ours == base:
+        return theirs, False
+    if theirs is None:  # removed by the newer commits while the task edited it
+        return ours, True
+    with tempfile.TemporaryDirectory() as folder:
+        names = []
+        for label, text in (("ours", ours), ("base", base or ""), ("theirs", theirs)):
+            Path(folder, label).write_text(text, encoding="utf-8")
+            names.append(str(Path(folder, label)))
+        try:
+            proc = subprocess.run(["git", "merge-file", "-p", "-L", "task edits", "-L", "previous base",
+                                   "-L", "default branch", *names], capture_output=True, timeout=60,
+                                  stdin=subprocess.DEVNULL, env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
+                                                                 "GIT_CONFIG_GLOBAL": os.devnull})
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise WorkerError("Git could not merge the task's edits onto the new default branch.") from exc
+    if not 0 <= proc.returncode < 128:
+        raise WorkerError("Git could not merge the task's edits onto the new default branch.")
+    try:
+        return proc.stdout.decode("utf-8"), proc.returncode > 0
+    except UnicodeError:
+        raise WorkerError("The merged text is not UTF-8.") from None
+
+
+def _replace_file(parent, name, content, mode):
+    tmp = ".memyselfai-" + uuid.uuid4().hex
+    fd = os.open(tmp, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(content.encode("utf-8"))
+            os.fchmod(fd, mode if mode is not None else 0o644)
+        os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+
+
+def _snapshot(path, base, changes):
+    """Keep the saved edits as a commit on their base, one ref per base, for recovery."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder, "index"))}
+        _git(path, "read-tree", base, env=env)
+        for index, edit in enumerate(changes):
+            blob_file = Path(folder, str(index))
+            blob_file.write_text(edit["content"], encoding="utf-8")
+            blob = os.fsdecode(_git(path, "hash-object", "-w", str(blob_file))).strip()
+            _git(path, "update-index", "--add", "--cacheinfo", f"100644,{blob},{edit['path']}", env=env)
+        tree = os.fsdecode(_git(path, "write-tree", env=env)).strip()
+    commit = os.fsdecode(_git(path, "commit-tree", tree, "-p", base, "-m", "MeMyselfAI task edits")).strip()
+    _git(path, "update-ref", "refs/memyselfai/before-refresh/" + base, commit)
+
+
+def refresh_worktree(path, source, changes, base=None, token=None, fetch=True):
+    """Move a task clone's saved edits onto the default branch's current head. See "Resuming after the default
+    branch advances" in task-execution.md.
+
+    The saved full-text changes and the base they were written against are the source of truth, so an interrupted
+    refresh is simply redone: a clone whose HEAD left the recorded base is moved again, even without a fetch.
+    Returns None when nothing changes, else the new start, the previous base, every saved change merged onto the
+    new start (overlapping ones with Git conflict markers) and the overlapping paths."""
+    path = _check_worktree(path)
+    head = os.fsdecode(_git(path, "rev-parse", "HEAD")).strip()
+    base = base or head
+    new, described = head, ""
+    if fetch:
+        target, described = _start_point(path, check_checkout_root(source), None, token)
+        if target != "HEAD":
+            try:
+                fetched = os.fsdecode(_git(path, "rev-parse", target + "^{commit}")).strip()
+            finally:
+                _git(path, "update-ref", "-d", target)
+            # An older copy, as a folder that has not fetched yet, never moves the clone back.
+            if not _succeeds(path, "merge-base", "--is-ancestor", fetched, head):
+                new = fetched
+            else:
+                described = ""
+        else:
+            described = ""
+    if new != base and _succeeds(path, "merge-base", "--is-ancestor", new, base):
+        new = base
+    if new == base == head:
+        return None
+    _snapshot(path, base, changes)
+    merged, conflicts = [], []
+    for edit in changes:
+        text, conflicted = _merge_text(edit["content"], _blob(path, base, edit["path"]),
+                                       _blob(path, new, edit["path"]))
+        merged.append(dict(path=edit["path"], content=text))
+        if conflicted:
+            conflicts.append(edit["path"])
+    branch = os.fsdecode(_git(path, "branch", "--show-current")).strip()
+    # Only the saved changes are carried over; untracked scratch files stay where they are.
+    _git(path, "checkout", "-q", "-f", "-B", branch, new)
+    for edit in merged:
+        parts = _parts(edit["path"])
+        try:
+            with _parent_fd(path, parts, create=True) as parent:
+                _replace_file(parent, parts[-1], edit["content"], _regular_mode(parent, parts[-1], MAX_EDIT_FILE))
+        except OSError as exc:
+            raise WorkerError(f"Could not write {edit['path']} on the new default branch.") from exc
+    if described:
+        _git(path, "config", "memyselfai.start", described)
+    return dict(start=new, previous=base, changes=merged, conflicts=conflicts)
+
+
 # Moving a task's worktree between instances. See "Worktree handoff" in docs/specs/instances-and-sync.md.
 
 MAX_BUNDLE = 4 * 1024 * 1024
@@ -1511,18 +1729,7 @@ def apply_worktree_edits(worktree, files, original_context=None) -> list:
                     mode = _regular_mode(parent, parts[-1], MAX_EDIT_FILE)
                 else:
                     mode = check_original(parent, path, parts[-1])
-                tmp = ".memyselfai-" + uuid.uuid4().hex
-                fd = os.open(tmp, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=parent)
-                try:
-                    with os.fdopen(fd, "wb") as out:
-                        out.write(content.encode("utf-8"))
-                        os.fchmod(fd, mode if mode is not None else 0o644)
-                    os.replace(tmp, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
-                finally:
-                    try:
-                        os.unlink(tmp, dir_fd=parent)
-                    except FileNotFoundError:
-                        pass
+                _replace_file(parent, parts[-1], content, mode)
     except OSError as exc:
         raise WorkerError("Could not apply the edit inside the isolated checkout.") from exc
     return [dict(path=path, content=content) for path, content in results.items()]

@@ -22,11 +22,23 @@ An installed copy checks 30 seconds after launch, then every six hours, and when
 
 **About MeMyselfAI** in the app menu shows the running version. The menu bar menu also shows a line under the service state: the running version and *up to date*, *checking*, *downloading*, *installing* or the reason the last attempt failed. A failed automatic check is retried at the next interval. A failure never stops the services.
 
+Choosing **Check for Updates…** also shows a toast, because the menu line is out of sight once the menu closes. The toast is a small floating panel at the top centre of the dashboard window, or at the top right of the screen when the window is hidden or minimised. It never takes focus. It shows a spinner and *checking for updates…* at once, then follows the same line through *downloading* and *installing*. When the check ends it shows the outcome, *up to date*, the failure or *updates only from Applications*, and fades out after four seconds. VoiceOver announces each line. Choosing the item while a check is already running shows that check's progress rather than starting another one. Automatic checks show no toast.
+
 ## Verifying
 
-The app downloads the zip into a temporary folder on the same volume as the installed app. It needs the asset's SHA-256 from the release API's `digest` field, or else the release's `.sha256` file for that asset. It refuses the download when neither is present or the hash differs. It expands the zip with `ditto` and accepts it only when it holds exactly one `MeMyselfAI.app`, `codesign --verify --deep --strict` passes, the bundle identifier is `local.memyselfai.desktop` and its version equals the release's.
+The app downloads the zip into a temporary folder on the same volume as the installed app. It needs the asset's SHA-256 from the release API's `digest` field, or else the release's `.sha256` file for that asset. It refuses the download when neither is present or the hash differs. It expands the zip with `ditto` and accepts it only when it holds exactly one `MeMyselfAI.app`, `codesign --verify --deep --strict` passes, it meets the installed copy's designated requirement (see [Signing](#signing)), the bundle identifier is `local.memyselfai.desktop` and its version equals the release's.
 
-The builds are ad-hoc signed. Their signature proves the bundle is intact, not who built it. Trust rests on HTTPS to GitHub and the hash GitHub reports for the asset. Anyone who can publish releases on the repository can ship code to installed copies.
+## Signing
+
+macOS remembers a permission the user grants, such as access to Documents, against the app's designated requirement. An ad-hoc signature's requirement is the hash of that one build, so while releases up to 0.5.1 were ad-hoc signed, every update looked like a new app and asked for its permissions again.
+
+Releases are therefore signed with one long-lived self-signed certificate, *MeMyselfAI Release Signing*. The requirement of every release is then `identifier "local.memyselfai.desktop" and certificate leaf = H"<certificate hash>"`, which a later release meets, so granted permissions stay granted. `scripts/make-signing-cert.sh` makes the certificate once. Its PKCS#12 bundle, base64-encoded, is the repository secret `MACOS_SIGNING_CERT_P12`, and its password is `MACOS_SIGNING_CERT_PASSWORD`. The release workflow imports it into a temporary keychain and passes it to the build as `MEMYSELFAI_SIGNING_IDENTITY`. Without both secrets the release fails rather than publish an ad-hoc build. A build without `MEMYSELFAI_SIGNING_IDENTITY`, such as a local or task build, stays ad-hoc signed.
+
+An installed copy signed with the certificate accepts only an update that meets its own designated requirement. An update signed by another certificate, or ad-hoc, is refused and the menu says it isn't signed by the same certificate. An ad-hoc copy's requirement is its own build hash, so it accepts any intact build once. That first move from an ad-hoc to a signed copy asks for permissions one last time.
+
+The certificate is not from Apple, so it does not satisfy Gatekeeper for a first download; installing from a browser download still needs the user to open the app once from Finder. Its signature proves a release came from whoever holds the certificate's key, not who they are. Trust still rests on HTTPS to GitHub, the hash GitHub reports for the asset and the secrecy of the key. Anyone who can publish releases and read the repository's secrets can ship code to installed copies. Replacing the certificate makes every installed copy refuse updates until the user reinstalls it by hand, so the key is kept, not rotated.
+
+The Keychain items the service stores are read by the system Python the app runs, not the app binary, so their access is unaffected by updates.
 
 ## Installing and restarting
 
@@ -43,6 +55,11 @@ If replacing fails, the old app keeps running and the menu shows why. Nothing in
 5. After installing, the old process exits within the 30-second stop limit and the new one starts from the same path, with no user action, even while another copy of the app is running elsewhere.
 6. **About MeMyselfAI** shows the running version.
 7. A latest release that is equal or older, or that has no asset for this architecture, leaves the app as it is and the menu shows *up to date*.
+8. Choosing **Check for Updates…** shows a toast with a spinner and *checking for updates…* within a moment, without taking focus from the window. It then shows the outcome and fades out about four seconds later. A build run from `build/` shows *updates only from Applications* the same way. The 30-second and six-hourly checks show no toast.
+9. Two release builds signed with the certificate report the same designated requirement, and a permission granted to the first, such as Documents access, is not asked for again after updating to the second.
+10. A certificate-signed copy refuses an update that is ad-hoc signed or signed by another certificate. The installed copy is unchanged and the menu shows why.
+11. An ad-hoc copy, such as 0.5.1, accepts the first signed release.
+12. A release tag pushed without the signing secrets fails its workflow and publishes nothing.
 
 For testing, the environment variable `MEMYSELFAI_UPDATE_FEED` replaces the releases URL. The app accepts only `https` feeds, or `http` on `127.0.0.1`.
 

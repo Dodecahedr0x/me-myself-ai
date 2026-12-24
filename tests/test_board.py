@@ -80,11 +80,11 @@ class BacklogTests(Board):
 
     def test_inspector_promotes_the_same_ticket_with_a_priority(self):
         key = self.ingest()
-        with self.agents(discovery=self.found(priority=1, project="A")):
+        with self.agents(discovery=self.found(priority="urgent", project="A")):
             self.engine.discover(key)
         (t,) = self.db.rows("tasks")
         self.assertEqual((t["id"], t["status"], t["priority"], t["title"], t["project"], t["surfaced_reason"]),
-                         (key, "queued", 1, "Give the release date", "A", "Direct question"))
+                         (key, "queued", "urgent", "Give the release date", "A", "Direct question"))
 
     def test_declined_ticket_keeps_its_reason_and_returns_on_new_activity(self):
         key = self.ingest()
@@ -143,11 +143,11 @@ class BacklogTests(Board):
         session = self.engine.mcp_sessions.get(self.engine.mcp_sessions.issue(app_mcp.ORCHESTRATOR))
         tools = self.engine.mcp_tools
         for key in (backlog, declined):
-            args = dict(type="chat_reply", title="Reply", evidence=key, priority=2)
+            args = dict(type="chat_reply", title="Reply", evidence=key, priority="high")
             self.assertEqual(tools.call(session, "dispatch_task", args)["status"], "queued")
             self.assertEqual(tools.call(session, "dispatch_task", args)["status"], "exists")
             t = self.task(key)
-            self.assertEqual((t["status"], t["task_type"], t["priority"]), ("queued", "chat_reply", 2))
+            self.assertEqual((t["status"], t["task_type"], t["priority"]), ("queued", "chat_reply", "high"))
         self.assertEqual(self.engine.orchestrator.used_today(), 2)
 
 
@@ -170,33 +170,33 @@ class PriorityTests(Board):
 
     def test_reviews_then_priority_then_age(self):
         ids = {}
-        for name, fields in dict(old={}, low=dict(priority=4), newer={}, urgent=dict(priority=1)).items():
+        for name, fields in dict(old={}, low=dict(priority="low"), newer={}, urgent=dict(priority="urgent")).items():
             self.now += 1
             ids[name] = self.engine.new_task(name, "A", **fields)["id"]
         self.assertEqual(self.order(), [ids["urgent"]])
         self.assertEqual(self.order(9), [ids[n] for n in ("urgent", "old", "newer", "low")])
         self.now += 1
-        waiting = self.engine.new_task("checked", "A", status="reviewing", review_outcome="done", priority=4)["id"]
+        waiting = self.engine.new_task("checked", "A", status="reviewing", review_outcome="done", priority="low")["id"]
         self.assertEqual(self.order(), [waiting])
 
     def test_your_priority_wins_and_keeps_the_version(self):
         key = self.ingest()
         version = self.task(key)["version"]
-        self.engine.action(dict(op="prioritize", id=key, priority=1))
-        self.assertEqual((self.task(key)["priority"], self.task(key)["version"]), (1, version))
-        with self.agents(discovery=self.found(priority=4)):
+        self.engine.action(dict(op="set_priority", id=key, priority="urgent"))
+        self.assertEqual((self.task(key)["priority"], self.task(key)["version"]), ("urgent", version))
+        with self.agents(discovery=self.found(priority="low")):
             self.engine.discover(key)
         session = self.engine.mcp_sessions.get(self.engine.mcp_sessions.issue(app_mcp.ORCHESTRATOR))
-        out = self.engine.mcp_tools.call(session, "prioritize_task", dict(id=key, priority=4, reason="Can wait"))
-        self.assertEqual((out["status"], self.task(key)["priority"]), ("kept", 1))
+        out = self.engine.mcp_tools.call(session, "prioritize_task", dict(id=key, priority="low", reason="Can wait"))
+        self.assertEqual((out["status"], self.task(key)["priority"]), ("kept", "urgent"))
         for bad in (0, 5, True, "1", None):
             with self.assertRaises(ValueError):
-                self.engine.action(dict(op="prioritize", id=key, priority=bad))
+                self.engine.action(dict(op="set_priority", id=key, priority=bad))
 
     def test_orchestrator_ranks_todo_only(self):
         key = self.todo()
         session = self.engine.mcp_sessions.get(self.engine.mcp_sessions.issue(app_mcp.ORCHESTRATOR))
-        call = lambda: self.engine.mcp_tools.call(session, "prioritize_task", dict(id=key, priority=2, reason="Due"))
+        call = lambda: self.engine.mcp_tools.call(session, "prioritize_task", dict(id=key, priority="high", reason="Due"))
         self.assertEqual((call()["status"], self.task(key)["priority_by"]), ("set", "orchestrator"))
         t = self.task(key)
         t["status"] = "review"
@@ -344,7 +344,7 @@ class ReviewTests(Board):
             with self.assertRaises(worker.WorkerError):
                 worker._validate("review", bad)
         with self.assertRaises(worker.WorkerError):
-            worker._validate("discovery", self.found(priority=9))
+            worker._validate("discovery", self.found(priority="soon"))
 
 
     # The ticket log
@@ -389,6 +389,62 @@ class ReviewTests(Board):
         log = self.log(key)
         self.assertTrue(any(k == "Agent tool" and d.startswith("read_task") for k, d in log))
         self.assertTrue(any(k == "Agent tool refused" and d.startswith("dispatch_task") for k, d in log))
+
+    def test_full_instructions_are_kept_for_each_run(self):
+        key = self.todo()
+        seen = []
+
+        def run(role, payload, provider, workdir, **options):
+            seen.append(worker.build_prompt(role, payload, workdir, options.get("mcp")).decode())
+            return self.draft()
+        with patch("engine.worker.run_agent", side_effect=run):
+            self.engine.process(key)
+        started = [d for k, d in self.log(key) if k == "Agent started"]
+        self.assertEqual(self.db.prompt(started[-1].rsplit(" ", 1)[1]), seen[-1], "exactly what the agent received")
+        self.assertIn("When is the release?", seen[-1])
+        self.assertIsNone(self.db.prompt("unknown"))
+
+    def test_old_instructions_are_removed(self):
+        with patch("store.time.time", return_value=1000):
+            self.db.save_prompt("old", "other", b"x")
+        for i in range(25):
+            self.db.save_prompt(str(i), "t", b"y")
+        self.assertIsNone(self.db.prompt("old"))
+        self.assertIsNone(self.db.prompt("0"))
+        self.assertEqual(self.db.prompt("24"), "y")
+
+    def test_backlog_ticket_is_not_open_work_on_a_pull_request(self):
+        self.ingest()
+        self.assertFalse(self.engine.open_task_for("C1/1.1"))
+        self.todo("2")
+        self.assertTrue(self.engine.open_task_for("C1/1.2"))
+
+    def test_undoing_a_priority_keeps_a_running_agent(self):
+        key = self.todo()
+        t = self.task(key)
+        self.db.put("tasks", dict(t, status="working"))
+        self.engine.action(dict(op="set_priority", id=key, priority="urgent"))
+        self.engine.action(dict(op="undo", id=key))
+        self.assertEqual((self.task(key)["version"], self.task(key).get("priority")), (t["version"], None))
+
+    def test_what_the_row_says_survives_review(self):
+        key = self.engine.new_task("Summarize", "A")["id"]
+        done = dict(outcome="done", text="Three points.", kind="task", commitments=[], ask="Read the summary.",
+                    summary="I read it.", options=[dict(label="Make it shorter", detail="", recommended=True)])
+        with self.agents(task=done, review=PASS):
+            self.engine.process(key)
+            self.assertEqual(self.task(key)["status"], "reviewing")
+            self.assertFalse(self.task(key)["unread"])
+            self.engine.check_work(key)
+        t = self.task(key)
+        self.assertEqual((t["status"], t["unread"], t["ask"], len(t["agent_options"])), ("done", True, "Read the summary.", 1))
+
+    def test_an_agents_urgent_does_not_head_your_inbox(self):
+        import inbox
+        t = dict(status="review", priority="urgent", priority_by="inspector")
+        self.assertFalse(inbox.urgent(t, self.now))
+        self.assertTrue(inbox.urgent(dict(t, priority_by="user"), self.now))
+
 
 if __name__ == "__main__":
     unittest.main()

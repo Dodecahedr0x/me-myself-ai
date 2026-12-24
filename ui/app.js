@@ -4,7 +4,7 @@ const $ = selector => document.querySelector(selector);
 const esc = (value = "") => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plain = value => typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
 const titleCase = text => String(text ?? "").replace(/[_-]/g, " ").replace(/^./, c => c.toUpperCase());
-const viewNames = {board:"Board", inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
+const viewNames = {board:"Board", inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", learned:"Learned", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
 const paths = {
   ignore:'<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
   overview:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -12,6 +12,7 @@ const paths = {
   activity:'<path d="M2 12h5l3-7 4 14 3-7h5"/>', connections:'<path d="m9 15 6-6m-4-2 2-2a4.2 4.2 0 0 1 6 6l-3 3m-3 3-2 2a4.2 4.2 0 0 1-6-6l3-3"/>',
   projects:'<path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   policies:'<path d="M4 6h4m5 0h7M4 12h9m5 0h2M4 18h2m5 0h9"/><circle cx="10.5" cy="6" r="2.2"/><circle cx="15.5" cy="12" r="2.2"/><circle cx="8.5" cy="18" r="2.2"/>',
+  learned:'<path d="M12 3a6 6 0 0 0-3.5 10.9V17h7v-3.1A6 6 0 0 0 12 3Zm-2.5 17h5"/>',
   skills:'<path d="M3 5c4-1 6 0 9 2 3-2 5-3 9-2v14c-4-1-6 0-9 2-3-2-5-3-9-2Zm9 2v14"/>',
   settings:'<path d="m9.2 4 .7-2h4.2l.7 2 2 .9 2.1-.4 2.1 3.6-1.4 1.6.2 2.3 1.2 1.7-2.1 3.6-2-.3-2 1-.8 2h-4l-.8-2-2-1-2 .3-2.1-3.6 1.3-1.7.1-2.3-1.4-1.6L5.3 4.5l2 .4Z"/><circle cx="12" cy="11.5" r="3"/>',
   setup:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11"/><circle cx="5" cy="18" r="1.6"/>',
@@ -96,13 +97,13 @@ function setIfChanged(el, html) {
 }
 const recent = (list,key) => [...list].sort((a,b) => Number(b[key]||0)-Number(a[key]||0));
 function shell(view) {
-  const glyphs={overview:"home"};
+  const glyphs={overview:"home",board:"bars"};
   const waiting=state.tasks.filter(t=>inboxKind(t)).length;
   const nav = key => '<a href="#'+key+'" '+(view===key?'aria-current="page"':'')+'>'+icon(glyphs[key]||key,18)+'<span>'+esc(viewNames[key])+'</span>'+
     (key==="inbox" && waiting?'<b class="badge" aria-label="'+waiting+' need you">'+waiting+'</b>':"")+'</a>';
   const who=providerNames[state.settings.provider]||"Choose an agent";
   const account='<a class="account" href="#settings?tab=agents" aria-label="Settings: '+esc(who)+'"><span class="avatar" aria-hidden="true">'+esc(who[0])+'</span><span><strong>'+esc(who)+'</strong><small>'+(loaded?(state.settings.dry?"Dry mode":"Live mode"):"Connecting…")+'</small></span>'+icon("chevron",14)+'</a>';
-  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small></span></div><nav><div class="navgroup">'+["board","inbox","overview","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
+  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small></span></div><nav><div class="navgroup">'+["board","inbox","overview","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","learned","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
   document.body.dataset.view=view;
   const buttons = {
     board:["New task","task","add"], overview:["New task","task","add"], tasks:["New task","task","add"],
@@ -162,7 +163,7 @@ function taskActionNames(t) {
   if (t.status==="question") actions.push(t.checkout_inaccessible?"folder-access":"answer");
   if (t.status==="uncertain") actions.push("reconcile");
   if (["failed","question"].includes(t.status)) actions.push("retry");
-  if (["queued","reviewing","review","question","failed","working","scheduled"].includes(t.status)) actions.push("feedback");
+  if (["queued","reviewing","review","question","failed","working","scheduled","done"].includes(t.status)) actions.push("feedback");
   if (!["closed","sending","uncertain"].includes(t.status)) actions.push("close_task");
   return actions;
 }
@@ -185,8 +186,8 @@ function answerChoices(t, detailed=false) {
 }
 function rows(tasks) {
   return tasks.map(t=>{
-    const branch=t.operation==="publish branch"&&structuredDraft(t);
-    const proposal=Array.isArray(branch?.files)?"Publish "+branch.files.length+" changed files: "+branch.message:t.draft;
+    const branch=t.operation==="publish branch"&&structuredDraft(t), outline=t.operation==="publish branch"&&t.draft_outline;
+    const proposal=Array.isArray(branch?.files)?"Publish "+branch.files.length+" changed files: "+branch.message:outline?"Publish "+outline.files+" changed files: "+outline.message:t.draft;
     const preview = (t.status==="review"?proposal:t.status==="question"?t.question:"") || t.result || t.reason || t.body || "";
     const shortcuts=taskActionNames(t).map(action=>{
       const [label,glyph,key]=taskShortcuts[action];
@@ -249,17 +250,43 @@ function connectionName(id) {
   const c=state.connections.find(c=>c.id===id);
   return c?(c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label):{"desktop:mac":"This Mac","desktop:claude":"Claude","desktop:chatgpt":"ChatGPT"}[id]||"Disconnected source";
 }
+// The server counts the log in 15-minute slots; the browser groups them into local hours and days.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+let reportData=null, reportFetched=0, reportLoading=false;
+const reportSince=()=>dayStart(reportPeriods[reportPeriod][1]-1);
+async function loadReport(force=false) {
+  const since=reportSince();
+  if (reportLoading || !force && reportData?.since===since && Date.now()-reportFetched<30000) return;
+  reportLoading=true;
+  try {
+    reportData=await request("/api/activity/report?since="+since); reportFetched=Date.now();
+    if (activeView==="overview") renderOverview();
+  } catch { /* the next poll retries */ }
+  finally { reportLoading=false; }
+  if (reportData?.since!==reportSince()) void loadReport();
+}
+function reportCount(from,to=Infinity) {
+  if (!reportData) return 0;
+  let n=0;
+  for (const [i,c] of Object.entries(reportData.counts)) { const at=reportData.since+Number(i)*reportData.slot; if (at>=from && at<to) n+=c; }
+  return n;
+}
+function tally(counts,label) {
+  const merged=new Map();
+  for (const [key,n] of Object.entries(counts||{})) { const name=label(key); if (name!=null) merged.set(name,(merged.get(name)||0)+n); }
+  return merged;
+}
 function activityReport() {
   const [label,days]=reportPeriods[reportPeriod], since=dayStart(days-1), events=lastEvents();
-  const inPeriod=state.activity.filter(a=>Number(a.at)>=since);
+  const data=reportData?.since===since?reportData:null;
   // Hourly bars for today, daily bars otherwise.
   const buckets=days===1?Array.from({length:24},(_,h)=>[since+h*3600,since+(h+1)*3600,String(h).padStart(2,"0")+":00"]):
     Array.from({length:days},(_,i)=>{const from=dayStart(days-1-i);return [from,dayStart(days-2-i),compactDate(from)];});
-  const counts=buckets.map(([from,to])=>inPeriod.filter(a=>Number(a.at)>=from && Number(a.at)<to).length);
+  const counts=buckets.map(([from,to])=>data?reportCount(from,to):0);
   const peak=Math.max(1,...counts);
   const bars=buckets.map(([,,name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" data-tip="'+esc(name+": "+counts[i]+(counts[i]===1?" event":" events"))+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("");
   const axis=[buckets[0][2],buckets[Math.floor(buckets.length/2)][2],buckets[buckets.length-1][2]];
-  const chart='<figure class="report-chart"><figcaption><strong>'+inPeriod.length+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
+  const chart='<figure class="report-chart"><figcaption><strong>'+(data?data.total:"…")+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
     '<ol class="bars" role="img" aria-label="'+esc("Events per "+(days===1?"hour":"day")+": "+buckets.map(([,,n],i)=>n+" "+counts[i]).join(", "))+'">'+bars+'</ol>'+
     '<div class="bar-axis" aria-hidden="true">'+axis.map(a=>'<span>'+esc(a)+'</span>').join("")+'</div></figure>';
   const touched=t=>(events.get(String(t.id))||Number(t.created||0))>=since;
@@ -269,10 +296,8 @@ function activityReport() {
     ["Failed",state.tasks.filter(t=>t.status==="failed" && touched(t)).length,"attention"],
     ["Waiting for you",state.tasks.filter(t=>inboxKind(t)).length,null],
   ].map(([name,n,f])=>'<div><dt>'+esc(name)+'</dt><dd>'+(f?'<button type="button" class="fact-link" data-action="filter" data-filter="'+f+'">'+n+'</button>':'<a class="fact-link" href="#inbox">'+n+'</a>')+'</dd></div>').join("");
-  const top=(key,name)=>{
-    const tally=new Map();
-    for (const a of inPeriod) { const k=key(a); if (k!=null) tally.set(k,(tally.get(k)||0)+1); }
-    const rows=[...tally].sort((a,b)=>b[1]-a[1]).slice(0,5);
+  const top=(counts,name)=>{
+    const rows=[...counts].sort((a,b)=>b[1]-a[1]).slice(0,5);
     return '<div class="report-list"><h3>'+esc(name)+'</h3>'+(rows.length?'<ol>'+rows.map(([k,n])=>'<li><span>'+esc(k)+'</span><b>'+n+'</b></li>').join("")+'</ol>':'<p class="empty">Nothing yet.</p>')+'</div>';
   };
   const periods='<div class="segmented" role="group" aria-label="Report period">'+Object.entries(reportPeriods).map(([key,[name]])=>
@@ -280,14 +305,14 @@ function activityReport() {
   const ask=button("Ask Hermes for a report","chat-report","review","secondary",state.orchestrator?.pending||chatSending?"disabled":"");
   return '<section class="block report"><div class="section-title"><h2>Activity report</h2><div class="entry-actions">'+periods+ask+'</div></div>'+
     '<div class="report-body">'+chart+'<dl class="report-facts">'+facts+'</dl></div>'+
-    '<div class="report-lists">'+top(a=>connectionName(a.connection),"By source")+top(a=>a.project||null,"By project")+top(a=>titleCase(a.kind),"By kind")+'</div></section>';
+    '<div class="report-lists">'+top(tally(data?.by_connection,connectionName),"By source")+top(tally(data?.by_project,k=>k||null),"By project")+top(tally(data?.by_kind,titleCase),"By kind")+'</div></section>';
 }
 function dashboardStats() {
   const events=lastEvents(), week=dayStart(6), o=state.orchestrator;
   const attention=state.tasks.filter(t=>inboxKind(t)).length;
   const progress=state.tasks.filter(t=>groups.progress.includes(t.status)).length;
   const done=state.tasks.filter(t=>t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week).length;
-  const today=state.activity.filter(a=>Number(a.at)>=dayStart()).length;
+  const today=reportData?reportCount(dayStart()):"–";
   const card=(cls,glyph,n,label,attrs)=>'<'+(attrs.startsWith("href")?'a':'button type="button"')+' class="stat '+cls+'" '+attrs+'><span class="stat-top">'+icon(glyph,22)+'<strong>'+n+'</strong></span><span>'+esc(label)+'</span></'+(attrs.startsWith("href")?'a':'button')+'>';
   return '<div class="stats dash-stats">'+card(attention?"attention":"","user",attention,"Need you",'href="#inbox"')+
     card("progress","working",progress,"In progress",'data-action="filter" data-filter="progress"')+
@@ -329,9 +354,16 @@ function chatActions(ids) {
       '<div class="chat-action-buttons">'+(primary?button(primary[1],primary[0],primary[2],"primary",id):"")+button("Open","chat-open-task",null,"quiet",id)+'</div></li>';
   }).join("")+'</ul>';
 }
+// The desktop app calls this when a notification is clicked. A task not loaded yet opens after the next refresh.
+// See docs/specs/dashboard.md#notifications.
+let notifiedTask="";
+window.openTaskFromNotification=id=>{
+  if (loaded && findTask(id)) { notifiedTask=""; openTaskFromChat(id); return; }
+  notifiedTask=String(id); void refresh();
+};
 function openTaskFromChat(id) {
   const t=findTask(id); if (!t) return;
-  if (!inboxKind(t)) { showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return; }
+  if (!inboxKind(t)) { handleAction({dataset:{action:"detail",id:String(t.id)}}); return; }
   inboxFilter="all";
   if (!inboxScoped(t)) { inboxProject=""; localStorage.setItem("inbox-project",""); }
   // The Inbox renders on hashchange, after this returns; select first so it opens on this task.
@@ -349,39 +381,112 @@ function overview() {
   return '<div class="dashboard dash-grid"><div class="dash-main"><div id="ov-top"></div><div id="ov-main"></div></div>'+
     '<aside class="dash-chat" id="ov-chat" aria-label="Chat with Hermes"><div id="ov-chat-head"></div><div class="chat-thread" id="ov-thread" aria-live="polite"></div><div id="ov-composer"></div></aside></div>';
 }
-function overviewMain() {
-  const ordered = recent(state.tasks.filter(t=>!["closed","paused"].includes(t.status)),"created");
-  const attention = ordered.filter(t=>groups.attention.includes(t.status));
-  const active = ordered.filter(t=>groups.progress.includes(t.status));
-  const queue = attention.length+active.length ? taskTable([...attention,...active].slice(0,8)) : empty(ordered.length?"Nothing open. Completed work is in Tasks.":"No tasks yet.");
-  const events = recent(state.activity,"at").slice(0,8);
-  const projects = state.projects.map(p=>{
-    const count = [...attention,...active].filter(t=>inProject(p.name,t.project)).length;
-    return entry("projects",p.name,[count+" open",p.repos?.length?p.repos.length+(p.repos.length===1?" repository":" repositories"):""].filter(Boolean).join(" · "),projectControls(p));
+// Dashboard panels: what blocks tasks, how long they wait, and where tasks sit by project.
+// See docs/specs/dashboard.md#overview-dashboard. No task rows: every number opens its list.
+const blockerTypes = [
+  ["approval","Awaiting approval","Waiting for you to approve a proposed write"],
+  ["answer","Needs an answer","The agent asked you a question"],
+  ["checkout","Checkout or folder access","The agent needs a checkout chosen or a folder it can open"],
+  ["failed","Failed","The agent stopped with an error"],
+  ["delivery","Delivery uncertain","A send may or may not have gone out"],
+];
+function blockerType(t) {
+  if (t.status==="failed") return "failed";
+  if (t.status==="uncertain") return "delivery";
+  if (t.status==="review") return "approval";
+  if (t.status==="question") return t.checkout_inaccessible||t.repository_question?"checkout":"answer";
+  return "";
+}
+const pct=(n,total)=>(total?n/total*100:0).toFixed(1)+"%";
+function meterRow(label,n,total,cls,attrs) {
+  const tag=attrs?'button type="button" '+attrs:'div';
+  return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+n)+'"><span class="meter-label"><i class="swatch '+cls+'"></i>'+esc(label)+'</span>'+
+    '<span class="meter-track" aria-hidden="true"><i class="'+cls+'" style="width:'+pct(n,total)+'"></i></span><b>'+n+'</b></'+tag.split(" ")[0]+'></li>';
+}
+function blockersPanel() {
+  const waiting=state.tasks.filter(t=>blockerType(t));
+  const by=Object.fromEntries(blockerTypes.map(([k])=>[k,waiting.filter(t=>blockerType(t)===k)]));
+  const peak=Math.max(1,...Object.values(by).map(l=>l.length));
+  const share='<div class="share-bar" role="img" aria-label="'+esc(blockerTypes.map(([k,name])=>name+" "+by[k].length).join(", "))+'">'+
+    blockerTypes.filter(([k])=>by[k].length).map(([k,name])=>'<i class="b-'+k+'" style="flex:'+by[k].length+'" title="'+esc(name+": "+by[k].length)+'"></i>').join("")+'</div>';
+  const rows=blockerTypes.map(([k,name,why])=>by[k].length?meterRow(name,by[k].length,peak,"b-"+k,'data-action="overview-blocker" data-filter="'+inboxKind(by[k][0])+'" aria-label="'+esc(by[k].length+" "+name+": "+why+". Open in Inbox")+'"'):"").join("");
+  const causes=new Map();
+  for (const t of by.failed) { const k=errorKey(t), c=causes.get(k)||[errorHead(t),0]; c[1]++; causes.set(k,c); }
+  const top=[...causes.values()].sort((a,b)=>b[1]-a[1]).slice(0,3);
+  const failures=top.length?'<div class="report-list"><h3>Top failure causes</h3><ol>'+top.map(([head,n])=>'<li><span title="'+esc(head)+'">'+esc(head)+'</span><b>'+n+'</b></li>').join("")+'</ol></div>':"";
+  const body=waiting.length?'<p class="panel-figure"><strong>'+waiting.length+'</strong> '+(waiting.length===1?"task is":"tasks are")+' waiting on you</p>'+share+'<ul class="meters">'+rows+'</ul>'+failures:
+    '<div class="panel-empty">'+icon("done",22)+'<p>Nothing is blocked. Agents keep working on their own.</p></div>';
+  return '<section class="block panel"><div class="section-title"><h2>What\'s blocking tasks</h2>'+link("Open Inbox","inbox")+'</div>'+body+'</section>';
+}
+function waitedFor(seconds) {
+  const m=Math.floor(seconds/60), h=Math.floor(m/60), d=Math.floor(h/24);
+  return d?d+(d===1?" day":" days"):h?h+"h":Math.max(m,1)+"m";
+}
+function waitingPanel() {
+  const events=lastEvents(), now=Date.now()/1000;
+  const ages=state.tasks.filter(t=>blockerType(t)).map(t=>now-(events.get(String(t.id))||Number(t.created||now)));
+  const buckets=[["Under 1 hour",0,3600],["1–24 hours",3600,86400],["1–7 days",86400,604800],["Over a week",604800,Infinity]];
+  const counts=buckets.map(([,lo,hi])=>ages.filter(a=>a>=lo && a<hi).length), peak=Math.max(1,...counts);
+  const oldest=ages.length?Math.max(...ages):0;
+  const bars='<ol class="bars short" role="img" aria-label="'+esc("Tasks waiting on you by time waited: "+buckets.map(([n],i)=>n+" "+counts[i]).join(", "))+'">'+
+    buckets.map(([name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" class="'+(i>=2&&counts[i]?"stale":"")+'" data-tip="'+esc(name+": "+counts[i])+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("")+'</ol>'+
+    '<div class="bar-axis even" aria-hidden="true">'+buckets.map(([n])=>'<span>'+esc(n)+'</span>').join("")+'</div>';
+  const head=ages.length?'<p class="panel-figure"><strong>'+esc(waitedFor(oldest))+'</strong> longest wait</p>':'<p class="panel-figure"><strong>0</strong> waiting</p>';
+  return '<section class="block panel"><div class="section-title"><h2>How long tasks wait on you</h2></div>'+head+bars+'</section>';
+}
+const projectSegments=[["failed","Failed",t=>t.status==="failed"],["attention","Needs you",t=>blockerType(t) && t.status!=="failed"],["progress","In progress",t=>groups.progress.includes(t.status)],["done","Done in 7 days",null]];
+function projectsPanel() {
+  const events=lastEvents(), week=dayStart(6);
+  const live=state.tasks.filter(t=>blockerType(t)||groups.progress.includes(t.status)||(t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week));
+  const tally=new Map();
+  for (const t of live) {
+    const name=t.project||"", row=tally.get(name)||{failed:0,attention:0,progress:0,done:0,total:0};
+    const seg=projectSegments.find(([,,test])=>test&&test(t))?.[0]||"done";
+    row[seg]++; row.total++; tally.set(name,row);
+  }
+  const sorted=[...tally].sort((a,b)=>(b[1].total-b[1].done)-(a[1].total-a[1].done)||b[1].total-a[1].total);
+  const shown=sorted.slice(0,8), rest=sorted.slice(8);
+  if (rest.length) { const other={failed:0,attention:0,progress:0,done:0,total:0}; for (const [,r] of rest) for (const k in other) other[k]+=r[k]; shown.push([null,other]); }
+  const peak=Math.max(1,...shown.map(([,r])=>r.total));
+  const legend='<ul class="legend" aria-hidden="true">'+projectSegments.map(([k,name])=>'<li><i class="swatch p-'+k+'"></i>'+esc(name)+'</li>').join("")+'</ul>';
+  const rows=shown.map(([name,r])=>{
+    const label=name===null?rest.length+" more projects":name||"No project";
+    const detail=projectSegments.filter(([k])=>r[k]).map(([k,n])=>r[k]+" "+n.toLowerCase()).join(", ");
+    const segs=projectSegments.filter(([k])=>r[k]).map(([k,n])=>'<i class="p-'+k+'" style="width:'+pct(r[k],peak)+'" title="'+esc(n+": "+r[k])+'"></i>').join("");
+    const attrs=name?'data-action="overview-project" data-project="'+esc(name)+'" aria-label="'+esc(label+": "+detail+". Open its tasks")+'"':"";
+    const tag=attrs?'button type="button" '+attrs:'div';
+    return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+detail)+'"><span class="meter-label">'+esc(label)+'</span><span class="meter-track stacked">'+segs+'</span><b>'+r.total+'</b></'+tag.split(" ")[0]+'></li>';
   }).join("");
-  const styleReviews = state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending")
-    .map(s=>'<button class="skill-row" data-action="skill" data-id="'+esc(s.id)+'"><span class="row-title"><strong>'+esc(s.body)+'</strong></span>'+icon("chevron",14)+'</button>').join("");
-  const manage = '<a class="btn secondary" href="#connections">Manage connections</a>';
-  return activityReport()+
-    '<section class="home-queue block"><div class="queue-heading"><h2>Open tasks</h2>'+button("Manage ignore list","ignorelist",null,"quiet")+link("All tasks","tasks")+'</div>'+queue+'</section>'+
-    taskSuggestions(false)+
-    '<div class="overview-grid">'+section("Recent activity",link("View log","activity"),events.length?timeline(events):empty("No activity yet."))+
-    '<div>'+section("Connections",manage,"")+
-    (projects?section("Projects",link("View all","projects"),projects):"")+
-    (styleReviews?section("Style to review",link("View all","skills"),styleReviews):"")+'</div></div>';
+  const body=shown.length?legend+'<ul class="meters projects">'+rows+'</ul>':'<div class="panel-empty">'+icon("projects",22)+'<p>No open or recent tasks yet.</p></div>';
+  return '<section class="block panel wide"><div class="section-title"><h2>Tasks by project</h2>'+link("Projects","projects")+'</div>'+body+'</section>';
+}
+function housekeeping() {
+  const suggestions=state.suggestions?.pending?.length||0;
+  const style=state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending").length;
+  const live=state.connections.length;
+  const tile=(href,glyph,n,label)=>'<a class="mini-stat" href="#'+href+'">'+icon(glyph,18)+'<strong>'+n+'</strong><span>'+esc(label)+'</span></a>';
+  return '<div class="mini-stats">'+tile("tasks","review",suggestions,suggestions===1?"Suggested task":"Suggested tasks")+tile("skills","skills",style,"Style to review")+
+    tile("connections","sync",live,live===1?"Connection":"Connections")+tile("projects","projects",state.projects.length,state.projects.length===1?"Project":"Projects")+'</div>';
+}
+function overviewMain() {
+  return activityReport()+'<div class="panel-grid">'+blockersPanel()+waitingPanel()+projectsPanel()+'</div>'+housekeeping();
 }
 function renderOverview() {
   if (!$("#ov-top")) return;
   setIfChanged($("#ov-top"),setupCard()+dashboardStats());
   setIfChanged($("#ov-main"),overviewMain());
-  setIfChanged($("#ov-chat-head"),chatHead());
-  const thread=$("#ov-thread"), html=chatThread();
+  renderChat($("#ov-chat-head"),$("#ov-thread"),$("#ov-composer"));
+}
+// The Hermes chat, on Overview and pinned at the top of the inbox.
+function renderChat(head,thread,box) {
+  setIfChanged(head,chatHead());
+  const html=chatThread();
   if (thread.rendered!==html) {
     const pinned=!thread.rendered || thread.scrollHeight-thread.scrollTop-thread.clientHeight<60;
     setIfChanged(thread,html);
     if (pinned) thread.scrollTop=thread.scrollHeight;
   }
-  const busy=!!(state.orchestrator?.pending||chatSending), box=$("#ov-composer"), signature=[busy,!!state.orchestrator].join("|");
+  const busy=!!(state.orchestrator?.pending||chatSending), signature=[busy,!!state.orchestrator].join("|");
   if (box.dataset.signature!==signature) {
     const focused=box.contains(document.activeElement) && document.activeElement.id==="chat-text";
     box.innerHTML=chatComposer(); box.dataset.signature=signature;
@@ -391,7 +496,7 @@ function renderOverview() {
 async function sendChat(text) {
   text=String(text||"").trim();
   if (!text || chatSending || state.orchestrator?.pending) return;
-  chatSending=true; renderOverview();
+  chatSending=true; render();
   try {
     await request("/api/action",{op:"orchestrator_prompt",text});
     chatDraft=""; const area=$("#chat-text"); if (area) area.value="";
@@ -402,7 +507,7 @@ function selectOptions(values, current) {
   return values.map(([val,label])=>'<option value="'+esc(val)+'" '+(String(val)===String(current)?"selected":"")+'>'+esc(label)+'</option>').join("");
 }
 function projectSelect(id, value) {
-  const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...state.activity.map(a=>a.project),value].filter(Boolean))].sort();
+  const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...(state.activity_meta?.projects||[]),value].filter(Boolean))].sort();
   return '<select aria-label="Filter by project" id="'+id+'">'+selectOptions([["","All projects"],...names.map(n=>[n,n])],value)+'</select>';
 }
 function instanceSelect() {
@@ -435,15 +540,50 @@ function tasksPage() {
     (repo && !connected?button("Connect app repository","connect_app_repo",null,"quiet"):"")));
   return testing+'<div class="filters">'+searchInput("task-search",query,"Search tasks")+projectSelect("task-project",projectFilter)+instanceSelect()+button("Manage ignore list","ignorelist",null,"quiet")+'</div><div class="tabs">'+Object.entries(filters).map(([key,label])=>'<button type="button" data-action="filter" data-filter="'+key+'" aria-pressed="'+(filter===key)+'">'+label+'</button>').join("")+'</div><div id="task-list">'+taskList()+'</div>'+taskSuggestions();
 }
+// The Activity view reads the log from the server a page at a time, so the page never holds or draws it whole.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+let activityView={key:null,events:[],more:false,loading:false,requested:null}, activityTicket=0, activityTimer=null;
+function activityFilters() {
+  const params={};
+  if (activityQuery.trim()) params.q=activityQuery;
+  if (activityConnection) params.connection=activityConnection;
+  if (activityProject) params.projects=JSON.stringify([...new Set([activityProject,...state.projects.map(p=>p.name).filter(n=>inProject(activityProject,n))])]);
+  return new URLSearchParams(params).toString();
+}
+function drawActivity() { const list=$("#activity-list"); if (activeView==="activity" && list) setIfChanged(list,activityList()); }
+async function loadActivity(older=false) {
+  const key=activityFilters(), v=activityView;
+  if (older && (v.loading || !v.more || v.key!==key || !v.events.length)) return;
+  if (!older && v.loading && v.inflight===key) return;
+  const params=new URLSearchParams(key);
+  if (older) params.set("before",String(v.events[v.events.length-1].id));
+  const ticket=++activityTicket; v.inflight=key; v.loading=true;
+  if (older) drawActivity();
+  try {
+    const query=params.toString(), page=await request("/api/activity"+(query?"?"+query:""));
+    if (ticket!==activityTicket) return;
+    if (older) activityView={...v,events:[...v.events,...page.events],more:page.more};
+    else {
+      // A poll prepends what is new and keeps the older pages already shown.
+      const top=v.key===key && v.events.length?v.events[0].id:null, newer=top==null?page.events:page.events.filter(e=>e.id>top);
+      activityView=top==null || newer.length===page.events.length?{...v,key,events:page.events,more:page.more}:{...v,events:[...newer,...v.events]};
+    }
+  } catch(e) { if (ticket===activityTicket) notify(e.message); }
+  finally { if (ticket===activityTicket) { activityView.loading=false; drawActivity(); } }
+}
 function activityList() {
-  const term = activityQuery.trim().toLowerCase();
-  const items = recent(state.activity.filter(a=>(!activityConnection || a.connection===activityConnection)&&inProject(activityProject,a.project)&&[a.kind,a.detail,a.project].some(v=>plain(v).toLowerCase().includes(term))),"at");
-  return items.length?timeline(items):empty(activityConnection && !state.activity.some(a=>a.connection===activityConnection)?"No activity recorded for this connection.":state.activity.length?"No matching events.":"No activity yet.");
+  const key=activityFilters(), v=activityView;
+  if (v.requested!==key) { v.requested=key; setTimeout(()=>void loadActivity(),0); }
+  if (v.key==null) return empty("Loading activity…");
+  const stale=v.key!==key;
+  if (!v.events.length) return empty(stale?"Loading activity…":activityQuery.trim()||activityProject?"No matching events.":activityConnection?"No activity recorded for this connection.":"No activity yet.");
+  const more=v.more?'<div class="load-more">'+button(v.loading?"Loading…":"Show older events","activity-older",null,"secondary",v.loading?"disabled":"")+'</div>':"";
+  return '<div'+(stale?' aria-busy="true" class="loading-list"':'')+'>'+timeline(v.events)+more+'</div>';
 }
 function activityPage() {
   const choices = state.connections.map(c=>[c.id,c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label]);
   for (const [id,name] of [["desktop:mac","This Mac"],["desktop:claude","Claude"],["desktop:chatgpt","ChatGPT"]]) {
-    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity.some(a=>a.connection===id)) choices.push([id,name]);
+    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity_meta?.connections?.includes(id)) choices.push([id,name]);
   }
   if (activityConnection && !choices.some(([id])=>id===activityConnection)) choices.push([activityConnection,"Disconnected source"]);
   const connections = '<select aria-label="Filter by connection" id="activity-connection">'+selectOptions([["","All connections"],...choices],activityConnection)+'</select>';
@@ -516,7 +656,10 @@ function taskExclusions(t) {
   return exclusionButton("project",t.project)+exclusionButton("repository",taskRepository(t));
 }
 function projectControls(p) {
-  return button("Edit","project",null,"secondary",'data-project="'+esc(p.name)+'"')+exclusionButton("project",p.name);
+  const top=projectOrder(), at=top.indexOf(p.name);
+  const move=at<0?"":'<span class="project-move">'+(at>0?'<button type="button" class="iconbtn" data-action="project-move" data-project="'+esc(p.name)+'" data-step="-1" aria-label="Move '+esc(p.name)+' up" title="More important">'+icon("up",15)+'</button>':"")+
+    (at<top.length-1?'<button type="button" class="iconbtn" data-action="project-move" data-project="'+esc(p.name)+'" data-step="1" aria-label="Move '+esc(p.name)+' down" title="Less important">'+icon("down",15)+'</button>':"")+'</span>';
+  return move+button("Edit","project",null,"secondary",'data-project="'+esc(p.name)+'"')+exclusionButton("project",p.name);
 }
 const workViews=[["assigned","Assigned issues"],["issues","My open issues"],["pulls","My open pull requests"],["reviews","Requested reviews"]];
 async function browseGitHub(connection,view="assigned",page=1) {
@@ -547,7 +690,21 @@ function parentField(project) {
   return selectField("parent","Parent project",options,project?.parent||global?.name);
 }
 function projectsPage() {
-  return section("Projects",button("Manage ignore list","ignorelist","ignore"),state.projects.map(p=>entry("projects",p.name,[p.global?"Workspace-wide":p.parent?"Under "+p.parent:null,...(p.repos||[])].filter(Boolean).join(" · ")||"No linked repositories",projectControls(p))).join("")||empty("No projects yet."));
+  const order=projectOrder(), root=p=>{let at=p; for (let i=0;i<20&&at?.parent;i++) at=state.projects.find(x=>x.name===at.parent); return at?.name;};
+  const listed=state.projects.map((p,i)=>[p,i]).sort(([a,i],[b,j])=>order.indexOf(root(a))-order.indexOf(root(b))||i-j).map(([p])=>p);
+  return section("Projects",button("Manage ignore list","ignorelist","ignore"),'<p class="section-note">Projects higher up come first in the inbox and get agents first. Use the arrows to reorder.</p>'+listed.map(p=>entry("projects",p.name,[p.global?"Workspace-wide":p.parent?"Under "+p.parent:null,...(p.repos||[])].filter(Boolean).join(" · ")||"No linked repositories",projectControls(p))).join("")||empty("No projects yet."));
+}
+// Project order decides which work comes first, ahead of any task's own tag. Child projects follow their parent.
+function projectOrder() {
+  const top=state.projects.filter(p=>!p.parent);
+  const place=p=>Number.isInteger(p.rank)?p.rank:10000;
+  return top.map((p,i)=>[p,i]).sort(([a,i],[b,j])=>place(a)-place(b)||i-j).map(([p])=>p.name);
+}
+async function moveProject(name,step) {
+  const order=projectOrder(), at=order.indexOf(name), to=at+step;
+  if (at<0 || to<0 || to>=order.length) return;
+  [order[at],order[to]]=[order[to],order[at]];
+  await mutate({op:"rank_projects",names:order},name+" moved "+(step<0?"up":"down")+".");
 }
 const dayNames=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 function timing(s) {
@@ -574,6 +731,28 @@ function contextPage() {
   return '<div class="policy-note">'+icon("context")+'<span>'+esc(hermes)+'</span></div>'+
     section("Schedules","",schedules||empty("No schedules yet. Ask for recurring work in a task, for example “every Friday, summarize open pull requests”."))+
     section("What agents know","",entries||empty("No context yet."));
+}
+// Every change to what agents know, newest first. See docs/specs/learning-from-interactions.md.
+let learnedAuthor = "";
+const learnedAuthors = {hermes:"Hermes", agent:"A task agent", user:"You"};
+const learnedVerbs = {learned:"learnt", updated:"updated", proposed:"proposed", approved:"approved", retired:"retired", restored:"restored", removed:"removed", declined:"declined", reverted:"reverted"};
+function learnedList() {
+  const rows=(state.learnings||[]).filter(r=>!learnedAuthor||r.author===learnedAuthor);
+  if (!rows.length) return empty(learnedAuthor?"Nothing learnt by "+learnedAuthors[learnedAuthor].toLowerCase()+" yet.":"Nothing learnt yet. Corrections, answers and messages to Hermes become lessons here.");
+  return rows.map(r=>{
+    const who=learnedAuthors[r.author]||titleCase(r.author);
+    const title=who+" "+(learnedVerbs[r.action]||r.action)+" · "+(r.target==="skill"?"":titleCase(r.kind)+" · ")+r.subject;
+    const text=r.action==="updated"?'<p class="learned-before"><span>Was</span> '+esc(r.before)+'</p><p><span>Now</span> '+esc(r.after)+'</p>':r.after?'<p>'+esc(r.after)+'</p>':"";
+    const from=(r.tasks||[]).map(t=>'<button type="button" class="text-link" data-action="detail" data-id="'+esc(t.id)+'">'+esc(t.title||"Task")+'</button>').join(", ");
+    const meta=[fullDate(r.at),r.project,r.reason].filter(Boolean).map(esc).join(" · ")+(from?' · From '+from:"");
+    const control=r.in_effect?button("Remove","learning_remove",null,"secondary",'data-id="'+esc(r.id)+'"'):"";
+    return '<div class="entry learned-entry"><div class="source-icon">'+icon("learned")+'</div><div class="entry-text"><strong>'+esc(title)+'</strong>'+text+'<small>'+meta+'</small></div><div class="entry-actions">'+control+'</div></div>';
+  }).join("");
+}
+function learnedPage() {
+  const pending=state.interactions_pending?'<div class="policy-note">'+icon("learned")+'<span>'+esc(state.interactions_pending===1?"1 of your recent interactions is waiting for Hermes to learn from it.":state.interactions_pending+" of your recent interactions are waiting for Hermes to learn from them.")+'</span></div>':"";
+  const authors='<select aria-label="Filter by who learnt it" id="learned-author">'+selectOptions([["","Everyone"],["hermes","Hermes"],["agent","Task agents"],["user","You"]],learnedAuthor)+'</select>';
+  return pending+'<div class="filters">'+authors+'</div><div id="learned-list">'+learnedList()+'</div>';
 }
 const modes = {auto:"Allow autonomous handling",review:"Require review",user:"Leave to me"};
 function policiesPage() {
@@ -658,7 +837,7 @@ const settingsIntro={
   delivery:"Decide what may leave without you.",
   agents:"The command-line agents that prepare tasks and the orchestrator that dispatches them, on this instance.",
   instances:"Machines that share this workspace and its work.",
-  workspace:"Folder permissions, ignored work and sample data."
+  workspace:"Notifications, folder permissions, ignored work and sample data."
 };
 function settingsTab() {
   const tab=new URLSearchParams(location.hash.split("?")[1]).get("tab");
@@ -705,7 +884,9 @@ function instancesTab() {
 }
 function workspaceTab() {
   const ignored=[(state.ignorelist?.projects||[]).length+" projects",(state.ignorelist?.repositories||[]).length+" repositories"].join(" · ");
-  return entry("projects","Folder access","Check a repository folder or update its macOS permission.",button("Manage folder access","folder-access",null))+
+  const notify='<label class="switch"><input type="checkbox" name="set-notifications" '+(state.settings.notifications!==false?"checked":"")+'><span aria-hidden="true"></span>Notify me</label>';
+  return entry("inbox","Notifications","A macOS notification when a task newly needs you, and when a task the orchestrator started finishes. Click one to open its task.",notify)+
+    entry("projects","Folder access","Check a repository folder or update its macOS permission.",button("Manage folder access","folder-access",null))+
     entry("projects","Ignore list",ignored+" ignored",button("Edit ignore list","ignorelist",null))+
     entry("stack","Sample workspace","Add fixture tasks and activity to explore the app.",button("Load sample","demo",null));
 }
@@ -881,11 +1062,11 @@ const boardColumns=[
   {id:"human",label:"Human review",statuses:groups.attention,empty:"Nothing needs you."},
   {id:"done",label:"Done",statuses:groups.completed,empty:"Nothing finished in the last 7 days."}
 ];
-const priorityNames=["","Urgent","High","Medium","Low"];
-const priorityChoices=priorityNames.map((name,i)=>[i,name]).slice(1);
-const priorityOf=t=>[1,2,3,4].includes(t.priority)?t.priority:3;
+const priorityNames={urgent:"Urgent",high:"High",medium:"Medium",low:"Low"};
+const priorityChoices=Object.entries(priorityNames);
+const priorityOf=t=>priorityNames[t.priority]?t.priority:"medium";
 const BOARD_DAYS=7, BOARD_LIMIT=100;
-let boardQuery="", boardProject=localStorage.getItem("board-project")||"", draggedTask=null;
+let boardColumn=4, boardRow=0, boardQuery="", boardProject=localStorage.getItem("board-project")||"", draggedTask=null;
 const columnOf=t=>boardColumns.find(c=>c.statuses.includes(t.status));
 function layoutSwitch(view) {
   return '<div class="layout-switch" role="group" aria-label="Layout">'+[["board","Board","board"],["tasks","List","tasks"]].map(([key,label,glyph])=>
@@ -900,18 +1081,17 @@ function stageMark(id) {
   return '<svg class="stage-mark '+id+'" aria-hidden="true" width="15" height="15" viewBox="0 0 16 16">'+inner+'</svg>';
 }
 function priorityMark(value) {
-  const name=priorityNames[value];
-  const inner=value===1?'<rect x="1" y="1" width="14" height="14" rx="3.5" fill="currentColor"/><path d="M8 4.2v4.6m0 2.7v.1" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>':
-    [[2,9,5],[6.5,6,8],[11,3,11]].map(([x,y,h],i)=>'<rect x="'+x+'" y="'+y+'" width="3" height="'+h+'" rx="1" fill="currentColor"'+(i<5-value?"":' opacity=".25"')+'/>').join("");
-  return '<span class="priority-mark p'+value+'" role="img" aria-label="'+name+' priority" title="'+name+' priority"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16">'+inner+'</svg></span>';
+  const name=priorityNames[value], level=Object.keys(priorityNames).indexOf(value)+1;
+  const inner=level===1?'<rect x="1" y="1" width="14" height="14" rx="3.5" fill="currentColor"/><path d="M8 4.2v4.6m0 2.7v.1" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>':
+    [[2,9,5],[6.5,6,8],[11,3,11]].map(([x,y,h],i)=>'<rect x="'+x+'" y="'+y+'" width="3" height="'+h+'" rx="1" fill="currentColor"'+(i<5-level?"":' opacity=".25"')+'/>').join("");
+  return '<span class="priority-mark p'+level+'" role="img" aria-label="'+name+' priority" title="'+name+' priority"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16">'+inner+'</svg></span>';
 }
 function priorityPicker(t) {
   if (["done","closed","dismissed","sending"].includes(t.status)) return "";
   return '<label class="priority-picker">'+priorityMark(priorityOf(t))+'<select data-priority-for="'+esc(t.id)+'" aria-label="Priority">'+selectOptions(priorityChoices,priorityOf(t))+'</select></label>';
 }
 async function setPriority(id,priority) {
-  try { await request("/api/action",{op:"prioritize",id,priority}); await refresh(); notify("Priority set to "+priorityNames[priority].toLowerCase()+"."); }
-  catch(e) { showError(e.message); }
+  await taskOp({op:"set_priority",id,priority},"Priority set to "+priorityNames[priority]+". Z undoes it.");
   const t=findTask(id);
   if (t && dialogState?.type==="detail") showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)});
 }
@@ -935,21 +1115,21 @@ function cardNote(t) {
     case "working": return ["live",t.required_changes?.length?"Making the requested changes":"Agent at work"];
     case "sending": return ["live","Sending to "+(t.destination||"its destination")];
     case "reviewing": return ["live","Another agent is checking this"];
-    case "review": return r && r.verdict!=="pass"?["changes",r.summary]:["",r?.summary||"Ready for your approval"];
+    case "review": if (snoozed(t)) return ["","Put off until "+fullDate(t.snoozed_until)]; return r && r.verdict!=="pass"?["changes",r.summary]:["",r?.summary||"Ready for your approval"];
     case "question": return ["",first(t.question)];
     case "failed": return ["bad",errorHead(t)];
     case "uncertain": return ["bad","Check whether it was delivered"];
     default: return ["",""];
   }
 }
-function boardCard(t) {
+function boardCard(t,selected) {
   const {name}=taskContext(t).find(([label])=>label==="Source")?.[2]||{name:"Local"};
   const number=prNumber(t), place=taskRepository(t)||t.project, [tone,note]=cardNote(t);
   const pill=t.status==="queued" && t.required_changes?.length?'<span class="pill decision">Changes requested</span>':inboxKind(t)?inboxPill(t):"";
   const kind=t.kind && t.kind!=="task"?'<span class="card-tag">'+esc(titleCase(t.kind))+'</span>':"";
-  return '<article class="board-card'+(tone==="live"?" live":"")+'" draggable="true" data-card="'+esc(t.id)+'">'+
+  return '<article class="board-card'+(tone==="live"?" live":"")+(selected?" selected":"")+'" draggable="true" data-card="'+esc(t.id)+'">'+
     '<div class="card-place">'+sourceMark(name,13)+'<span>'+esc(String(place).split("/").slice(-2).join("/"))+(number?" #"+esc(number):"")+'</span>'+(t.owner?'<small title="Instance that owns this task">'+esc(t.owner)+'</small>':"")+'</div>'+
-    '<button type="button" class="card-open" data-action="detail" data-id="'+esc(t.id)+'">'+esc(t.title)+'</button>'+
+    '<button type="button" class="card-open" data-action="board-open" data-id="'+esc(t.id)+'">'+esc(t.title)+'</button>'+
     (note?'<p class="card-note '+tone+'">'+(tone==="live"?"<i></i>":"")+'<span>'+esc(note.slice(0,180))+'</span></p>':"")+
     '<div class="card-foot">'+priorityMark(priorityOf(t))+pill+kind+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div></article>';
 }
@@ -965,7 +1145,7 @@ function boardTasks() {
     if (term && ![t.title,t.body,t.kind,...taskContext(t).map(([,v])=>v)].some(v=>plain(v).toLowerCase().includes(term))) continue;
     found.get(column.id).push(t);
   }
-  for (const [id,list] of found) list.sort(id==="done"?(a,b)=>when(b)-when(a):(a,b)=>priorityOf(a)-priorityOf(b) || Number(a.created||0)-Number(b.created||0));
+  for (const [id,list] of found) list.sort(id==="done"?(a,b)=>when(b)-when(a):byImportance);
   return found;
 }
 const boardSkeleton='<div class="board-page"><div id="board-filters"></div><div class="board" id="board">'+boardColumns.map(c=>
@@ -976,14 +1156,17 @@ function renderBoard() {
   if (!filters.contains(document.activeElement)) setIfChanged(filters,'<div class="filters board-filters">'+searchInput("board-search",boardQuery,"Search tickets")+
     projectSelect("board-project",state.projects.some(p=>p.name===boardProject)?boardProject:"")+instanceSelect().replace("task-instance","board-instance")+'</div>');
   const declined=state.tasks.filter(t=>t.status==="skipped" && t.declined).length;
-  for (const [id,list] of boardTasks()) {
+  const cols=boardTasks();
+  boardColumn=Math.max(0,Math.min(boardColumns.length-1,boardColumn));
+  boardRow=Math.max(0,Math.min(cols.get(boardColumns[boardColumn].id).length-1,boardRow));
+  for (const [id,list] of cols) {
     const column=boardColumns.find(c=>c.id===id);
     setIfChanged($("#board-head-"+id),stageMark(id)+'<h2>'+column.label+'</h2><span class="board-count">'+list.length+'</span>'+
       (id==="todo"?'<button type="button" class="iconbtn plain" data-action="task" aria-label="New task" title="New task">'+icon("add",15)+'</button>':""));
     const more=list.length>BOARD_LIMIT?'<p class="board-more">'+(list.length-BOARD_LIMIT)+' more. '+link("Open the list","tasks")+'</p>':"";
     const left=id==="backlog" && declined?'<button type="button" class="board-more" data-action="filter" data-filter="inactive">'+declined+' not promoted</button>':"";
     const none=id==="backlog" && !state.connections.length?'<p class="board-empty">Connect an account and its activity lands here.<br>'+link("Connect an account","connections")+'</p>':'<p class="board-empty">'+(boardQuery||boardProject||instanceFilter?"No matching tickets.":column.empty)+'</p>';
-    setIfChanged($("#board-cards-"+id),(list.length?list.slice(0,BOARD_LIMIT).map(boardCard).join(""):none)+more+left);
+    setIfChanged($("#board-cards-"+id),(list.length?list.slice(0,BOARD_LIMIT).map((t,i)=>boardCard(t,boardColumns[boardColumn].id===id && boardRow===i)).join(""):none)+more+left);
   }
 }
 // What dropping a ticket on a column does. Null means the user cannot move it there; no drop approves or sends.
@@ -1024,32 +1207,40 @@ document.addEventListener("drop",event=>{
   renderBoard();
 });
 document.addEventListener("dragend",()=>{ if (draggedTask!=null) { endDrag(); if (activeView==="board") renderBoard(); } });
-// Inbox view. See docs/specs/dashboard.md#inbox-view.
-let inboxFilter="all", selectedTask=null, detailTab="activity", inboxNarrowOpen=false;
-let inboxProject=localStorage.getItem("inbox-project")||"", inboxSort=localStorage.getItem("inbox-sort")||"priority", autoGroup=localStorage.getItem("inbox-autogroup")!=="off";
-const collapsedGroups=new Set(), collapsedCallouts=new Set(), inboxDrafts=new Map();
-const inboxKinds={decision:"Decision",failed:"Failed",blocked:"Blocked"};
+function openFromBoard(id) {
+  const t=findTask(id); if (!t) return;
+  if (inboxKind(t)) { selectedTask=t.id; detailTab="activity"; inboxNarrowOpen=true; location.hash="inbox"; return; }
+  handleAction({dataset:{action:"detail",id:String(t.id)}});
+}
+// Inbox view, focus card and board. See docs/specs/inbox-experience.md.
+let selectedTask=null, detailTab="activity", inboxNarrowOpen=false, lastOrder=[];
+let inboxProject=localStorage.getItem("inbox-project")||"", summaryHidden=localStorage.getItem("inbox-summary")==="hidden";
+const collapsedCallouts=new Set(), inboxDrafts=new Map(), diffs=new Map(), undoStack=[];
+// A row needs you while its agent waits on you, unless you put it off until later and it is not urgent.
+const snoozed=t=>Number(t.snoozed_until||0)>Number(state.now||Date.now()/1000) && !t.urgent;
 function inboxKind(t) {
+  if (!t.needs_you || snoozed(t)) return "";
   if (t.status==="failed") return "failed";
   if (t.status==="uncertain" || (t.status==="question" && t.checkout_inaccessible)) return "blocked";
-  if (["review","question"].includes(t.status)) return "decision";
-  return "";
+  if (t.status==="done") return "result";
+  return "decision";
 }
-const pillNames={failed:"Failed",review:"Needs approval",question:"Needs answer",uncertain:"Blocked"};
+const pillNames={failed:"Failed",review:"Needs approval",question:"Needs answer",uncertain:"Blocked",done:"Finished"};
 function inboxPill(t) {
   const kind=inboxKind(t);
   const label=kind==="blocked"?"Blocked":pillNames[t.status]||statusNames[t.status]||titleCase(t.status);
   return '<span class="pill '+(kind||(groups.progress.includes(t.status)?"progress":t.status==="done"?"done":"neutral"))+'">'+esc(label)+'</span>';
 }
-const kindGlyph={failed:"alert",decision:"question",blocked:"pause"};
+const kindGlyph={failed:"alert",decision:"question",blocked:"pause",result:"done"};
 function lastEvents() {
-  const seen=new Map();
-  for (const a of state.activity) if (a.task!=null) {
-    const key=String(a.task);
-    if (!seen.has(key) || Number(a.at)>seen.get(key)) seen.set(key,Number(a.at));
-  }
-  return seen;
+  return new Map(Object.entries(state.activity_meta?.task_last||{}).map(([id,at])=>[id,Number(at)]));
 }
+const primaryActions={review_proposal:["Review & approve","inspect"],answer:["Answer","reply"],"folder-access":["Allow folder access","projects"],retry:["Retry","sync"],reconcile:["Record outcome","check"]};
+function taskPrimary(t, names=taskActionNames(t)) {
+  const first=names.find(n=>primaryActions[n] && !(n==="answer" && t.answer_choices?.length) && !(n==="retry" && t.status!=="failed"));
+  return first?[first,...primaryActions[first]]:null;
+}
+const priorityTag=t=>t.priority && t.priority!=="medium"?'<span class="prio '+esc(t.priority)+'">'+esc(priorityNames[t.priority]||t.priority)+'</span>':"";
 function errorLine(t) {
   return plain(t.result||t.reason||"The agent stopped without a message.").split("\n").map(s=>s.trim()).find(Boolean)||"Unknown error";
 }
@@ -1058,95 +1249,94 @@ function errorHead(t) {
   return cut>0 && cut<160?line.slice(0,cut+1):line.slice(0,160);
 }
 const errorKey=t=>errorHead(t).toLowerCase().replace(/(['"`]).*?\1|\/\S+|\d+/g,"…").slice(0,140);
+// Overview's blocker bars open the inbox on one kind of row; "all" shows every row.
+let inboxFilter="all";
+const inboxKinds={decision:"Decisions",failed:"Failures",blocked:"Blocked",result:"Finished work"};
 // The project filter keeps a named group's child projects, like the Tasks filter.
 const inboxScoped=t=>inProject(state.projects.some(p=>p.name===inboxProject)?inboxProject:"",t.project);
+const byImportance=(a,b)=>Number(a.importance??0)-Number(b.importance??0);
 function inboxTasks() {
-  const all=state.tasks.filter(t=>inboxKind(t) && inboxScoped(t));
-  const shown=all.filter(t=>inboxFilter==="all" || inboxKind(t)===inboxFilter);
-  const rank={failed:0,decision:1,blocked:2};
-  shown.sort((a,b)=>(inboxSort==="priority"?rank[inboxKind(a)]-rank[inboxKind(b)]:0) || Number(b.created||0)-Number(a.created||0));
-  return {all,shown};
+  const all=state.tasks.filter(t=>inboxKind(t) && inboxScoped(t)).sort(byImportance);
+  if (!inboxKinds[inboxFilter]) inboxFilter="all";
+  return {all,shown:inboxFilter==="all"?all:all.filter(t=>inboxKind(t)===inboxFilter)};
 }
 function inboxScope(t) {
   const repo=taskRepository(t), value=repo||t.project;
   const on=ownerLabel(t)?'<span class="muted inbox-owner" title="Instance that owns this task">'+icon("stack",13)+' On '+esc(ownerLabel(t))+'</span>':"";
   if (!value) return on?'<span class="inbox-scope">'+on+'</span>':"";
   const scope=repo?"repository":"project";
-  const {name}=taskContext(t).find(([label])=>label==="Source")?.[2]||{name:"Local"};
-  return '<span class="inbox-scope">'+sourceMark(name,14)+'<button type="button" class="scope-link" data-action="'+scope+'-details" data-value="'+esc(value)+'" data-id="'+esc(t.id)+'" aria-haspopup="dialog" title="Open '+scope+'">'+esc(value)+'</button>'+
+  const {name,identity}=taskContext(t).find(([label])=>label==="Source")?.[2]||{name:"Local"};
+  return '<span class="inbox-scope">'+sourceMark(name,14)+(identity?'<span class="muted">'+esc(identity)+' ·</span>':"")+'<button type="button" class="scope-link" data-action="'+scope+'-details" data-value="'+esc(value)+'" data-id="'+esc(t.id)+'" aria-haspopup="dialog" title="Open '+scope+'">'+esc(value)+'</button>'+
     (repo && t.project?'<span class="muted">· '+esc(t.project)+'</span>':"")+on+'</span>';
 }
-function rowShortcuts(t) {
-  return taskActionNames(t).map(action=>{
-    const [label,glyph,key]=taskShortcuts[action];
-    return '<button type="button" class="iconbtn" data-action="'+action+'" data-id="'+esc(t.id)+'" aria-label="'+esc(label+" · "+t.title)+'" aria-keyshortcuts="'+key+'" title="'+label+' ('+key+')">'+icon(glyph,15)+'</button>';
-  }).join("");
+const lineOne=t=>t.ask_line||t.title;
+// The orchestrator thread is pinned above the rows. See inbox-experience.md#inbox.
+const HERMES="@hermes";
+const hermesLast=()=>[...(state.orchestrator?.messages||[])].reverse().find(m=>m.role!=="user");
+const hermesFresh=()=>{const m=hermesLast(); return !!m && Number(m.at)>Number(localStorage.getItem("hermes-seen")||0);};
+function chatLine(text) {
+  // The first line of substance: headings and lone bold labels are skipped.
+  const lines=plain(text).split("\n").filter(l=>l.trim() && !/^\s*(#|\*\*[^*]+\*\*:?\s*$)/.test(l));
+  const line=(lines[0]||plain(text)).replace(/^[>*\-\s]+|\*\*|`/g,"").trim();
+  return line.length<=110?line:line.slice(0,109).replace(/\s+\S*$/,"")+"…";
 }
-function inboxRow(t,grouped=false) {
+function hermesRow() {
+  const o=state.orchestrator;
+  if (!o) return "";
+  const selected=selectedTask===HERMES, last=hermesLast(), fresh=hermesFresh(), busy=o.pending||chatSending;
+  const line=busy?"Hermes is answering…":last?chatLine(last.text):"Ask Hermes what is on your plate.";
+  const status=!o.enabled?"Paused":o.error?"Needs attention":o.last_sweep?"Last sweep "+relativeDate(o.last_sweep):"No sweep yet";
+  return '<div class="task-entry inbox-row hermes-row'+(selected?" selected":"")+'" data-row="'+HERMES+'">'+
+    '<span class="row-icon">'+icon("review",18)+'</span><div class="row-main"><button type="button" class="task-open" data-action="inbox-select" data-id="'+HERMES+'" aria-current="'+selected+'" title="Chat with Hermes, the agent that finds and plans your work"><strong>'+esc(line)+'</strong></button>'+
+    '<span class="row-two"><strong class="hermes-name">Hermes</strong>· '+esc(status)+'</span></div>'+
+    '<div class="row-side">'+(fresh?'<span class="pill decision">New</span>':'<span class="pill neutral">Pinned</span>')+(last?'<time title="'+esc(fullDate(last.at))+'">'+esc(relativeDate(last.at))+'</time>':"")+'</div></div>';
+}
+function inboxRow(t) {
   const kind=inboxKind(t), selected=String(selectedTask)===String(t.id);
-  return '<div class="task-entry inbox-row '+kind+(grouped?" grouped":"")+(selected?" selected":"")+'" data-row="'+esc(t.id)+'">'+
-    (grouped?"":'<span class="row-icon">'+icon(kindGlyph[kind],18)+'</span>')+
-    '<div class="row-main"><button type="button" class="task-open" data-action="inbox-select" data-id="'+esc(t.id)+'" aria-current="'+selected+'"><strong>'+esc(t.title)+'</strong></button>'+
-    inboxScope(t)+(t.status==="question" && t.answer_choices?'<p class="row-question">'+esc(plain(t.question).slice(0,200))+'</p>':"")+answerChoices(t)+'</div>'+
-    '<div class="row-side">'+inboxPill(t)+'<div class="row-meta"><div class="row-shortcuts">'+rowShortcuts(t)+'</div><time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div></div></div>';
-}
-// Auto-group: same-error failures first (they share a cause and a Retry all), then the
-// remaining rows that share a repository, or a project when the task names no repository.
-const repoKey=t=>{const place=taskRepository(t)||t.project; return place?"repo:"+String(place).toLowerCase():"";};
-function inboxGroups(shown) {
-  const byError=new Map(), byRepo=new Map(), owner=new Map();
-  if (!autoGroup) return owner;
-  for (const t of shown) if (inboxKind(t)==="failed") { const k="error:"+errorKey(t); byError.set(k,[...(byError.get(k)||[]),t]); }
-  for (const [k,members] of byError) if (members.length>1) members.forEach(m=>owner.set(m.id,k));
-  for (const t of shown) if (!owner.has(t.id) && repoKey(t)) { const k=repoKey(t); byRepo.set(k,[...(byRepo.get(k)||[]),t]); }
-  for (const [k,members] of byRepo) if (members.length>1) members.forEach(m=>owner.set(m.id,k));
-  return owner;
+  return '<div class="task-entry inbox-row '+kind+(selected?" selected":"")+'" data-row="'+esc(t.id)+'">'+
+    '<span class="row-icon">'+icon(kindGlyph[kind],18)+'</span>'+
+    '<div class="row-main"><button type="button" class="task-open" data-action="inbox-select" data-id="'+esc(t.id)+'" aria-current="'+selected+'" title="'+esc(t.title)+'"><strong>'+esc(lineOne(t))+'</strong></button>'+
+    '<span class="row-two">'+inboxScope(t)+priorityTag(t)+'</span></div>'+
+    '<div class="row-side">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div></div>';
 }
 function inboxList(shown) {
-  if (!shown.length) return '<div class="inbox-empty">'+icon("done",28)+'<strong>'+(inboxFilter==="all"?"Nothing needs you":"Nothing in "+inboxKinds[inboxFilter])+'</strong><p>Agents keep working. Tasks appear here when one needs a decision, fails or is blocked.</p></div>';
-  const owner=inboxGroups(shown), done=new Set();
-  const toggle=(key,open)=>'<button type="button" class="iconbtn plain" data-action="inbox-group" data-key="'+esc(key)+'" aria-expanded="'+open+'" aria-label="'+(open?"Collapse":"Expand")+' group">'+icon(open?"up":"down",16)+'</button>';
-  return shown.map(t=>{
-    if (done.has(t.id)) return "";
-    const key=owner.get(t.id);
-    if (!key) return inboxRow(t);
-    const members=shown.filter(m=>owner.get(m.id)===key);
-    members.forEach(m=>done.add(m.id));
-    const open=!collapsedGroups.has(key), rows=open?'<div class="group-rows">'+members.map(m=>inboxRow(m,true)).join("")+'</div>':"";
-    if (key.startsWith("error:")) {
-      const places=[...new Set(members.map(m=>taskRepository(m)||m.project).filter(Boolean))];
-      return '<section class="inbox-group failed"><div class="group-head"><span class="row-icon">'+icon("stack",18)+'</span><div class="row-main"><strong>'+members.length+' tasks failed: '+esc(errorHead(t))+'</strong>'+
-        '<p>Affecting '+members.length+' tasks'+(places.length?" in "+esc(places.slice(0,3).join(", "))+(places.length>3?" and "+(places.length-3)+" more":""):"")+'.</p></div>'+
-        '<div class="row-side">'+button("Retry all","inbox-retry-all","sync","secondary",'data-key="'+esc(key.slice(6))+'"')+'<span class="pill failed">Failed</span>'+toggle(key,open)+'</div></div>'+rows+'</section>';
-    }
-    const place=taskRepository(t)||t.project, counts={failed:0,decision:0,blocked:0};
-    members.forEach(m=>counts[inboxKind(m)]++);
-    const summary=[["failed","failed"],["decision","decision"],["blocked","blocked"]].filter(([k])=>counts[k]).map(([k,w])=>counts[k]+" "+w+(counts[k]>1&&k==="decision"?"s":"")).join(", ");
-    return '<section class="inbox-group repo"><div class="group-head"><span class="row-icon">'+icon("stack",18)+'</span><div class="row-main"><strong>'+members.length+' tasks in '+esc(place)+'</strong>'+
-      '<p>'+esc(summary)+'.</p></div><div class="row-side">'+toggle(key,open)+'</div></div>'+rows+'</section>';
-  }).join("");
+  return hermesRow()+inboxRows(shown);
+}
+function inboxRows(shown) {
+  if (!shown.length) return '<div class="inbox-empty">'+icon("done",28)+'<strong>Nothing needs you</strong><p>Agents keep working. A task appears here when its agent needs a decision, finishes, fails or is blocked.</p>'+button("Open the board","go-board","tasks","secondary")+'</div>';
+  const urgent=shown.filter(t=>t.urgent), rest=shown.filter(t=>!t.urgent);
+  return (urgent.length?'<h2 class="inbox-heading urgent">'+icon("flag",15)+'Urgent</h2>'+urgent.map(inboxRow).join("")+(rest.length?'<h2 class="inbox-heading">Needs you</h2>':""):"")+rest.map(inboxRow).join("");
 }
 function inboxHead(all) {
-  const events=lastEvents(), day=Date.now()/1000-86400;
-  const progress=state.tasks.filter(t=>groups.progress.includes(t.status) && inboxScoped(t)).length;
-  const completed=state.tasks.filter(t=>t.status==="done" && inboxScoped(t) && (events.get(String(t.id))||Number(t.created||0))>day).length;
-  const count=kind=>all.filter(t=>inboxKind(t)===kind).length;
-  const card=(cls,glyph,n,label,action,f)=>'<button type="button" class="stat '+cls+'" data-action="'+action+'" data-filter="'+f+'"><span class="stat-top">'+icon(glyph,22)+'<strong>'+n+'</strong></span><span>'+label+'</span></button>';
-  const chip=(key,label,n)=>'<button type="button" class="chip '+key+'" data-action="inbox-filter" data-filter="'+key+'" aria-pressed="'+(inboxFilter===key)+'">'+(key==="all"?"":'<i></i>')+esc(label)+'<span>'+n+'</span></button>';
-  return '<div class="inbox-title"><div><h1>Inbox</h1><p>Tasks that need you to keep agents moving.</p></div><div class="inbox-tools">'+
-    '<label class="switch"><input type="checkbox" id="auto-group" '+(autoGroup?"checked":"")+'><span aria-hidden="true"></span>Auto-group</label>'+
+  const later=state.tasks.filter(t=>t.needs_you && snoozed(t) && inboxScoped(t)).length;
+  return '<div class="inbox-title"><div><h1>Inbox</h1><p>'+(all.length?all.length+(all.length===1?" task needs":" tasks need")+" you.":"Nothing needs you.")+(later?" "+later+" put off until later.":"")+'</p></div><div class="inbox-tools">'+
+    button("New task","task","add","secondary",'aria-keyshortcuts="N" title="New task (N)"')+button("Board","go-board","tasks","quiet",'aria-keyshortcuts="B" title="Board (B)"')+
     '<details class="more-menu"><summary class="iconbtn plain" aria-label="More inbox actions">'+icon("more",18)+'</summary><div class="menu">'+
-    button("New task","task","add","quiet")+button("Manage ignore list","ignorelist","ignore","quiet")+'<a class="btn quiet" href="#tasks">'+icon("tasks",16)+'All tasks</a></div></details></div></div>'+
-    '<div class="stats">'+card("attention","alert",all.length,"Needs attention","inbox-filter","all")+card("progress","sync",progress,"In progress","filter","progress")+
-    card("complete","check",completed,"Completed (24h)","filter","completed")+card("blocked","bars",count("blocked"),"Blocked","inbox-filter","blocked")+'</div>'+
-    '<div class="chips"><div class="chip-row">'+chip("all","All",all.length)+chip("decision","Decision",count("decision"))+chip("failed","Failed",count("failed"))+chip("blocked","Blocked",count("blocked"))+'</div>'+
-    '<div class="inbox-filters"><label class="sort">Project: '+projectSelect("inbox-project",state.projects.some(p=>p.name===inboxProject)?inboxProject:"")+'</label>'+
-    '<label class="sort">Sort by: <select id="inbox-sort">'+selectOptions([["priority","Priority"],["newest","Newest"]],inboxSort)+'</select></label></div></div>';
+    button("Command palette (⌘K)","palette","search","quiet")+button("Manage ignore list","ignorelist","ignore","quiet")+'<a class="btn quiet" href="#tasks">'+icon("tasks",16)+'All tasks</a></div></details></div></div>'+
+    '<div class="inbox-filters">'+(inboxFilter!=="all"?'<span class="chip" aria-pressed="true">'+esc(inboxKinds[inboxFilter])+' only</span>'+button("Show all","inbox-filter",null,"quiet",'data-filter="all"'):"")+'<label class="sort">Project: '+projectSelect("inbox-project",state.projects.some(p=>p.name===inboxProject)?inboxProject:"")+'</label></div>';
 }
 function prNumber(t) {
   const m=String(t.url||"").match(/\/(?:pull|issues)\/(\d+)/) || String(t.title||"").match(/#(\d+)\b/);
   return m?m[1]:"";
 }
+// A task's events load on their own when its timeline shows, and again when they are older than one poll.
+const taskEvents=new Map();
+function taskActivity(t) {
+  const id=String(t.id), cached=taskEvents.get(id);
+  if (!cached || !cached.loading && Date.now()-cached.fetched>4000) void loadTaskActivity(id);
+  return taskEvents.get(id);
+}
+async function loadTaskActivity(id) {
+  const previous=taskEvents.get(id);
+  taskEvents.set(id,{events:[],more:false,discovery:null,...previous,loading:true,fetched:previous?.fetched||0});
+  let page;
+  try { page=await request("/api/activity?limit=500&task="+encodeURIComponent(id)); }
+  catch { page={...taskEvents.get(id)}; }
+  taskEvents.set(id,{...page,loading:false,fetched:Date.now()});
+  if (activeView==="inbox" && String(selectedTask)===id) renderInbox();
+  if (dialogState?.type==="detail" && String(dialogState.task.id)===id) refreshLog();
+}
+const olderNote=a=>a.more?'<p class="section-note">Showing the latest '+a.events.length+' events. Older events are in the Activity view.</p>':"";
 // The ticket log. See docs/specs/ticket-board.md#ticket-log.
 const openLogEntries=new Set(); let logProblemsOf="";  // the ticket whose log shows only problems
 const agentRoles={discovery:"Inspector",task:"Task agent",review:"Reviewer",decision:"Question writer",style:"Style agent",improvement:"Discovery trainer"};
@@ -1154,14 +1344,15 @@ const logSeconds=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",
 const duration=s=>s<60?Math.max(1,Math.round(s))+" s":s<3600?Math.floor(s/60)+" min "+Math.round(s%60)+" s":Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min";
 function logEntries(t) {
   let run=null;
-  const rows=state.activity.filter(a=>a.task!=null && String(a.task)===String(t.id)).sort((a,b)=>a.at-b.at || a.id-b.id);
+  const rows=[...taskActivity(t).events].sort((a,b)=>a.at-b.at || a.id-b.id);
   return rows.map(a=>{
     const detail=plain(a.detail), kind=String(a.kind), line=detail.trim().split("\n")[0];
     let data=null; if (["Agent result","Local command","Setup step"].includes(kind)) { try { data=JSON.parse(detail); } catch {} }
     const e={id:String(a.id),at:a.at,name:statusNames[kind]||titleCase(kind),line,full:detail.trim(),problem:/fail|refused|declined|error|not (taken|offered)|unavailable/i.test(kind) || kind==="uncertain"};
     const took=()=>{ const text=run?" after "+duration(a.at-run.at):""; run=null; return text; };
     if (kind==="Agent started") {
-      const [role,provider]=detail.split(" · "); run={at:a.at,role};
+      const [role,provider]=detail.split(" · "), saved=detail.match(/ · instructions (\w+)$/); run={at:a.at,role};
+      if (saved) Object.assign(e,{prompt:saved[1],full:detail.slice(0,saved.index).trim()});
       Object.assign(e,{name:(agentRoles[role]||titleCase(role))+" started",line:provider==="claude"?"Claude Code":provider==="codex"?"Codex CLI":provider});
     } else if (kind==="Agent result" && data) {
       const role=agentRoles[run?.role]||"Agent";
@@ -1178,16 +1369,36 @@ function logEntries(t) {
   });
 }
 const logText=t=>"Log of "+t.title+"\n"+logEntries(t).map(e=>new Date(e.at*1000).toISOString()+"  "+(e.problem?"! ":"")+e.name+"\n    "+(e.full||e.line).replace(/\n/g,"\n    ")).join("\n");
+// The full text an agent received. It can be long, so it loads when asked for.
+const prompts=new Map();
+function instructions(t,e) {
+  if (!e.prompt) return "";
+  const p=prompts.get(e.prompt), data='data-id="'+esc(t.id)+'" data-prompt="'+esc(e.prompt)+'"';
+  if (!p) return '<div class="log-prompt">'+button("Show full instructions","log-prompt","file","quiet",data)+'</div>';
+  if (p.loading) return '<p class="log-prompt muted">Loading the instructions…</p>';
+  if (p.error) return '<p class="log-prompt muted">'+esc(p.error)+'</p>';
+  return '<div class="log-prompt">'+button("Hide instructions","log-prompt","file","quiet",data)+button("Copy instructions","log-prompt-copy","file","quiet",data)+'</div><pre class="prompt-text" tabindex="0" aria-label="Full instructions">'+esc(p.text)+'</pre>';
+}
+function drawLog() { refreshLog(); if (activeView==="inbox") renderInbox(); }
+async function togglePrompt(id) {
+  if (prompts.get(id)?.text) { prompts.delete(id); drawLog(); return; }
+  prompts.set(id,{loading:true}); drawLog();
+  try { prompts.set(id,await request("/api/prompt?id="+encodeURIComponent(id))); }
+  catch(e) { prompts.set(id,{error:e.message}); }
+  drawLog();
+}
 function ticketLog(t) {
   const logProblems=logProblemsOf===String(t.id), all=logEntries(t), problems=all.filter(e=>e.problem), shown=logProblems?problems:all;
+  const a=taskActivity(t);
+  if (a.loading && !a.fetched) return '<div class="ticket-log" data-log-of="'+esc(t.id)+'">'+empty("Loading the log…")+'</div>';
   if (!all.length) return empty("Nothing has happened to this ticket yet.");
   const rows=shown.map(e=>{
     const head='<time datetime="'+new Date(e.at*1000).toISOString()+'">'+esc(logSeconds.format(new Date(e.at*1000)))+'</time><span class="log-text"><strong>'+esc(e.name)+'</strong><span>'+esc(e.line)+'</span></span>';
-    return '<li class="'+(e.problem?"problem":"")+'">'+(e.full && (e.full!==e.line || e.line.length>70)?'<details data-log="'+esc(e.id)+'"'+(openLogEntries.has(e.id)?" open":"")+'><summary>'+head+'</summary><pre>'+esc(e.full)+'</pre></details>':'<div class="log-row">'+head+'</div>')+'</li>';
+    return '<li class="'+(e.problem?"problem":"")+'">'+(e.full && (e.full!==e.line || e.line.length>70)?'<details data-log="'+esc(e.id)+'"'+(openLogEntries.has(e.id)?" open":"")+'><summary>'+head+'</summary><pre>'+esc(e.full)+'</pre>'+instructions(t,e)+'</details>':'<div class="log-row">'+head+'</div>')+'</li>';
   }).join("");
   const pick=(on,label)=>'<button type="button" class="chip" data-action="log-problems" data-id="'+esc(t.id)+'" data-on="'+on+'" aria-pressed="'+(logProblems===on)+'">'+label+'</button>';
   return '<div class="ticket-log" data-log-of="'+esc(t.id)+'"><div class="log-bar">'+pick(false,"All <span>"+all.length+"</span>")+pick(true,"Problems <span>"+problems.length+"</span>")+button("Copy log","log-copy","file","quiet",'data-id="'+esc(t.id)+'"')+'</div>'+
-    (rows?'<ol>'+rows+'</ol>':empty("No problems recorded."))+'</div>';
+    olderNote(a)+(rows?'<ol>'+rows+'</ol>':empty("No problems recorded."))+'</div>';
 }
 function refreshLog() {
   const box=$("#dialog .ticket-log"), t=box&&findTask(box.dataset.logOf);
@@ -1207,52 +1418,57 @@ function inboxCallout(t) {
     return box("failed",esc(head),rest?'<p class="message-text">'+esc(rest)+'</p>':'<p>Retry, or tell the agent how to proceed below.</p>');
   }
   if (t.status==="uncertain") return box("blocked","The delivery outcome is uncertain.",'<p>Check '+esc(t.destination||"the destination")+' before recording what happened. Nothing will be resent until you do.</p>');
-  if (t.status==="question") {
-    const q='<div class="markdown-body">'+taskMarkdown.render(plain(t.question||"The agent needs an answer."))+'</div>'+(t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"");
-    return box(t.checkout_inaccessible?"blocked":"decision",t.checkout_inaccessible?"The agent can't open the checkout folder.":"The agent needs an answer.",q+(answerChoices(t,true)||answerChoices(t)));
+  if (t.status==="question" && (t.question_context || t.checkout_inaccessible)) {
+    return box(t.checkout_inaccessible?"blocked":"decision",t.checkout_inaccessible?"The agent can't open the checkout folder.":"Why the agent is asking",
+      '<div class="markdown-body">'+taskMarkdown.render(plain(t.question_context||t.question))+'</div>');
   }
   return "";
 }
-const primaryActions={review_proposal:["Review & approve","inspect"],answer:["Answer","reply"],"folder-access":["Allow folder access","projects"],retry:["Retry","sync"],reconcile:["Record outcome","check"]};
-function taskPrimary(t, names=taskActionNames(t)) {
-  const first=names.find(n=>primaryActions[n] && !(n==="answer" && t.answer_choices?.length) && !(n==="retry" && t.status!=="failed"));
-  return first?[first,...primaryActions[first]]:null;
+// What the agent did, in its own words when it gave a summary. S hides or shows it.
+function cardSummary(t) {
+  const text=t.summary || (t.status==="done"?plain(t.result).slice(0,1600):t.status==="review"?t.reason:"");
+  if (!present(text)) return "";
+  return '<section class="card-summary"'+(summaryHidden?" hidden":"")+'><div class="markdown-body">'+taskMarkdown.render(plain(text))+'</div></section>';
 }
-function inboxActions(t) {
-  const id='data-id="'+esc(t.id)+'"', names=taskActionNames(t), primary=primaryActions;
-  const first=taskPrimary(t,names)?.[0];
-  const buttons=names.filter(n=>n!=="feedback").map(n=>{
-    const [,glyph,key]=taskShortcuts[n], [label]=n===first?primary[n]:taskShortcuts[n];
-    return button(label,n,glyph,n===first?"primary":"secondary",id+' aria-keyshortcuts="'+key+'" title="'+esc(label)+' ('+key+')"');
-  });
-  if (names.includes("feedback")) buttons.splice(first?1:0,0,button("Instruct","inbox-instruct","review","secondary",id+' aria-keyshortcuts="F" title="Instruct (F)"'));
-  const more=button("Open full details","detail","inspect","quiet",id)+runOn(t)+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"));
-  return '<div class="detail-bar">'+buttons.join("")+'<details class="more-menu"><summary class="iconbtn" aria-label="More task actions">'+icon("more",18)+'</summary><div class="menu">'+more+'</div></details></div>';
+function optionList(t) {
+  const options=t.options||[];
+  const items=options.map((o,i)=>'<li><button type="button" class="option'+(o.recommended?" recommended":"")+'" data-action="pick-option" data-id="'+esc(t.id)+'" data-option="'+esc(o.id)+'" data-kind="'+esc(o.kind)+'" data-version="'+esc(t.version)+'"'+
+    (o.kind==="approve" && (!t.draft || t.truncated?.length)?" disabled":"")+' aria-keyshortcuts="'+(i+1)+(o.recommended?" E":"")+'">'+
+    '<kbd>'+(i+1)+'</kbd><span><strong>'+esc(o.label)+'</strong>'+(o.detail?'<small>'+esc(o.detail)+'</small>':"")+'</span>'+(o.recommended?'<em>Recommended · E</em>':"")+'</button></li>').join("");
+  const extras=button("Reply","inbox-instruct","reply","quiet",'data-id="'+esc(t.id)+'" aria-keyshortcuts="R" title="Reply in your own words (R)"')+
+    button("Later","later","clock","quiet",'data-id="'+esc(t.id)+'" aria-keyshortcuts="L" title="Put off until later (L)"');
+  const more=button("Open full details","detail","inspect","quiet",'data-id="'+esc(t.id)+'"')+
+    Object.entries(priorityNames).map(([k,label])=>button("Priority: "+label,"set-priority",null,"quiet",'data-id="'+esc(t.id)+'" data-priority="'+k+'"')).join("")+
+    runOn(t)+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"));
+  return (items?'<ol class="options" aria-label="Options">'+items+'</ol>':"")+
+    '<div class="detail-bar">'+extras+'<details class="more-menu"><summary class="iconbtn" aria-label="More task actions">'+icon("more",18)+'</summary><div class="menu">'+more+'</div></details></div>';
 }
 function inboxDetail(t) {
-  if (!t) return '<div class="inbox-empty">'+icon("inbox",28)+'<strong>Select a task</strong><p>Its activity, details and controls open here.</p></div>';
+  if (!t) return '<div class="inbox-empty">'+icon("inbox",28)+'<strong>Nothing to open</strong><p>When an agent needs you, its card opens here.</p></div>';
   const repo=taskRepository(t), number=prNumber(t);
   const {name}=taskContext(t).find(([label])=>label==="Source")?.[2]||{name:"Local"};
   const chips='<div class="detail-chips"><span class="tag">'+sourceMark(name,15)+esc(repo||t.project||name)+'</span>'+(number?'<span class="tag">#'+esc(number)+'</span>':"")+(t.owner?'<span class="tag" title="Instance that owns this task">'+icon("stack",15)+'On '+esc(ownerLabel(t))+'</span>':"")+'</div>';
   const top='<div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button>'+chips+
-    '<div class="detail-icons">'+(t.url?sourceReference(t.url,"Open source"):"")+'<button type="button" class="iconbtn plain" data-action="detail" '+'data-id="'+esc(t.id)+'" aria-label="Open full details" title="Open full details">'+icon("expand",17)+'</button></div></div>';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
-  const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
+    '<div class="detail-icons">'+(t.worktree?'<button type="button" class="iconbtn plain" data-action="toggle-diff" data-id="'+esc(t.id)+'" aria-label="Show changes" title="Show changes">'+icon("git",17)+'</button>':"")+(t.url?sourceReference(t.url,"Open source"):"")+'<button type="button" class="iconbtn plain" data-action="detail" '+'data-id="'+esc(t.id)+'" aria-label="Open full details" title="Open full details">'+icon("expand",17)+'</button></div></div>';
+  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const results=(present(t.result) && t.status!=="failed"?group("Result & evidence",quote(t.result)):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"")+
     (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
     (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
   const tabs=[
     ["activity","Log",ticketLog(t)],
-    ["details","Details",facts([...taskContext(t),["Status",statusNames[t.status]||t.status],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Version",t.version]])+results],
+    ["details","Details",facts([...taskContext(t),["Status",statusNames[t.status]||t.status],["Priority",priorityNames[t.priority]||"Medium"],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Version",t.version]])+results],
+    ...(t.worktree?[["changes","Changes",diffBody(t)]]:[]),
     ...(t.worktree||t.repository?[["files","Files",facts([["Worktree",t.worktree],["Local checkout",t.repository],["Repository",repo]])]]:[]),
     ["context","Context",(present(reason)?group("Why this surfaced",quote(reason)):"")+(t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"")+
       (present(t.body)?group("Task context",'<div class="markdown-body">'+taskMarkdown.render(t.body)+'</div>'):"")+(t.evidence?.length?group("Supporting activity",evidenceList(t.evidence)):"") || empty("No context recorded.")]
   ];
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
+  // A proposal is never collapsed: E may approve only what is on screen in full.
   const proposal=t.status==="review" || present(t.draft) && t.status!=="done" ? proposalPreview(t) : "";
-  return top+'<h2 class="detail-title">'+esc(t.title)+'</h2><div class="detail-status">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    inboxCallout(t)+inboxActions(t)+reviewNotes(t)+proposal+
+  return top+'<h2 class="detail-title card-ask">'+esc(lineOne(t))+'</h2>'+
+    '<div class="detail-status">'+inboxPill(t)+priorityTag(t)+'<span class="muted card-title">'+esc(t.title)+'</span><time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
+    (t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+cardSummary(t)+inboxCallout(t)+reviewNotes(t)+proposal+optionList(t)+
     '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
 }
@@ -1265,26 +1481,76 @@ function composerState(t) {
 }
 function inboxComposer(t) {
   const c=composerState(t), draft=t?inboxDrafts.get(String(t.id))||"":"";
-  return '<form id="instruct-form" data-id="'+esc(t?.id??"")+'" data-version="'+esc(t?.version??"")+'" data-answering="'+!!c.answering+'"><label class="sr-only" for="instruct-text">'+(c.answering?"Answer the agent":"Instruct the agent")+'</label>'+
-    '<textarea id="instruct-text" name="text" rows="2" placeholder="'+esc(c.allowed?(c.answering?"Answer the agent…":"Instruct the agent…"):c.reason)+'" '+(c.allowed?"":"disabled")+'>'+esc(draft)+'</textarea>'+
-    '<div class="composer-foot"><small>'+(c.allowed?"⌘↵ to send. The agent resumes with your words.":"")+'</small><button type="submit" class="btn primary send" aria-label="Send" '+(c.allowed?"":"disabled")+'>'+icon("send",16)+'</button></div></form>';
+  return '<form id="instruct-form" data-id="'+esc(t?.id??"")+'" data-version="'+esc(t?.version??"")+'" data-answering="'+!!c.answering+'"><label class="sr-only" for="instruct-text">'+(c.answering?"Answer the agent":"Reply to the agent")+'</label>'+
+    '<textarea id="instruct-text" name="text" rows="2" placeholder="'+esc(c.allowed?(c.answering?"Answer the agent…":"Reply to the agent…"):c.reason)+'" '+(c.allowed?"":"disabled")+'>'+esc(draft)+'</textarea>'+
+    '<div class="composer-foot"><small>'+(c.allowed?"⌘↵ to send. The agent picks up where it left off.":"")+'</small><button type="submit" class="btn primary send" aria-label="Send" '+(c.allowed?"":"disabled")+'>'+icon("send",16)+'</button></div></form>';
 }
 const inboxSkeleton='<div class="inbox" id="inbox"><section class="inbox-list" aria-label="Tasks that need you"><div id="inbox-head"></div><div id="inbox-rows"></div></section>'+
-  '<aside class="inbox-detail" aria-label="Open task"><div id="inbox-detail"></div><div id="inbox-composer"></div></aside></div>';
+  '<aside class="inbox-detail" aria-label="Open task"><div id="inbox-detail"></div><div id="inbox-composer"></div></aside><aside class="inbox-diff" id="inbox-diff" aria-label="Code changes" hidden></aside></div>';
 function renderInbox() {
   const {all,shown}=inboxTasks();
-  if (selectedTask==null || !findTask(selectedTask)) selectedTask=shown[0]?.id ?? null;
-  const t=selectedTask!=null?findTask(selectedTask):null;
-  $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && !!t);
+  // After you answer a card, the next one is already on screen.
+  if (selectedTask===HERMES && !state.orchestrator) selectedTask=null;
+  if (selectedTask!==HERMES && (selectedTask==null || !shown.some(t=>String(t.id)===String(selectedTask)))) {
+    const was=lastOrder.indexOf(String(selectedTask));
+    const keep=selectedTask!=null && findTask(selectedTask) && was<0 && inboxNarrowOpen;
+    if (!keep) selectedTask=(was>=0?shown[Math.min(was,shown.length-1)]:shown[0])?.id ?? (state.orchestrator?HERMES:null);
+  }
+  lastOrder=shown.map(t=>String(t.id));
+  const chat=selectedTask===HERMES, summary=!chat && selectedTask!=null?findTask(selectedTask):null;
+  // The card shows the full text, loaded on demand, with the row's line one and options from the summary.
+  const full=summary && fullTask(summary);
+  let t=full && full!==summary?{...full,...Object.fromEntries(["ask_line","options","urgent","importance","needs_you"].map(k=>[k,summary[k]]))}:full;
+  if (summary && !t) {
+    t=summary;
+    loadFullTask(summary).then(()=>{ if (String(selectedTask)===String(summary.id)) renderInbox(); },()=>{});
+  }
+  $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && (!!t || chat));
+  $("#inbox").classList.toggle("chat-open",chat);
+  if (chat) { const last=hermesLast(); if (last) localStorage.setItem("hermes-seen",String(last.at)); }
   setIfChanged($("#inbox-head"),inboxHead(all));
   setIfChanged($("#inbox-rows"),inboxList(shown));
+  if (chat) {
+    const detail=$("#inbox-detail");
+    if (!$("#ib-thread")) {
+      setIfChanged(detail,'<div class="inbox-chat"><div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button></div>'+
+        '<div id="ib-chat-head"></div><div class="chat-thread" id="ib-thread" aria-live="polite"></div><div id="ib-composer"></div></div>');
+    }
+    renderChat($("#ib-chat-head"),$("#ib-thread"),$("#ib-composer"));
+    renderDiff(null);
+    const box=$("#inbox-composer"); if (box.dataset.signature!=="chat") { box.innerHTML=""; box.dataset.signature="chat"; }
+    return;
+  }
   setIfChanged($("#inbox-detail"),inboxDetail(t));
+  renderDiff(t);
   const c=composerState(t), signature=[t?.id,t?.version,c.allowed,c.answering].join("|"), box=$("#inbox-composer");
   if (box.dataset.signature!==signature) {
     const focused=box.contains(document.activeElement);
     box.innerHTML=inboxComposer(t); box.dataset.signature=signature;
     if (focused && c.allowed) { const area=$("#instruct-text"); area.focus({preventScroll:true}); area.setSelectionRange(area.value.length,area.value.length); }
   }
+}
+// Code changes open beside the card for a task with a worktree.
+const diffClosed=new Set();
+function renderDiff(t) {
+  const pane=$("#inbox-diff");
+  if (!pane) return;
+  const show=t && t.worktree && !diffClosed.has(String(t.id));
+  pane.hidden=!show; $("#inbox").classList.toggle("diff-open",!!show);
+  if (!show) return;
+  setIfChanged(pane,'<div class="pane-head"><strong>Changes</strong><button type="button" class="iconbtn plain" data-action="toggle-diff" data-id="'+esc(t.id)+'" aria-label="Hide changes">'+icon("close",16)+'</button></div>'+diffBody(t));
+}
+function diffBody(t) {
+  const key=t.id+":"+t.version;
+  if (!diffs.has(key)) { diffs.set(key,{loading:true}); void loadDiff(t,key); }
+  const d=diffs.get(key);
+  return d.loading?'<p class="muted">Reading the changes…</p>':d.error?'<p class="muted">'+esc(d.error)+'</p>':!d.diff?'<p class="muted">No changes in the worktree yet.</p>':
+    '<pre class="diff">'+d.diff.split("\n").map(line=>'<span class="'+(/^(diff |index |--- |\+\+\+ |New file )/.test(line)?"diff-head":line.startsWith("@@")?"diff-hunk":line.startsWith("+")?"diff-add":line.startsWith("-")?"diff-del":"diff-ctx")+'">'+esc(line)+'</span>').join("")+'</pre>'+(d.truncated?'<p class="muted">Cut short. Open the worktree for the rest.</p>':"");
+}
+async function loadDiff(t,key) {
+  try { const r=await request("/api/action",{op:"task_diff",id:t.id}); diffs.set(key,{diff:r.diff,truncated:r.truncated}); }
+  catch(e) { diffs.set(key,{error:e.message}); }
+  if (activeView==="inbox") renderInbox();
 }
 function selectInboxTask(id,{focusRow=false,open=true}={}) {
   selectedTask=id; detailTab="activity"; if (open) inboxNarrowOpen=true;
@@ -1299,19 +1565,89 @@ async function sendInstruction(form) {
   const send=form.querySelector('[type="submit"]'); send.disabled=true; running=true;
   try {
     await request("/api/action",payload);
-    inboxDrafts.delete(String(t.id)); area.value="";
-    notify(answering?"Answer submitted. The agent resumes.":"Instruction sent. The agent resumes with it.");
+    inboxDrafts.delete(String(t.id)); area.value=""; area.blur();
+    notify(answering?"Answer sent. The agent picks up where it left off.":"Sent back. The agent picks up where it left off.");
   } catch(e) { notify(e.message); }
   finally { running=false; send.disabled=false; await refresh(); }
 }
-async function retryGroup(key) {
-  const members=state.tasks.filter(t=>inboxKind(t)==="failed" && errorKey(t)===key);
-  let done=0;
-  for (const t of members) { try { await request("/api/action",{op:"retry",id:t.id}); done++; } catch { /* reported below */ } }
-  notify(done===members.length?done+" tasks queued for retry.":done+" of "+members.length+" tasks queued. Retry the rest one by one.");
+// One numbered option. Approvals carry the version on screen; the service refuses any other.
+async function pickOption(el) {
+  const t=findTask(el.dataset.id), kind=el.dataset.kind;
+  if (!t) return;
+  if (kind==="reply") { handleAction({dataset:{action:"inbox-instruct",id:t.id}}); return; }
+  if (kind==="folder") { handleAction({dataset:{action:"folder-access",id:t.id}}); return; }
+  if (kind==="checkout") { handleAction({dataset:{action:"pick-checkout",id:t.id,version:t.version}}); return; }
+  if (kind==="reconcile") { handleAction({dataset:{action:"reconcile",id:t.id}}); return; }
+  if (running) return;
+  running=true;
+  try {
+    const r=await request("/api/action",{op:"pick",id:t.id,version:Number(el.dataset.version),option:el.dataset.option});
+    if (["close","seen"].includes(kind)) undoStack.push(t.id);
+    notify({approve:r.relayed_to?"Approved. "+r.relayed_to+" sends it.":"Approved and sent.",close:"Task closed. Z undoes it.",seen:"Marked done. Z undoes it.",retry:"A fresh agent is on it.",answer:"Answer sent. The agent continues."}[kind]||"Sent back to the agent.");
+  } catch(e) { notify(e.message); }
+  finally { running=false; await refresh(); }
+}
+async function taskOp(payload,message,undoable=true) {
+  try { await request("/api/action",payload); if (undoable) undoStack.push(payload.id); notify(message); }
+  catch(e) { notify(e.message); }
   await refresh();
 }
-const pages = {board:()=>boardSkeleton,inbox:()=>inboxSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
+async function undoLast() {
+  const id=undoStack.pop();
+  if (id==null) { notify("Nothing to undo. Sends can never be undone."); return; }
+  try { await request("/api/action",{op:"undo",id}); notify("Undone."); }
+  catch(e) { notify(e.message); }
+  await refresh();
+}
+// Later: put a task off until a time you pick, in your own timezone.
+function laterTimes() {
+  const at=(days,hour)=>{const d=new Date(); d.setDate(d.getDate()+days); d.setHours(hour,0,0,0); return d;};
+  const evening=at(0,18), monday=at((8-new Date().getDay())%7||7,9);
+  return [["In 3 hours",new Date(Date.now()+3*3600e3)],...(evening>new Date()?[["This evening",evening]]:[]),["Tomorrow morning",at(1,9)],["Next Monday",monday]];
+}
+function openLater(id) {
+  const t=findTask(id); if (!t) return;
+  const presets=laterTimes().map(([label,d])=>button(label+" · "+d.toLocaleString(undefined,{weekday:"short",hour:"2-digit",minute:"2-digit"}),"snooze-at",null,"secondary",'data-id="'+esc(id)+'" data-until="'+Math.round(d/1000)+'"')).join("");
+  showDialog("later","Put off until later",'<p class="form-intro">'+esc(lineOne(t))+'</p><div class="later-presets">'+presets+'</div>'+
+    '<label class="field"><span>Or pick a time</span><input type="datetime-local" id="later-custom"></label>'+
+    (t.snoozed_until?button("Bring it back now","snooze-at",null,"quiet",'data-id="'+esc(id)+'" data-until="0"'):""),{id},
+    '<div class="dialog-footer">'+button("Cancel","close",null,"quiet")+button("Put off","snooze-custom",null,"primary",'data-id="'+esc(id)+'"')+'</div>');
+}
+// Command palette: every action by name.
+function paletteCommands() {
+  const t=activeView==="inbox"&&selectedTask!=null?findTask(selectedTask):null;
+  const cmds=[["New task","N",()=>handleAction({dataset:{action:"task"}})],["Inbox","",()=>{location.hash="inbox";}],["Board","B",()=>{location.hash="board";}],
+    ["Undo","Z",undoLast],["Search tasks","",()=>{location.hash="tasks"; requestAnimationFrame(()=>$("#task-search")?.focus());}],
+    ...Object.keys(viewNames).filter(k=>!["inbox","board"].includes(k)).map(k=>["Go to "+viewNames[k],"",()=>{location.hash=k;}]),
+    ["Order projects","",()=>{location.hash="projects";}],
+    [state.settings.notifications===false?"Turn notifications on":"Turn notifications off","",()=>mutate({op:"settings",notifications:state.settings.notifications===false},"Notification setting saved.")]];
+  if (t) {
+    cmds.unshift(...Object.entries(priorityNames).map(([k,label])=>["Priority: "+label+" · "+lineOne(t),"",()=>taskOp({op:"set_priority",id:t.id,priority:k},"Priority set to "+label+".")]),
+      ["Later · "+lineOne(t),"L",()=>openLater(t.id)],["Reply · "+lineOne(t),"R",()=>handleAction({dataset:{action:"inbox-instruct",id:t.id}})],
+      ["Open full details · "+lineOne(t),"",()=>handleAction({dataset:{action:"detail",id:t.id}})]);
+    (t.options||[]).forEach((o,i)=>cmds.unshift([o.label+" · "+lineOne(t),String(i+1),()=>pickOption({dataset:{id:t.id,kind:o.kind,option:o.id,version:String(t.version)}})]));
+  }
+  return cmds;
+}
+let paletteItems=[], paletteIndex=0;
+function openPalette() {
+  showDialog("palette","Command palette",'<input id="palette-input" class="palette-input" placeholder="Type a command…" autocomplete="off" aria-controls="palette-list"><ul id="palette-list" class="palette-list" role="listbox"></ul>');
+  $("#dialog").classList.add("palette");
+  renderPalette("");
+  $("#palette-input").focus();
+}
+function renderPalette(q) {
+  const words=q.toLowerCase().split(/\s+/).filter(Boolean);
+  paletteItems=paletteCommands().filter(([label])=>words.every(w=>label.toLowerCase().includes(w))).slice(0,40);
+  paletteIndex=Math.min(paletteIndex,Math.max(0,paletteItems.length-1));
+  $("#palette-list").innerHTML=paletteItems.map(([label,key],i)=>'<li role="option" aria-selected="'+(i===paletteIndex)+'" data-action="palette-run" data-index="'+i+'"><span>'+esc(label)+'</span>'+(key?'<kbd>'+esc(key)+'</kbd>':"")+'</li>').join("")||'<li class="muted">No matching command.</li>';
+  $("#palette-list [aria-selected=true]")?.scrollIntoView({block:"nearest"});
+}
+function runPalette(i) {
+  const item=paletteItems[i]; if (!item) return;
+  $("#dialog").close(); void item[2]();
+}
+const pages = {inbox:()=>inboxSkeleton,board:()=>boardSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,learned:learnedPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
 function closeMenu() {
   document.body.classList.remove("menu-open"); $("#scrim").hidden=true;
   $(".menu-toggle")?.setAttribute("aria-expanded","false");
@@ -1330,19 +1666,23 @@ function render() {
     if (view==="activity") { setIfChanged($("#activity-list"),activityList()); return; }
     if (view==="board") { renderBoard(); return; }
     if (view==="inbox") { renderInbox(); return; }
+    if (view==="board") { renderBoard(); return; }
     if (view==="overview") { renderOverview(); return; }
     if (view==="settings" && document.activeElement.name==="set-slots") return;
     if (view==="setup") { const p=$("#vps-progress"); if (p && !p.contains(document.activeElement)) setIfChanged(p,vpsProgress()); return; }
   }
   if (activeView===view && view==="board") { renderBoard(); return; }
   if (activeView===view && view==="inbox") { renderInbox(); return; }
+  if (activeView===view && view==="board") { renderBoard(); return; }
   if (activeView===view && view==="overview" && $("#ov-top")) { renderOverview(); return; }
   activeView=view; setIfChanged($("#main"),pages[view]());
   if (view==="board") renderBoard();
   if (view==="inbox") renderInbox();
+  if (view==="board") renderBoard();
   if (view==="overview") renderOverview();
   if (view==="settings") void loadAgents();
   if (view==="setup" || view==="overview") void loadSetup();
+  if (view==="overview") void loadReport();
   document.title=viewNames[view]+" · MeMyselfAI";
   if (switched) { closeMenu(); $("#main").scrollTop=0; window.scrollTo(0,0); }
 }
@@ -1370,6 +1710,9 @@ async function refresh() {
     const result=await request("/api/state");
     if (!Array.isArray(result.tasks)) throw new Error("The local service returned an incomplete workspace.");
     Object.assign(state,result); loaded=true; $("#network").hidden=true; render();
+    if (activeView==="activity") void loadActivity();
+    if (activeView==="overview") void loadReport();
+    if (notifiedTask && findTask(notifiedTask)) { const id=notifiedTask; notifiedTask=""; openTaskFromChat(id); }
     if (vpsActive() || !setupOpened) void loadSetup();
     refreshLog();
     if (dialogState?.type==="detail" || dialogState?.type==="review_proposal") {
@@ -1499,6 +1842,7 @@ function facts(items) {
 }
 function group(label,html) { return '<section class="detail-group"><h3>'+sourceMark(label)+'</h3>'+html+'</section>'; }
 function draftPreview(t) {
+  if (t.truncated?.includes("draft")) return '<p class="section-note" role="status">Loading the full proposal…</p>';
   if (t.operation==="submit PR review") return facts([["Review type","Comment"],["Commit",t.payload?.commit_id]])+quote(t.draft);
   if (t.operation==="calendar_event" && t.calendar_payload) {
     const event=t.calendar_payload;
@@ -1516,9 +1860,26 @@ function structuredDraft(t) {
 function branchPreview(t,data) {
   const files=data.files, count=files.length+" changed file"+(files.length===1?"":"s");
   const lines=text=>{ const n=plain(text).split("\n").length; return n+" line"+(n===1?"":"s"); };
+  const diffs=new Map((Array.isArray(data.diffs)?data.diffs:[]).map(d=>[d.path,d]));
+  const mode=f=>f.mode==="100755"?"executable (100755)":"regular file ("+esc(f.mode||"100644")+")";
+  const content=f=>'<details><summary>Full proposed content · '+lines(f.content)+' · '+mode(f)+'</summary>'+quote(f.content)+'</details>';
+  const file=f=>{
+    const d=diffs.get(f.path);
+    if (!d) return '<details><summary>'+esc(f.path)+' · '+lines(f.content)+'</summary>'+quote(f.content)+'</details>';
+    const label={added:"new file",modified:"modified",unchanged:"unchanged",binary:"current file is not text"}[d.status]||d.status;
+    const stats=d.status==="binary"?"":' · <span class="diff-add">+'+Number(d.additions)+'</span> <span class="diff-del">−'+Number(d.deletions)+'</span>';
+    const rows=Array.isArray(d.diff)?d.diff:[];
+    const note=d.truncated?'<p class="policy-note">Showing the first '+(rows.length-2)+' diff lines. The full proposed content is below.</p>':"";
+    return '<details class="diff-file"'+(rows.length-2<=80?" open":"")+'><summary>'+esc(f.path)+' · '+esc(label)+stats+(f.mode==="100755"?" · executable":"")+'</summary>'+
+      (rows.length?diffView(rows):"")+note+content(f)+'</details>';
+  };
   return '<p class="policy-note">Publishing writes to GitHub as '+esc(t.account||"your account")+', so it waits for your approval.</p>'+
-    facts([["Branch",data.branch],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],["Fixes issue",data.issue?"#"+data.issue:""],["Commit message",data.message]])+
-    group(count,files.map(f=>'<details><summary>'+esc(f.path)+' · '+lines(f.content)+'</summary>'+quote(f.content)+'</details>').join(""));
+    facts([["Repository",data.repository],["Branch",data.branch],["Based on",data.base+(data.sha?" at "+String(data.sha).slice(0,7):"")],["Fixes issue",data.issue?"#"+data.issue:""],["Commit message",data.message]])+
+    group(count,files.map(file).join(""));
+}
+function diffView(rows) {
+  const kind=(line,i)=>i<2?"diff-head":line.startsWith("@@")?"diff-hunk":line.startsWith("+")?"diff-add":line.startsWith("-")?"diff-del":line.startsWith("\\")?"diff-note":"diff-ctx";
+  return '<pre class="diff" aria-label="Unified diff">'+rows.map((line,i)=>'<span class="'+kind(line,i)+'">'+esc(line)+'</span>').join("")+'</pre>';
 }
 const present=v=>v!=null && v!=="" && (!Array.isArray(v)||v.length>0);
 function proposalPreview(t) {
@@ -1535,10 +1896,13 @@ function approvalButton(t) {
 function staleWarning(t,action) {
   return '<div id="stale" class="policy-note" hidden>This task changed. '+button("View latest",action,"sync","secondary",'data-id="'+esc(t.id)+'"')+'</div>';
 }
+function taskHistory(t) {
+  return (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
+    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
+}
 function detailTask(t) {
   const id='data-id="'+esc(t.id)+'"';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
-  const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
+  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const context = (present(reason)?group("Why this surfaced",quote(reason)):"")+
     facts([...taskContext(t),["Local checkout",(t.origin?.repository || t.github_repository) && t.repository],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Worktree",t.worktree]])+
     (t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"")+
@@ -1549,8 +1913,6 @@ function detailTask(t) {
     (t.findings?.length?group("Test findings",t.findings.map(id=>button(findTask(id)?.title||id,"detail","tasks","secondary",'data-id="'+esc(id)+'"')).join("")):"")+
     (t.special==="app_finding" && t.milestones?.issue?group("GitHub",sourceReference("https://github.com/"+t.milestones.repository+"/issues/"+t.milestones.issue,"Issue #"+t.milestones.issue)+" "+sourceReference(t.milestones.url,"Pull request #"+t.milestones.pr)+" "+sourceReference(t.receipts.find(r=>r.operation==="submit PR review")?.receipt,"Posted review")):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"");
-  const history = (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
-    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
   const recovery = (Array.isArray(t.recovered)&&t.recovered.length)?group("Recovered tasks",t.recovered.map(id=>{
     const found=findTask(id); return found?button(found.title,"detail","tasks","secondary",'data-id="'+esc(found.id)+'"'):'<p>'+esc(id)+'</p>';
   }).join("")):"";
@@ -1565,7 +1927,7 @@ function detailTask(t) {
       (present(t.question)?group("Agent question",'<div class="markdown-body">'+taskMarkdown.render(t.question)+'</div>'+
         (t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"")+answerChoices(t,true)):"")+reviewNotes(t)+actionPreview+results+recovery],
     ["context","Why it surfaced & context",context],
-    ["activity","Log",'<div class="log-slot">'+ticketLog(t)+'</div>'+history]
+    ["activity","Log",'<div class="log-slot">'+ticketLog(t)+'</div>'+taskHistory(t)]
   ];
   return staleWarning(t,"detail")+
     '<div class="tabs task-tabs" role="tablist" aria-label="Task details">'+tabs.map(([key,label],i)=>
@@ -1748,22 +2110,61 @@ async function submitSignIn(form) {
   }
 }
 const findTask=id=>state.tasks.find(t=>String(t.id)===String(id));
-function handleAction(el) {
+// The poll carries a preview of each task's long text (listed in `truncated`); opening a task reads it in full.
+// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
+const fullTasks=new Map();
+const taskSignature=t=>JSON.stringify(findTask(t.id)||t);
+function fullTask(t) {
+  if (!t?.truncated?.length) return t;
+  const hit=fullTasks.get(String(t.id));
+  return hit?.task && hit.signature===JSON.stringify(t) ? hit.task : null;
+}
+function loadFullTask(t) {
+  const id=String(t.id), signature=JSON.stringify(t), cached=fullTasks.get(id);
+  if (cached?.signature===signature) return cached.task?Promise.resolve(cached.task):cached.promise;
+  const promise=request("/api/task?id="+encodeURIComponent(id)).then(
+    task=>{ if (fullTasks.get(id)?.promise===promise) fullTasks.set(id,{signature,task}); return task; },
+    e=>{ if (fullTasks.get(id)?.promise===promise) fullTasks.delete(id); throw e; });
+  fullTasks.set(id,{signature,promise});
+  return promise;
+}
+// Dialogs that show a task's text or approve its version wait for the full task.
+const fullTextActions=new Set(["detail","review_proposal","answer","feedback","reconcile"]);
+function handleAction(el, loaded=null) {
   const {action,id,kind,project}=el.dataset;
-  const t=id?findTask(id):null;
+  const summary=id?findTask(id):null;
+  if (summary && !loaded && fullTextActions.has(action) && !fullTask(summary)) {
+    loadFullTask(summary).then(full=>handleAction(el,full),e=>notify(e.message)); return;
+  }
+  const t=loaded || (summary && fullTask(summary)) || summary;
   const selectedProject=projectFilter||state.projects[0]?.name||"";
   switch(action) {
     case "menu": document.body.classList.add("menu-open"); $("#scrim").hidden=false; el.setAttribute("aria-expanded","true"); $("#sidebar nav a")?.focus(); return;
     case "close": $("#dialog").close(); return;
-    case "log-problems": logProblemsOf=el.dataset.on==="true"?el.dataset.id:""; refreshLog(); if (activeView==="inbox") renderInbox(); return;
+    case "log-problems": logProblemsOf=el.dataset.on==="true"?el.dataset.id:""; drawLog(); return;
+    case "log-prompt": void togglePrompt(el.dataset.prompt); return;
+    case "log-prompt-copy": navigator.clipboard.writeText(prompts.get(el.dataset.prompt)?.text||"").then(()=>notify("Instructions copied"),()=>notify("The instructions could not be copied")); return;
     case "log-copy": if (t) navigator.clipboard.writeText(logText(t)).then(()=>notify("Log copied"),()=>notify("The log could not be copied")); return;
     case "view-log": selectTaskTab($("#tab-activity")); return;
     case "task-tab": selectTaskTab(el); return;
     case "inbox-select": selectInboxTask(el.dataset.id); return;
     case "inbox-back": inboxNarrowOpen=false; renderInbox(); document.querySelector('.inbox-row[data-row="'+CSS.escape(String(selectedTask))+'"] .task-open')?.focus(); return;
-    case "inbox-filter": inboxFilter=el.dataset.filter; selectedTask=null; inboxNarrowOpen=false; renderInbox(); return;
-    case "inbox-group": collapsedGroups.has(el.dataset.key)?collapsedGroups.delete(el.dataset.key):collapsedGroups.add(el.dataset.key); renderInbox(); return;
-    case "inbox-retry-all": void retryGroup(el.dataset.key); return;
+    case "inbox-filter": inboxFilter=el.dataset.filter||"all"; selectedTask=null; inboxNarrowOpen=false; renderInbox(); return;
+    case "pick-option": void pickOption(el); return;
+    case "later": openLater(id); return;
+    case "snooze-at": $("#dialog").close(); void taskOp({op:"snooze",id,until:Number(el.dataset.until)},Number(el.dataset.until)?"Put off until "+fullDate(el.dataset.until)+". Z undoes it.":"Back in your inbox."); return;
+    case "snooze-custom": {
+      const value=$("#later-custom")?.value;
+      if (!value) { showError("Pick a preset or a time."); return; }
+      $("#dialog").close(); void taskOp({op:"snooze",id,until:Math.round(new Date(value)/1000)},"Put off until "+new Date(value).toLocaleString()+". Z undoes it."); return;
+    }
+    case "set-priority": void taskOp({op:"set_priority",id,priority:el.dataset.priority},"Priority set to "+priorityNames[el.dataset.priority]+". Z undoes it."); return;
+    case "go-board": location.hash="board"; return;
+    case "board-open": openFromBoard(id); return;
+    case "palette": openPalette(); return;
+    case "palette-run": runPalette(Number(el.dataset.index)); return;
+    case "toggle-diff": diffClosed.has(String(id))?diffClosed.delete(String(id)):diffClosed.add(String(id)); renderInbox(); return;
+    case "project-move": void moveProject(el.dataset.project,Number(el.dataset.step)); return;
     case "inbox-tab": detailTab=el.dataset.tab; renderInbox(); document.querySelector('.detail-tabs [data-tab="'+detailTab+'"]')?.focus(); return;
     case "callout-toggle": collapsedCallouts.has(el.dataset.id)?collapsedCallouts.delete(el.dataset.id):collapsedCallouts.add(el.dataset.id); renderInbox(); return;
     case "inbox-instruct": {
@@ -1799,6 +2200,8 @@ function handleAction(el) {
     case "check-folder": void checkFolder(el); return;
     case "open-folder-settings":
       void request("/api/action",{op:"open_folder_settings"}).catch(e=>showError(e.message)); return;
+    case "overview-blocker": inboxFilter=el.dataset.filter||"all"; inboxProject=""; localStorage.setItem("inbox-project",""); selectedTask=null; inboxNarrowOpen=false; location.hash="inbox"; return;
+    case "overview-project": filter="all"; projectFilter=el.dataset.project; query=""; location.hash="tasks"; return;
     case "filter": filter=el.dataset.filter; if (activeView!=="tasks") {projectFilter="";query="";location.hash="tasks";} else render(); return;
     case "reload": void getSchemas(); void refresh(); return;
     case "project-details": {
@@ -1836,7 +2239,7 @@ function handleAction(el) {
     case "self_check": void mutate({op:action},"App checks queued."); return;
     case "connect_app_repo": void mutate({op:action},"App repository connected."); return;
     case "app_finding": openForm(action,"Report an app finding",input("title","Issue title",{required:true})+input("body","Observed behavior and steps to reproduce",{type:"textarea",required:true}),"Track finding",{},"This finding will enter Tasks for the MeMyselfAI repository."); return;
-    case "task": openForm("task","New task",input("title","Task title",{required:true,placeholder:"What needs doing?"})+projectField(selectedProject)+selectField("priority","Priority",priorityChoices,3)+input("body","Instructions",{type:"textarea",placeholder:"Add context and describe the outcome you need."}),"Create task"); return;
+    case "task": openForm("compose","New task",input("text","Task, or a pasted list",{type:"textarea",required:true,placeholder:"What needs doing? Paste a list and each item becomes its own task."})+projectField(selectedProject)+selectField("priority","Priority",priorityChoices,"medium"),"Start",{},"One task per line of a list, each with its own agent. Any other text is one task, its first line the title."); return;
     case "project": {
       const p=state.projects.find(x=>x.name===project);
       openForm("project",p?"Edit project":"Add project",input("name","Project name",{value:p?.name,required:true,readonly:!!p})+parentField(p)+repositoryFields(p?.repos),"Save project",{project});
@@ -1851,7 +2254,7 @@ function handleAction(el) {
     }
     case "agents": void loadAgents(true); return;
     case "orchestrator-ask": openForm("orchestrator_prompt","Ask the orchestrator",input("text","Message",{type:"textarea",required:true,placeholder:"What's on my plate this week?"}),"Send",{},"The orchestrator reads your connected accounts through MeMyselfAI and can start tasks. Anything it prepares to send still needs your approval in dry mode."); return;
-    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); return;
+    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); void loadReport(true); return;
     case "chat-report": void sendChat(reportPrompt()); return;
     case "chat-quick": void sendChat(el.dataset.text); return;
     case "chat-focus": $("#chat-text")?.focus(); return;
@@ -1903,12 +2306,13 @@ function handleAction(el) {
     case "review_proposal":
       if (!t) return;
       if (t.status==="review") {
-        showDialog(action,t.title,staleWarning(t,action)+proposalPreview(t),{task:t,signature:JSON.stringify(t)},
+        showDialog(action,t.title,staleWarning(t,action)+proposalPreview(t),{task:t,signature:taskSignature(t)},
           '<div class="dialog-footer">'+button("Cancel","close",null,"quiet")+approvalButton(t)+'</div>');
         return;
       }
       // A refreshed proposal may already have moved to another state.
-    case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:JSON.stringify(t)}); return;
+    case "activity-older": void loadActivity(true); return;
+    case "detail": if (t) showDialog("detail",t.title,detailTask(t),{task:t,signature:taskSignature(t)}); return;
     case "pick-checkout":
       void answerWithFolder(id,Number(el.dataset.version)); return;
     case "answer":
@@ -1946,11 +2350,12 @@ function handleAction(el) {
     case "schedule_cancel": void mutate({op:action,id},"Schedule cancelled."); return;
     case "context_retire": void mutate({op:action,id},"Context retired. Agents will no longer receive it."); return;
     case "context_restore": void mutate({op:action,id},"Context restored."); return;
+    case "learning_remove": void mutate({op:action,id},"Removed. Agents will no longer use it."); return;
     case "handoff": void mutate({op:"rule",project,kind,mode:"auto"},"Autonomous handling allowed. Dry mode still applies while it is on."); return;
     case "sync": void mutate({op:action},"Source sync requested."); return;
   }
 }
-const messages={instance_checkout:"Checkout added.",instance_join:"Paired. The instances now share work.",instance_rename:"Instance renamed.",instance_remove:"Instance removed and workspace key rotated.",orchestrator_prompt:"Message sent to the orchestrator.",close_task:"Task closed.",ignorelist:"Ignore list saved.",app_finding:"Finding tracked.",chat_source_config:"Chat source saved.",suggestion_config:"Activity sources saved.",task:"Task created.",project:"Project saved.",report:"Investigation requested.",style:"Style preference submitted for review.",rule:"Decision rule saved.",settings:"Settings saved.",connect:"Connection saved.",feedback:"Feedback recorded.",answer:"Answer submitted.",reconcile:"Delivery outcome recorded.",dismiss:"Task dismissed.",disconnect:"Account disconnected.",demo:"Sample workspace loaded.",revert_skill:"Revision reverted."};
+const messages={compose:"Started. Each task has its own agent.",instance_checkout:"Checkout added.",instance_join:"Paired. The instances now share work.",instance_rename:"Instance renamed.",instance_remove:"Instance removed and workspace key rotated.",orchestrator_prompt:"Message sent to the orchestrator.",close_task:"Task closed.",ignorelist:"Ignore list saved.",app_finding:"Finding tracked.",chat_source_config:"Chat source saved.",suggestion_config:"Activity sources saved.",task:"Task created.",project:"Project saved.",report:"Investigation requested.",style:"Style preference submitted for review.",rule:"Decision rule saved.",settings:"Settings saved.",connect:"Connection saved.",feedback:"Feedback recorded.",answer:"Answer submitted.",reconcile:"Delivery outcome recorded.",dismiss:"Task dismissed.",disconnect:"Account disconnected.",demo:"Sample workspace loaded.",revert_skill:"Revision reverted."};
 async function signInAgent(agent) {
   try {
     const result=await request("/api/action",{op:"agent_sign_in",agent});
@@ -2003,7 +2408,7 @@ document.addEventListener("input",event=>{
   if (el.id==="instruct-text") inboxDrafts.set(el.form.dataset.id,el.value);
   if (el.id==="board-search") {boardQuery=el.value;renderBoard();}
   if (el.id==="task-search") {query=el.value;setIfChanged($("#task-list"),taskList());}
-  if (el.id==="activity-search") {activityQuery=el.value;setIfChanged($("#activity-list"),activityList());}
+  if (el.id==="activity-search") {activityQuery=el.value;clearTimeout(activityTimer);activityTimer=setTimeout(drawActivity,250);}
   if (el.closest("#editor")) rememberForm();
 });
 document.addEventListener("change",event=>{
@@ -2015,13 +2420,12 @@ document.addEventListener("change",event=>{
   }
   if (event.target.id==="board-project") {boardProject=event.target.value;localStorage.setItem("board-project",boardProject);renderBoard();}
   if (event.target.id==="board-instance") {instanceFilter=event.target.value;renderBoard();}
-  if (event.target.dataset.priorityFor) {void setPriority(event.target.dataset.priorityFor,Number(event.target.value));return;}
-  if (event.target.id==="auto-group") {autoGroup=event.target.checked;localStorage.setItem("inbox-autogroup",autoGroup?"on":"off");renderInbox();}
+  if (event.target.dataset.priorityFor) {void setPriority(event.target.dataset.priorityFor,event.target.value);return;}
   if (event.target.id==="inbox-project") {inboxProject=event.target.value;localStorage.setItem("inbox-project",inboxProject);selectedTask=null;inboxNarrowOpen=false;renderInbox();}
-  if (event.target.id==="inbox-sort") {inboxSort=event.target.value;localStorage.setItem("inbox-sort",inboxSort);renderInbox();}
   if (event.target.id==="task-project") {projectFilter=event.target.value;setIfChanged($("#task-list"),taskList());}
   if (event.target.id==="task-instance") {instanceFilter=event.target.value;setIfChanged($("#task-list"),taskList());}
   if (event.target.id==="activity-connection") location.hash = event.target.value?"activity?connection="+encodeURIComponent(event.target.value):"activity";
+  if (event.target.id==="learned-author") {learnedAuthor=event.target.value;setIfChanged($("#learned-list"),learnedList());}
   if (event.target.id==="activity-project") {activityProject=event.target.value;setIfChanged($("#activity-list"),activityList());}
   if (event.target.closest("#editor")) rememberForm();
   if (event.target.name?.startsWith("set-")) settingChanged(event.target);
@@ -2037,8 +2441,9 @@ function settingChanged(el) {
   if (key==="subscription") payload.orchestrator_subscription=value;
   if (key==="preference") payload.preference=value;
   if (key==="slots") payload.slots=Number(value||0);
+  if (key==="notifications") payload.notifications=el.checked;
   if (key==="agent-review") payload.agent_review=el.checked;
-  const said={dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved.","agent-review":el.checked?"Agents now review finished work.":"Agent review off. Finished work goes straight on."}[key];
+  const said={"agent-review":el.checked?"Agents now review finished work.":"Agent review off. Finished work goes straight on.",notifications:el.checked?"Notifications on.":"Notifications off.",dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved."}[key];
   void mutate(payload,said).then(()=>{
     $("#main").rendered=null; render(); // Puts a control back to the saved value if the save failed.
     if (key==="provider"||key==="subscription") { agentsChecked=0; void loadAgents(true); }
@@ -2102,8 +2507,27 @@ document.addEventListener("keydown",e=>{
   if ((e.target.id==="instruct-text" || e.target.id==="chat-text") && e.key==="Enter" && (e.metaKey||e.ctrlKey)) {e.preventDefault();e.target.form.requestSubmit();return;}
   if (e.target.matches?.("a.task-ref[role=button]") && (e.key==="Enter" || e.key===" ")) {e.preventDefault();e.target.click();return;}
   const plainKey=!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat && !e.isComposing;
-  if (activeView==="inbox" && plainKey && !typing(e.target) && !$("#dialog").open && !running) {
-    const key=e.key.toLowerCase();
+  if ($("#dialog").open && dialogState?.type==="palette") {
+    if (["ArrowDown","ArrowUp"].includes(e.key) && paletteItems.length) {
+      e.preventDefault(); paletteIndex=(paletteIndex+(e.key==="ArrowDown"?1:-1)+paletteItems.length)%paletteItems.length; renderPalette($("#palette-input").value); return;
+    }
+    if (e.key==="Enter") {e.preventDefault(); runPalette(paletteIndex); return;}
+    return;
+  }
+  if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k" && !$("#dialog").open) {e.preventDefault(); openPalette(); return;}
+  const free=plainKey && !typing(e.target) && !$("#dialog").open;
+  const key=e.key.toLowerCase();
+  if (e.key==="Escape" && !$("#dialog").open && !document.body.classList.contains("menu-open")) {
+    if (e.target.id==="instruct-text") {e.target.blur(); document.querySelector('.inbox-row.selected .task-open')?.focus(); return;}
+    if (activeView==="inbox" && inboxNarrowOpen) {handleAction({dataset:{action:"inbox-back"}}); return;}
+    if (activeView==="board") {location.hash="inbox"; return;}
+  }
+  if (free && !running) {
+    if (key==="n") {e.preventDefault(); handleAction({dataset:{action:"task"}}); return;}
+    if (key==="b" && ["inbox","board"].includes(activeView)) {e.preventDefault(); location.hash=activeView==="board"?"inbox":"board"; return;}
+    if (key==="z") {e.preventDefault(); void undoLast(); return;}
+  }
+  if (activeView==="inbox" && free && !running) {
     if (key==="j" || key==="k" || e.key==="ArrowDown" && !e.target.closest(".detail-tabs") || e.key==="ArrowUp" && !e.target.closest(".detail-tabs")) {
       const ids=[...document.querySelectorAll(".inbox-row")].map(r=>r.dataset.row);
       if (ids.length) {
@@ -2112,14 +2536,36 @@ document.addEventListener("keydown",e=>{
         e.preventDefault(); selectInboxTask(ids[next],{focusRow:true,open:false}); return;
       }
     }
-    if (/^[1-9]$/.test(e.key) && selectedTask!=null) {
-      const pick=document.querySelector('#inbox-detail [data-action="pick-answer"][data-choice="'+(Number(e.key)-1)+'"]');
-      if (pick) {e.preventDefault(); pick.click(); return;}
+    const t=selectedTask!=null?findTask(selectedTask):null;
+    // Option keys act only on a card that is on screen, so E never approves a proposal you cannot see.
+    const card=$("#inbox-detail"), visible=card && card.getClientRects().length>0 && getComputedStyle(card.closest(".inbox-detail")).display!=="none";
+    const press=option=>{
+      if (!option || option.disabled) return false;
+      if (option.dataset.kind==="approve" && !card.querySelector(".detail-group")) return false;
+      option.click(); return true;
+    };
+    if (t && visible && /^[1-9]$/.test(e.key)) {
+      e.preventDefault(); press(card.querySelectorAll('[data-action="pick-option"]')[Number(e.key)-1]); return;
+    }
+    if (t && visible && key==="e") {
+      e.preventDefault(); if (!press(card.querySelector(".option.recommended"))) notify("No recommended option here. Pick a number or press R to reply."); return;
+    }
+    if (selectedTask===HERMES && key==="r") {e.preventDefault(); $("#chat-text")?.focus(); return;}
+    if (t && key==="r") {e.preventDefault(); handleAction({dataset:{action:"inbox-instruct",id:t.id}}); return;}
+    if (t && key==="l") {e.preventDefault(); openLater(t.id); return;}
+    if (key==="s") {
+      e.preventDefault(); summaryHidden=!summaryHidden; localStorage.setItem("inbox-summary",summaryHidden?"hidden":"shown");
+      $("#inbox-detail .card-summary")?.toggleAttribute("hidden",summaryHidden); return;
     }
     if (e.key==="Enter" && e.target.closest(".inbox-row") && !e.target.matches("button,a")) {selectInboxTask(e.target.closest(".inbox-row").dataset.row);return;}
   }
-  const row=e.target.closest(".task-entry") || (activeView==="inbox" && !typing(e.target) && !e.target.closest("#inbox-detail button,#inbox-detail a") ?
-    document.querySelector('.inbox-row[data-row="'+CSS.escape(String(selectedTask))+'"]') : null);
+  if (activeView==="board" && free) {
+    const cols=boardTasks();
+    if (["ArrowLeft","ArrowRight"].includes(e.key)) {e.preventDefault(); boardColumn+=e.key==="ArrowRight"?1:-1; boardRow=0; renderBoard(); $("#board .board-card.selected .card-open")?.focus(); return;}
+    if (key==="j" || key==="k" || ["ArrowDown","ArrowUp"].includes(e.key)) {e.preventDefault(); boardRow+=key==="j"||e.key==="ArrowDown"?1:-1; renderBoard(); $("#board .board-card.selected .card-open")?.focus(); return;}
+    if (e.key==="Enter" && !e.target.matches("button,a")) {const t=cols.get(boardColumns[Math.max(0,Math.min(boardColumns.length-1,boardColumn))].id)[boardRow]; if (t) openFromBoard(t.id); return;}
+  }
+  const row=activeView==="inbox"?null:e.target.closest(".task-entry");
   if (row && !$("#dialog").open && !running && !e.repeat && !e.isComposing &&
       !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && /^[a-z]$/i.test(e.key)) {
     const shortcut=row.querySelector('[aria-keyshortcuts="'+e.key.toUpperCase()+'"]');
@@ -2135,11 +2581,8 @@ document.addEventListener("keydown",e=>{
     e.preventDefault(); selectTaskTab(tabs[next]); return;
   }
   if (e.key==="Escape" && document.body.classList.contains("menu-open")) {closeMenu();$(".menu-toggle")?.focus();}
-  if ((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"&&!$("#dialog").open) {
-    e.preventDefault();if(activeView!=="tasks")location.hash="tasks";
-    requestAnimationFrame(()=>$("#task-search")?.focus());
-  }
 });
+document.addEventListener("input",event=>{ if (event.target.id==="palette-input") {paletteIndex=0; renderPalette(event.target.value);} });
 window.addEventListener("hashchange",()=>{if($("#dialog").open)$("#dialog").close();render();$("#main").focus({preventScroll:true});});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refresh();});
 render(); void getSchemas(); void refresh();

@@ -166,6 +166,7 @@ A user can move a task with **Run on…** in the command palette. This performs 
 | VPS unreachable | The laptop keeps working on everything it owns, including sending. Items the VPS owns wait for it. Their rows say so. New tasks created on the laptop run there. |
 | Cut off with both online | Each instance continues on what it owns. No item is worked or sent by both. When they reconnect, proposals merge by evidence key and queued work rebalances. |
 | Laptop crashes without handing over | After 15 minutes of silence, the VPS takes over its tasks and connections automatically. |
+| A coding task is waiting for the user's answer when its owner goes silent | The new owner keeps the question on screen and runs no agent for it. Answering it starts a fresh worktree from the new owner's checkout. A task that was running is queued again. |
 | Instance pauses and resumes after a takeover | Its next synced change carries an old epoch and is refused. It learns of the higher epoch and stops. |
 | Handoff interrupted | The owner still owns the item and does not act until the receiver confirms or the handoff is cancelled. No item is left with two owners or with none. |
 | Clock skew between peers | Ownership does not depend on clocks. Large skew only affects the ordering of hand-edited fields. Instances shows skew over 30 seconds. |
@@ -306,7 +307,7 @@ It exchanges every 0.3 seconds until every offer is confirmed or time is up. An 
    - movable connections,
    - the orchestrator, if its own Hermes is ready.
 
-   A task tied to a repository is taken only if a checkout of its origin exists here, or can be cloned. A worktree left on the silent instance cannot be recovered. Such a task restarts from a fresh worktree, and its last result notes that.
+   A task tied to a repository is taken only if a checkout of its origin exists here, or can be cloned. A worktree left on the silent instance cannot be recovered. Such a task restarts from a fresh worktree, and its last result notes that. A task waiting for the user's answer keeps its question and does not run again on takeover: it gets its fresh worktree once answered. The new owner's checkout of the task's recorded origin stays the task's checkout even when no project registers that folder, so preparation does not ask where the checkout is. Requeuing it made its agent ask the same question again, which in 10 days of real use was 355 of 721 repeated questions.
 3. For each item, it writes an owner record at epoch + 2. The +2 also overrides a handoff the old owner may have offered just before it went silent. Tasks that were `sending` become `uncertain`. Tasks that were `working` are queued again. A task in review keeps its draft, but the taken-over version needs approval before it is sent.
 4. When the old instance reconnects, it applies the higher epoch and stops acting on those items. Peers refuse its changes from the older epoch. The new owner keeps up to 20 refused task changes on the task as discarded attempts. Capacity scheduling and the connection preference then rebalance as usual.
 

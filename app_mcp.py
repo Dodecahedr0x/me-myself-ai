@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 
 import context
+from inbox import PRIORITIES
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SESSION_SECONDS = 3600
@@ -37,6 +38,9 @@ TASK_TYPES = {
 # Which connection kinds each action tool can deliver to.
 ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "comment": {"github"}}
 REPLY_ACTIONS = tuple(ACTION_SOURCES)
+# Filing a new GitHub issue in one of the task's project repositories. Every task but a bug task gets it.
+ISSUE_ACTION = "create_issue"
+GATED_ACTIONS = REPLY_ACTIONS + (ISSUE_ACTION,)
 
 
 def _digest(*values):
@@ -120,11 +124,11 @@ TOOLS = {
                       "or skips it if nothing is needed. Types: " + ", ".join(TASK_TYPES) + ".",
                       _schema(["type", "title", "evidence"], type={"type": "string", "enum": list(TASK_TYPES)},
                               title=_S, body=_S, project=_S, evidence=_S,
-                              priority={"type": "integer", "minimum": 1, "maximum": 4})),
-    "prioritize_task": ({ORCHESTRATOR}, "Set the priority of a ticket in the backlog or the todo list: 1 urgent, "
-                        "2 high, 3 medium, 4 low. Free agents take the highest priority first.",
+                              priority={"type": "string", "enum": list(PRIORITIES)})),
+    "prioritize_task": ({ORCHESTRATOR}, "Set the priority of a ticket in the backlog or the todo list: urgent, "
+                        "high, medium or low. Free agents take the highest priority first.",
                         _schema(["id", "priority", "reason"], id=_S,
-                                priority={"type": "integer", "minimum": 1, "maximum": 4}, reason=_S)),
+                                priority={"type": "string", "enum": list(PRIORITIES)}, reason=_S)),
     "post_update": ({ORCHESTRATOR}, "Post an update for the user in the activity log.", _schema(["text"], text=_S)),
     "record_progress": ({TASK}, "Record a progress note on this task.", _schema(["note"], note=_S)),
     "ask_user": ({TASK}, "Ask the user one specific question. The task waits for the answer.",
@@ -138,6 +142,10 @@ TOOLS = {
                      "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
     "comment": ({TASK}, "Post the exact comment text on this task's GitHub issue or pull request. "
                 "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
+    ISSUE_ACTION: ({TASK}, "File a new GitHub issue with this exact title and body in one of this task's project "
+                   "repositories (owner/name; required when there are several). Outside dry mode it is filed at "
+                   "once; in dry mode the user reviews it first. Filing it completes the task.",
+                   _schema(["title", "body"], title=_S, body=_S, repository=_S)),
 }
 # Shared context and schedules, curated by the orchestrator. See docs/specs/context-and-schedules.md.
 CONTEXT_TOOLS = tuple(name for name in context.TOOLS if name != "activity_recent")
@@ -162,7 +170,7 @@ def _task_summary(t):
                                      "priority", "priority_by")}
 
 
-def _item(e, connection):
+def _item(e, connection, sent_by_app=False):
     raw = e["raw"]
     return dict(
         id=e["id"],
@@ -172,6 +180,8 @@ def _item(e, connection):
         body=raw.get("body", "")[:MAX_TEXT],
         author=raw.get("context", {}).get("author", ""),
         authored_by_user=bool(raw.get("authored")),
+        # The app delivered this item itself (a reply a task sent). It records finished work, not a request.
+        sent_by_app=sent_by_app,
         at=raw.get("timestamp"),
         url=raw.get("url", ""),
         project=e.get("project", ""),
@@ -189,13 +199,13 @@ class Tools:
         return [
             {"name": name, "description": description, "inputSchema": schema}
             for name, (roles, description, schema) in TOOLS.items()
-            if session.role in roles and (name not in REPLY_ACTIONS or name in session.actions)
+            if session.role in roles and (name not in GATED_ACTIONS or name in session.actions)
         ]
 
     def call(self, session, name, args):
         if name not in TOOLS or session.role not in TOOLS[name][0]:
             raise Refused(f"{name} is not available to this agent.")
-        if name in REPLY_ACTIONS and name not in session.actions:
+        if name in GATED_ACTIONS and name not in session.actions:
             raise Refused(f"{name} is not allowed for this task type.")
         if not isinstance(args, dict):
             raise Refused("Arguments must be an object.")
@@ -244,7 +254,7 @@ class Tools:
         hits.sort(key=lambda e: e["raw"].get("timestamp", 0), reverse=True)
         out = []
         for e in hits[: _limit(args)]:
-            row = _item(e, self.connection(e))
+            row = _item(e, self.connection(e), self.engine.previously_sent(e))
             row["body"] = row["body"][:600]
             out.append(row)
         return out
@@ -257,13 +267,13 @@ class Tools:
             own = self.db.get("events", self.own_task(session).get("event", ""))
             if not own or not (e["id"] == own["id"] or self.engine.same_thread(own, e)):
                 raise Refused("A task agent can read only items in its own thread.")
-        return _item(e, self.connection(e))
+        return _item(e, self.connection(e), self.engine.previously_sent(e))
 
     def read_thread(self, session, args):
         e = self.db.get("events", self.own_task(session).get("event", ""))
         if not e:
             return {"source": None, "earlier": []}
-        return {"source": _item(e, self.connection(e)), "earlier": self.engine.thread_context(e)}
+        return {"source": _item(e, self.connection(e), self.engine.previously_sent(e)), "earlier": self.engine.thread_context(e)}
 
     def list_projects(self, session, args):
         return [{"name": p["name"], "parent": p.get("parent") or "", "global": bool(p.get("global"))}
@@ -290,6 +300,12 @@ class Tools:
             raise Refused("Someone else owns this work.")
         return e, c
 
+    def _not_sent_by_app(self, e):
+        # The app's own delivered reply comes back as activity but is never new work. Without this check the
+        # orchestrator reads a posted PR description as the user's request and redoes the task.
+        if self.engine.previously_sent(e):
+            raise Refused("The app posted this item itself as a task's reply; it is not new work.")
+
     def spend(self, session):
         """A runaway guard on new tasks per day. Returning an existing task costs nothing."""
         orchestrator = getattr(self.engine, "orchestrator", None)
@@ -302,12 +318,13 @@ class Tools:
         if kind not in TASK_TYPES:
             raise Refused("Unknown task type.")
         e, c = self._event(args.get("evidence"))
+        self._not_sent_by_app(e)
         title = _text(args, "title", 300)
         body = _text(args, "body", empty=True)
         project = self._project(args) if args.get("project") else e.get("project") or self.engine.global_project
         priority = args.get("priority")
-        if priority is not None and (type(priority) is not int or not 1 <= priority <= 4):
-            raise Refused("Choose a priority from 1 (urgent) to 4 (low).")
+        if priority is not None and priority not in PRIORITIES:
+            raise Refused("Choose urgent, high, medium or low.")
         with self.engine.dispatch_lock, self.db.atomic():
             existing = self.db.get("tasks", e["id"])
             if existing and not self.engine.unpromoted(existing):
@@ -367,7 +384,7 @@ class Tools:
             e = self.db.get("events", request_id)
             c = self.db.get("connections", request["connection"])
             t = self.db.get("tasks", request_id)
-            if e and c and (not t or self.engine.unpromoted(t)):
+            if e and c and (not t or self.engine.unpromoted(t)) and not self.engine.previously_sent(e):
                 known = any(p["name"] == request["project"] for p in self.db.rows("projects"))
                 project = request["project"] if known else e.get("project") or self.engine.global_project
                 self._create(e, c, request["type"], request["title"], request["body"], project, request["role"],
@@ -422,24 +439,32 @@ class Tools:
 
     def _reply(self, session, args, action):
         text = _text(args, "text")
+
+        def change(t):
+            e, c = self._event(t.get("event"))
+            source = e["raw"].get("context", {}).get("google_service") or c["kind"]
+            if c["kind"] not in ACTION_SOURCES[action] and source not in ACTION_SOURCES[action]:
+                raise Refused(f"{action} cannot deliver to a {c['kind']} source.")
+            subject = e["raw"].get("context", {}).get("subject", "") if c["kind"] == "email" else ""
+            if subject and not subject.casefold().startswith("re:"):
+                subject = "Re: " + subject
+            return dict(
+                status="review", draft=text, subject=subject, account=e["raw"]["account"],
+                destination=e["raw"]["destination"], operation="reply",
+                categories=sorted({"reply", t["kind"]}), question="",
+            )
+
+        return self._act(session, action, change)
+
+    def _act(self, session, action, change):
+        """Record one action version from change(task), then let the executor review or deliver it."""
         with self.engine.dispatch_lock:
             with self.db.atomic():
                 t = self.own_task(session)
                 if t["status"] == "uncertain":
                     return {"status": "uncertain",
                             "detail": "The last send has an unknown outcome. It must be reconciled first."}
-                e, c = self._event(t.get("event"))
-                source = e["raw"].get("context", {}).get("google_service") or c["kind"]
-                if c["kind"] not in ACTION_SOURCES[action] and source not in ACTION_SOURCES[action]:
-                    raise Refused(f"{action} cannot deliver to a {c['kind']} source.")
-                subject = e["raw"].get("context", {}).get("subject", "") if c["kind"] == "email" else ""
-                if subject and not subject.casefold().startswith("re:"):
-                    subject = "Re: " + subject
-                t = self._update(session, dict(
-                    status="review", draft=text, subject=subject, account=e["raw"]["account"],
-                    destination=e["raw"]["destination"], operation="reply",
-                    categories=sorted({"reply", t["kind"]}), question="",
-                ), "Agent proposed " + action)
+                t = self._update(session, change(t), "Agent proposed " + action)
                 version = t["version"]
                 automatic = t["status"] == "review" and self.engine.auto(t)
             if t["status"] == "reviewing":
@@ -466,6 +491,56 @@ class Tools:
 
     def comment(self, session, args):
         return self._reply(session, args, "comment")
+
+    def issue_repositories(self, t):
+        """Connected GitHub repositories a task may file a new issue in, keyed by lowercase owner/name."""
+        engine = self.engine
+        names = set()
+        if t["project"] != engine.global_project:
+            projects = self.db.rows("projects")
+            parents = {p["name"]: p.get("parent") for p in projects}
+            for p in projects:
+                if p["name"] == t["project"] or t["project"] in engine.ancestors(p["name"], parents):
+                    names |= {o.removeprefix("github.com/").casefold() for o in engine.project_origins(p)
+                              if o.casefold().startswith("github.com/")}
+        e = self.db.get("events", t.get("event", ""))
+        source = self.connection(e)
+        if source and source["kind"] == "github" and source["config"].get("repository"):
+            names.add(source["config"]["repository"].casefold())
+        found = {}
+        for c in self.db.rows("connections"):
+            repo = c["config"].get("repository", "") if c["kind"] == "github" else ""
+            if (repo.casefold() in names and c.get("identity") and not c.get("unavailable")
+                    and not engine.scope.connection(c)):
+                found.setdefault(repo.casefold(), c)
+        return found
+
+    def create_issue(self, session, args):
+        title = _text(args, "title", 256)
+        body = _text(args, "body", 60000)
+        asked = args.get("repository", "")
+        if not isinstance(asked, str):
+            raise Refused("Invalid repository.")
+
+        def change(t):
+            options = self.issue_repositories(t)
+            allowed = ", ".join(sorted(c["config"]["repository"] for c in options.values())) or "none"
+            if asked:
+                conn = options.get(asked.strip().removeprefix("https://github.com/").casefold())
+                if not conn:
+                    raise Refused(f"{asked} is not a connected repository of this task's project. Allowed: {allowed}.")
+            elif len(options) == 1:
+                conn = next(iter(options.values()))
+            else:
+                raise Refused(f"Name the repository for this issue. Allowed: {allowed}.")
+            repo = conn["config"]["repository"]
+            return dict(
+                status="review", operation="create issue", issue_action=True, github=conn["id"],
+                account=conn["identity"], destination=repo, payload=dict(title=title, body=body),
+                draft=title + "\n\n" + body, subject="", categories=["issue"], question="",
+            )
+
+        return self._act(session, "create_issue", change)
 
 
 def handle(tools, session, message):
