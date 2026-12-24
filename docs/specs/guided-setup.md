@@ -8,7 +8,7 @@ A new user should reach a working agent without reading the README. The app work
 
 ## Setup guide
 
-**Setup** is a page in the sidebar. While setup is incomplete, Home opens with a short card that names the next step and links to the page. A workspace with no connections, projects or tasks opens on Setup the first time. Dismissing the card hides it until a required step stops being ready again.
+**Setup** is a tab in Settings. A workspace with no connections, projects or tasks opens on the Inbox with a [one-account start card](simpler-workspace.md#first-run). After that, while a required step is missing, the Inbox opens with a short card that names the next step and links to Setup. Dismissing the card hides it until a required step stops being ready again.
 
 The page opens with the overall progress: how many required steps are done, a bar with one segment per step, the numbered flow of all six steps (each one jumps to its step), and a **Next** box naming the single next step with its action. The next step is the first required step that isn't ready, else the first optional step that isn't set up, or an *Almost ready* server. When nothing is left, the box says so. A collapsed **How work flows once set up** list explains the loop from accounts to tasks to approval.
 
@@ -68,9 +68,9 @@ Each failure stops the run, keeps the completed steps' results, and shows what w
 
 ## Acceptance criteria
 
-- On a fresh workspace, the app opens on Setup. With Claude Code installed and signed in, the task agent row is ready without any click.
+- On a fresh workspace, the app opens on the start card in the Inbox. In Settings → Setup, with Claude Code installed and signed in, the task agent row is ready without any click.
 - With the GitHub CLI signed in and no connection, one click on **Connect GitHub as @login** adds the account. The accounts row turns ready.
-- Home shows the setup card while a required step is not ready, and hides it once dismissed or complete.
+- The Inbox shows the setup card while a required step is not ready, and hides it once dismissed or complete.
 - The VPS host list includes hosts from an included SSH config file and leaves out `Host *` patterns.
 - A setup run against a fake `ssh` executable goes through connect, copy, install, agent install, wait and pair in order, and records each step's result.
 - A server that needs a sudo password pauses the run and resumes with the password on standard input. The password does not appear in the stored run state, activity log or command arguments.

@@ -4,7 +4,7 @@
 
 ## Intent
 
-Work moves across a board like tickets in Linear. Connected accounts fill the backlog. Agents judge which tickets are worth doing, do them in priority order, and check each other's work. The user watches the board, and is needed only in one column: **Human review**.
+Work moves across a board like tickets in Linear. Connected accounts fill the backlog. Agents judge which tickets are worth doing, do them in priority order, and check each other's work. The user watches the board, and is needed only in one column: **Needs you**.
 
 ```mermaid
 stateDiagram-v2
@@ -34,7 +34,7 @@ stateDiagram-v2
 | Todo | `queued`, `scheduled` | A free agent slot, by priority |
 | In progress | `working`, `sending` | The task agent, or the delivery |
 | Agent review | `reviewing` | A reviewer agent |
-| Human review | `review`, `question`, `failed`, `uncertain` | The user |
+| Needs you | `review`, `question`, `failed`, `uncertain` | The user |
 | Done | `done` in the last 7 days | — |
 
 Tickets that are closed, dismissed, ignored or not promoted are off the board. The Backlog column links to them in the Tasks list. Tasks from before this feature need no migration.
@@ -62,22 +62,22 @@ Priorities are Urgent, High, Medium and Low. A ticket without one counts as Medi
 
 When a task agent finishes with a proposal or a local result, the ticket goes to `reviewing`. A fresh **reviewer** agent, not the one that did the work, gets the request, the source item, the proposal or result, the changed files, the commands the app recorded, and earlier review rounds. It cannot edit, send or run anything. It answers `pass` or `changes`, with a summary and a list of required changes.
 
-- **Pass.** A proposal goes to Human review. In live mode, the normal [delivery rules](delegation-and-style.md) decide whether it is sent without the user. A local result goes to Done, and waits in the inbox as an unread result.
+- **Pass.** A proposal goes to Needs you. In live mode, the normal [delivery rules](delegation-and-style.md) decide whether it is sent without the user. A local result goes to Done, and waits in the inbox as an unread result.
 - **Changes requested.** The ticket goes back to Todo with the list in `required_changes`. The earlier proposal or result is kept in `previous_attempt`, and the task keeps its worktree and edits. A new agent continues from there, and the next review checks the list.
-- **Limit.** After three reviews that request changes in a row, the ticket goes to the user. A proposal goes to Human review with the open points shown. A result becomes a failure that lists them.
+- **Limit.** After three reviews that request changes in a row, the ticket goes to the user. A proposal goes to Needs you with the open points shown. A result becomes a failure that lists them.
 - **Reviewer unavailable.** A failed review is retried twice, a minute apart. Then the ticket moves on, marked as not reviewed.
 - A proposal that did not pass, or was not reviewed, is never sent automatically, whatever the rules say.
 - A review covers one version. If the ticket changes meanwhile, the verdict is dropped.
 - Not reviewed: calendar events, new issues and pull request forms the app fills in, the closing check after a delivery, samples, and the app's own checks and reports, which have their own steps.
-- **Settings → Agents → Agent review** turns this off. Work then goes straight to Human review or Done, and tickets already waiting move on without a verdict. Such a ticket still needs approval.
+- **Settings → Agents → Agent review** turns this off. Work then goes straight to Needs you or Done, and tickets already waiting move on without a verdict. Such a ticket still needs approval.
 
 Agent review never replaces the [dry-mode contract](task-workflow.md). It can only hold work back. It cannot approve or send.
 
 ## The board
 
-- The board is the first page of the app. Columns scroll sideways when they do not fit. Each has a status mark, a name and a count.
+- The board is the first tab of [Work](simpler-workspace.md#four-places). Columns scroll sideways when they do not fit. Each has a status mark, a name and a count.
 - A card shows the source and place, the title, the priority, and one line on what is happening: an agent at work, the reviewer's summary, or what the user must do. **Changes requested** marks a returned ticket.
-- Within a column, cards follow the inbox order. Done sorts newest first. A card put off until later stays in Human review and says until when.
+- Within a column, cards follow the inbox order. Done sorts newest first. A card put off until later stays in Needs you and says until when.
 - Clicking a card that needs the user opens its focus card in the inbox. Any other card opens the task's details. Both show the reviews, the changes requested and the log.
 - **B** switches between the board and the inbox. ← → move between columns, **J** and **K** within one, and **↵** opens the selected card.
 - Filters: search, project, and instance when paired.
@@ -86,7 +86,7 @@ Agent review never replaces the [dry-mode contract](task-workflow.md). It can on
 | Drag | Effect |
 | --- | --- |
 | Backlog to Todo | Promotes it without waiting for inspection |
-| Agent review or Human review to Todo | Opens feedback, which sends it back |
+| Agent review or Needs you to Todo | Opens feedback, which sends it back |
 | Any column to Done | Asks, then closes the ticket |
 | Anything else | Refused with a short explanation |
 
@@ -127,12 +127,12 @@ Verified in `tests/test_board.py` unless noted.
 - A failed inspection leaves the ticket in the backlog.
 - With one slot, an urgent ticket created last starts before older medium ones, and a waiting review starts before both.
 - A user's priority survives inspection and `prioritize_task`. Setting it leaves the version unchanged.
-- A finished proposal is `reviewing` first. A pass puts the same text in Human review and nothing is sent. In live mode with an allowing rule, it is sent only after the pass.
+- A finished proposal is `reviewing` first. A pass puts the same text in Needs you and nothing is sent. In live mode with an allowing rule, it is sent only after the pass.
 - Requested changes put the ticket in Todo with the list and the earlier attempt. The next agent receives both. A later pass clears the list.
 - After three rounds, a proposal waits for the user and is not sent, even in live mode. A result fails with the open points.
 - A reviewer that keeps failing hands over a proposal marked as not reviewed, which is not sent automatically.
 - A reply submitted through the app MCP server is reviewed the same way.
-- With agent review off, work goes straight to Human review or Done.
+- With agent review off, work goes straight to Needs you or Done.
 - `dispatch_task` promotes backlog and declined tickets once, and counts them against the limit.
 - A failing CLI leaves an "Agent failed" entry on the ticket with the CLI's output and no credential. A successful app tool call, a refused one, and a run stopped by a change to the ticket each leave an entry. The `tests/test_worker.py` suite covers the captured output.
 - Requested changes appear in the log in full.

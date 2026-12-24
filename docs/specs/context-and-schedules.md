@@ -74,7 +74,7 @@ Hermes reads recent work with the existing `search_activity`, `list_tasks` and `
 
 ## Handoff candidates
 
-To decide when to grant authority, it helps to know which work is ready for it. **Decision rules** lists each project and decision type that is still under review once it has at least 5 delivered tasks in the last 30 days, none of which the user corrected, and no missed-work report in that project in that period. The listing shows these counts, and **Allow autonomous handling** sets the rule. This is evidence, not authority. Only the user changes a rule, and dry mode still overrides it. This extends [Leaving dry mode](delegation-and-style.md#leaving-dry-mode).
+To decide when to grant authority, it helps to know which work is ready for it. **Settings → Trust** lists each project and decision type that is still under review once it has at least 5 delivered tasks in the last 30 days, none of which the user corrected, and no missed-work report in that project in that period. The listing shows these counts and the actions delivered, and **Trust…** opens the [same confirmation as an approval card](simpler-workspace.md#trust), which covers only those actions. This is evidence, not authority. Only the user changes a rule, and dry mode still holds every send while it is on. This extends [Leaving dry mode](delegation-and-style.md#leaving-dry-mode).
 
 ## Skill revisions are tested before activation
 

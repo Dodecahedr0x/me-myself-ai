@@ -1,6 +1,6 @@
 # Inbox, focus card and board
 
-**Status** — Implemented in the desktop app, except where marked *planned*. Covers [US-20, US-21, US-22, US-28, US-46 and US-47](../user-stories.md). It replaces the inbox described in the [desktop workspace](dashboard.md#inbox-view). Overview, Tasks, connection, project, rule, settings and activity-log behavior in that spec stays in force. The row rules live in `inbox.py`, and `tests/test_inbox.py` checks them.
+**Status** — Implemented in the desktop app, except where marked *planned*. Covers [US-20, US-21, US-22, US-28, US-46 and US-47](../user-stories.md). It replaces the inbox described in the [desktop workspace](dashboard.md#inbox-view). Task list, connection, project, rule, settings and activity-log behavior in that spec stays in force. The row rules live in `inbox.py`, and `tests/test_inbox.py` checks them.
 
 Not built yet: a stated-deadline field other than commitments, dragging a found task to Queued, and the first-run steps below.
 
@@ -22,12 +22,12 @@ This model is taken from [Agentbox](https://github.com/savannahfeder/agentbox), 
 
 ## Inbox
 
-The inbox lists only rows that need the user, in the one order described under [Priority](#priority). The [orchestrator](hermes-orchestrator.md) thread is pinned above them on every instance that has one. Its row shows the first line of substance from Hermes' latest message, skipping headings and lone bold labels, with Hermes' status and last sweep. It is marked **New** until the user opens it, which is remembered in the browser, and **Pinned** otherwise. Opening it shows the same chat as on Overview in place of the card: the thread, with its task cards, quick prompts and the message box. **R** focuses the message box, J and K move between it and the rows, and a typed message survives the refresh. When nothing needs the user, the chat opens by default. Below it, the rows fall under two headings:
+The inbox lists only rows that need the user, in the one order described under [Priority](#priority). The [orchestrator](hermes-orchestrator.md) thread is pinned above them on every instance that has one. Its row shows the first line of substance from Hermes' latest message, skipping headings and lone bold labels, with Hermes' status and last sweep. It is marked **New** until the user opens it, which is remembered in the browser, and **Pinned** otherwise. Opening it shows the assistant chat in place of the card: the thread, with its task cards, quick prompts and the message box. **R** focuses the message box, J and K move between it and the rows, and a typed message survives the refresh. When nothing needs the user, the chat opens by default. Below it, the rows fall under two headings:
 
 1. **Urgent.** A row is urgent when the user tagged it Urgent, a commitment in it is due within 24 hours, or the delivery outcome is uncertain. Urgent rows sit under their own heading, and an urgent row shows even while put off until later.
 2. **Needs you.** Proposals waiting for approval, questions, failures after automatic retries, and finished results the user has not read yet.
 
-A finished result is unread when its agent's run ends with the task done. Tasks finished before this change do not reach the inbox. The inbox has a project filter. It has no counters, filter chips or grouping: Overview keeps the counts.
+A finished result is unread when its agent's run ends with the task done. Tasks finished before this change do not reach the inbox. The inbox has a project filter. It has no counters, filter chips or grouping. When it is empty, it lists [what was handled](simpler-workspace.md#nothing-needs-you).
 Discovered work never waits for triage. The orchestrator dispatches it to task agents, as described in [proactive discovery](proactive-discovery.md). A row reaches the inbox only when its agent needs the user.
 
 Each row shows two lines. Line one is what the agent needs from the user, in bold, in under 110 characters. The task agent writes it as `ask`. Without one, the app writes it from the task: the question, "Approve this reply to #launch?", "Failed: " and the first sentence of the error, or "Done: " and the title. Line two is the source with its account, the repository or project, the instance where the agent runs, and the user's priority tag when it is not Medium. Rows with the same title stay distinguishable by these labels.
@@ -41,7 +41,7 @@ Opening a row shows one card:
 - **Line one** — the row's line one, in bold, with the task title beside the status.
 - **Summary** — what the agent did and found, in plain sentences, at most about 200 words. The agent writes it as `summary`; a finished task without one shows the start of its result. The **S** key hides or shows it, and the choice is remembered.
 - **Why** — a failure's error, an uncertain delivery, or the context of a question, in a callout.
-- **Proposal** — for an external write: the operation, sending account, destination, full content or field changes, and the action version. This block is never collapsed. This is the existing [review contract](dashboard.md).
+- **Proposal** — for an external write: destination, sending account, full content or field changes, promises, and the operation and action version. While it waits for approval it comes first, above the options and the summary ([order](simpler-workspace.md#the-approval-card)). This block is never collapsed. This is the existing [review contract](dashboard.md).
 - **Changes** — for a task with a worktree, the worktree's diff against its base, with new files, opens beside the card in windows at least 1400 pixels wide. Narrower windows show it in a **Changes** tab. It is read with `git diff` and is limited to 300 KB.
 - **Options** — up to nine numbered next steps, at most one marked recommended. Beneath them: **Reply** (R), **Later** (L), and a menu with full details, the priority tags, **Run on…** and the ignore controls.
 - **Tabs** — Activity, Details, Changes, Files and Context, as before.
@@ -51,6 +51,7 @@ The app builds each row's options from the task's state, and adds the agent's ow
 | Option | Offered when | Effect |
 | --- | --- | --- |
 | Approve and send this version | Review with account, destination and draft present | Sends exactly the displayed version. Recommended. |
+| Always send … like this in a project | Same, when [trust can be granted](simpler-workspace.md#granting-it-on-a-card) | Opens a confirmation, then sends this version and trusts later ones. Never recommended. |
 | A choice from the decision agent | Question with choices | Answers with that choice. The decision agent may mark one recommended. |
 | Answer in your own words | Question | Focuses the reply box. Recommended when there are no choices. |
 | Allow folder access, Choose the checkout… | Blocked question | Opens the existing control. |
@@ -117,7 +118,7 @@ Single-letter keys do nothing while a text field or dialog has focus. Esc leaves
 
 ## Navigation
 
-The sidebar keeps its pages and adds Board under Inbox. The command palette reaches all of them.
+The sidebar has [four places](simpler-workspace.md#four-places). The command palette reaches every tab in them.
 
 ## Notifications
 

@@ -1,9 +1,8 @@
-"""Paged and counted reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+"""Paged reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
 
 import tempfile
 import time
 import unittest
-from collections import Counter
 from unittest.mock import patch
 
 from store import Store
@@ -66,17 +65,6 @@ class ActivityLogTests(unittest.TestCase):
         task = self.db.activity_page(task="t1", limit=5)
         self.assertEqual(task["discovery"], "first reason 0")
         self.assertTrue(task["more"])
-
-    def test_report_matches_a_count_over_the_full_log(self):
-        since = self.start + 100 * 600 + 1
-        report = self.db.activity_report(since, self.parents)
-        shown = [e for e in self.full if e["at"] >= since]
-        self.assertEqual(report["total"], len(shown))
-        self.assertEqual(Counter(report["by_connection"]), Counter(e["connection"] for e in shown))
-        self.assertEqual(Counter(report["by_kind"]), Counter(e["kind"] for e in shown))
-        self.assertEqual(Counter(report["by_project"]), Counter(e["project"] for e in shown if e["project"]))
-        slots = Counter(int((e["at"] - since) // 900) for e in shown)
-        self.assertEqual(report["counts"], dict(slots))
 
     def test_meta_follows_new_rows(self):
         meta = self.db.activity_meta(self.parents)

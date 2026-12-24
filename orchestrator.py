@@ -204,10 +204,10 @@ class Orchestrator:
 
     def ask(self, text):
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
-            raise ValueError("Write a message for the orchestrator.")
+            raise ValueError("Write a message for your assistant.")
         c = self.config()
         if c["pending"]:
-            raise ValueError("The orchestrator is still answering your last message.")
+            raise ValueError("Your assistant is still answering your last message.")
         self.add_message("user", text.strip())
         self.engine.context.interaction("chat", text.strip())
         self.save(pending=text.strip(), retry_at=0)
@@ -305,7 +305,7 @@ class Orchestrator:
             self.save(status="failed", error=str(exc)[:500], failures=failures, retry_at=self.engine.now() + delay)
             self.db.log("Orchestrator failed", f"{purpose}: {str(exc)[:500]}")
             if purpose == "prompt":
-                self.add_message("app", "The orchestrator could not answer: " + str(exc)[:300])
+                self.add_message("app", "Your assistant could not answer: " + str(exc)[:300])
                 self.save(pending="")
             return
         finally:

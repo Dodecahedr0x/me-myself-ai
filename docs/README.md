@@ -15,12 +15,14 @@ flowchart LR
     Inbox -->|Approve, answer, retry, instruct| Tasks
     Tasks -->|Newly needs you, or dispatched task done| Notify[macOS notification]
     Notify -->|Click opens the task| Inbox
-    Tasks -->|Stats, activity report, blockers and tasks by project| Home[Overview dashboard]
-    Home <-->|Chat and report requests| HermesCurator
-    Suggestions --> Home
-    Activity -->|Recent activity| Home
-    Home -->|Manage connections| Accounts[Connections]
-    Setup[Setup guide] -->|Checks agent, accounts, projects, orchestrator| Home
+    Tasks -->|Handled while you were away| Inbox
+    Inbox <-->|Chat and report requests| HermesCurator
+    Inbox -->|Always send replies like this| Trust[Trust: rules per project, kind and action]
+    Trust -->|Later matching versions, dry mode off| Executor
+    Suggestions -->|Listed under Work| Tasks
+    FirstRun[First run: one account] --> Accounts[Connections]
+    FirstRun -->|First draft| Inbox
+    Setup[Setup guide] -->|Checks agent, accounts, projects, orchestrator| Inbox
     Setup -->|Chosen SSH host| VpsSetup[VPS setup over SSH]
     VpsSetup -->|Install, start, pair| VPS[VPS instance]
     Connectors -->|Per-account history| Activity[Activity log]
@@ -41,7 +43,7 @@ flowchart LR
     Discovery -->|Check workspace ignore list| Scope[Eligible projects and repositories]
     Scope -->|Every new item becomes a backlog ticket| Backlog[Backlog]
     Backlog -->|Inspector agent promotes, with a priority| Tasks[Todo: local task queue]
-    Tasks <-->|Every ticket by stage, drag to promote or return| Board[Board: landing page]
+    Tasks <-->|Every ticket by stage, drag to promote or return| Board[Board]
     Tasks -->|Highest priority first, one agent per task| CLI[Claude Code or Codex CLI]
     Projects["Global scope and named projects"] -->|Registered repositories| Clone[Private task clone]
     GitHub -->|Match connected owner/repository to local Git origin| Projects
@@ -115,7 +117,8 @@ The first project for this workflow is MeMyselfAI itself. Tasks can test the app
 
 - [User stories](user-stories.md) describe what the user can delegate and when they might intervene.
 - [Task discovery, preparation, and approval](specs/task-workflow.md) is the draft behavioral spec for the first workflow.
-- [Ticket board](specs/ticket-board.md) defines how work moves from the backlog through inspection, priority order and agent review to human review and done.
+- [Ticket board](specs/ticket-board.md) defines how work moves from the backlog through inspection, priority order and agent review to Needs you and Done.
+- [A simpler workspace](specs/simpler-workspace.md) defines the four places, the approval card, trust granted from the card, and the one-account first run.
 - [Task agents and completion](specs/task-execution.md) defines isolation, follow-ups, and the evidence needed to close bugs and emails.
 - [Decision rules, writing style, and trust](specs/delegation-and-style.md) defines when agents may act, how they learn the user's voice, and how the user decides to leave dry mode.
 - [Reviewing activity and learning from missed work](specs/activity-and-improvement.md) shows how an in-app report triggers recovery and improves future discovery using Markdown skills.
