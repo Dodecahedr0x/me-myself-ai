@@ -96,6 +96,19 @@ Agent review never replaces the [dry-mode contract](task-workflow.md). It can on
 
 No drag approves or sends. Every drag has a button in the task's details.
 
+## Ticket log
+
+Each ticket has a **Log**, so the user can find out what went wrong without reading files on disk. It is a tab in the ticket's details and in the Inbox's open task.
+
+- It lists everything recorded for the ticket, oldest first, with the time to the second: stage changes, inspection, each agent run, commands and their exit codes, files edited, tool calls to the app, reviews with the changes requested, priority changes, the user's actions, handoffs and deliveries.
+- An agent run shows its role and CLI when it starts. Its result, failure or stop shows how long it took.
+- When the CLI fails, the entry keeps the end of its own output, up to 4 KiB, next to the app's message. Credentials the app passed to the CLI and text shaped like a token are replaced with "[removed]". The ticket's error message stays short.
+- A run cut short because the ticket changed is logged as stopped, with the reason. It is not a problem.
+- Long entries show one line and open to the full text. **Problems** shows only failures, refusals, failed commands and requested changes, with a count. **Copy log** copies the whole log as text.
+- A failed ticket has a **View log** button beside its other actions.
+- The log updates while it is open, and open entries stay open.
+- It is the existing activity history, so older tickets have one too, and paired instances share it. It does not contain the full prompt given to an agent.
+
 ## Several instances
 
 The owner of a ticket inspects, works on and reviews it, under the [ownership protocol](instances-and-sync.md#ownership-protocol). A backlog ticket moves with its connection, so the instance that reads an account also inspects its tickets. A ticket in agent review that is taken over from a silent instance goes back to Todo.
@@ -116,7 +129,9 @@ Verified in `tests/test_board.py` unless noted.
 - A reply submitted through the app MCP server is reviewed the same way.
 - With agent review off, work goes straight to Human review or Done.
 - `dispatch_task` promotes backlog and declined tickets once, and counts them against the limit.
-- Checked by hand in a browser with fixture data: columns, cards, filters, each drag, a narrow window.
+- A failing CLI leaves an "Agent failed" entry on the ticket with the CLI's output and no credential. A successful app tool call, a refused one, and a run stopped by a change to the ticket each leave an entry. The `tests/test_worker.py` suite covers the captured output.
+- Requested changes appear in the log in full.
+- Checked by hand in a browser with fixture data: the log's order, Problems, opening an entry, Copy log and View log; columns, cards, filters, each drag, a narrow window.
 
 ## Not implemented
 

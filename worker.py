@@ -51,6 +51,8 @@ MAX_SAVED_CONTEXT = 4 * 1024 * 1024
 class WorkerError(RuntimeError):
     """A preparation failure suitable for display and retry."""
 
+    output = ""  # the end of what the CLI itself printed, for the ticket log
+
 
 class WorkerStopped(WorkerError):
     """The app is quitting, so the run was cut short. The task resumes on the next start."""
@@ -710,6 +712,22 @@ def _read_json(output):
     return json.loads(raw)
 
 
+_SECRET = re.compile(
+    r"\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|xapp-|ya29\.|AKIA|eyJ)[\w.\-/+=]{8,}|(?<=Bearer )\S+", re.I)
+
+
+def _output_tail(file, env, limit=2048):
+    """The end of what a CLI printed, without credentials."""
+    size = file.seek(0, os.SEEK_END)
+    # Read past the limit, so a credential cut at the edge is still recognized as a whole.
+    file.seek(max(0, size - 4 * limit))
+    text = file.read().decode("utf-8", errors="replace")
+    for name, value in env.items():
+        if len(value) >= 8 and name.endswith(("_KEY", "_TOKEN")):
+            text = text.replace(value, "[removed]")
+    return _SECRET.sub("[removed]", text).strip()[-limit:]
+
+
 def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=None, mcp=None) -> dict:
     if role not in INSTRUCTIONS or not isinstance(payload, dict):
         raise WorkerError("Unknown agent role or invalid task context.")
@@ -733,6 +751,12 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
         raise WorkerError("Task context could not be encoded as JSON.") from exc
     if len(prompt) > MAX_INPUT:
         raise WorkerError("Task context exceeds the worker input limit.")
+    printed = []
+
+    def failed(error):
+        error.output = "\n".join(part for part in printed if part)
+        return error
+
     try:
         with tempfile.TemporaryDirectory(prefix="memyselfai-agent-") as temporary:
             directory = Path(temporary)
@@ -740,12 +764,12 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
                 workdir = directory / "work"
                 workdir.mkdir()
             args, env = _cli_request(provider, binary, role, directory, mcp)
-            with tempfile.TemporaryFile() as output:
+            with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
                 with subprocess.Popen(
                     args,
                     stdin=subprocess.PIPE,
                     stdout=output if provider == "claude" else subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=errors,
                     cwd=workdir,
                     env=env,
                     start_new_session=True,
@@ -758,6 +782,8 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
                             os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
                         raise
+                    finally:
+                        printed[:] = [_output_tail(output, env), _output_tail(errors, env)]
                     if process.returncode:
                         raise WorkerError(
                             f"The {provider} CLI exited with status {process.returncode}. "
@@ -782,10 +808,14 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
                         optional = _SCHEMAS[role]["properties"].keys() - _SCHEMAS[role]["required"]
                         result = {k: v for k, v in result.items() if k not in optional or v is not None}
             return _validate(role, result)
+    except WorkerStopped:
+        raise
+    except WorkerError as exc:
+        raise failed(exc)
     except subprocess.TimeoutExpired as exc:
-        raise AgentTimeout(f"The {provider} CLI timed out. Retry preparation.") from exc
+        raise failed(AgentTimeout(f"The {provider} CLI timed out. Retry preparation.")) from exc
     except (ValueError, RecursionError, OSError) as exc:
-        raise WorkerError(f"The {provider} CLI failed to return a valid JSON response.") from exc
+        raise failed(WorkerError(f"The {provider} CLI failed to return a valid JSON response.")) from exc
 
 
 # The inference process holds provider credentials. Commands run separately with

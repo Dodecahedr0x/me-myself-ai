@@ -467,15 +467,24 @@ body[data-view=inbox] #main {padding:0}
 .detail-tabs button:hover {color:var(--ink)}
 .detail-tabs button[aria-selected=true] {border-color:var(--green-dark);color:var(--green-dark);font-weight:600}
 .detail-panel {padding:8px 2px}
-.stepper {list-style:none;padding:0;margin:4px 0}
-.stepper li {position:relative;display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:12px;padding:8px 0 14px}
-.stepper li:not(:last-child)::before {content:"";position:absolute;left:17px;top:44px;bottom:-4px;width:1.5px;background:var(--line)}
-.step-icon {display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:var(--grey-bg);color:var(--muted)}
-.step-icon.good {background:#e6f0e8;color:var(--green)}
-.step-icon.bad {background:var(--red-bg);color:var(--red)}
-.stepper strong {font-size:14px;font-weight:600}
-.stepper p {font-size:12.5px;color:var(--muted);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.stepper time {font-size:12px;color:var(--muted);white-space:nowrap;padding-top:2px}
+.log-bar {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0 8px}
+.log-bar .btn {margin-left:auto}
+.ticket-log ol {list-style:none;margin:0;padding:0}
+.ticket-log li {border-top:1px solid var(--line)}
+.ticket-log summary,.log-row {display:grid;grid-template-columns:116px minmax(0,1fr) 12px;gap:12px;padding:8px 6px;font-size:13px}
+.ticket-log li details {margin:0;padding:0;border:0}
+.ticket-log li summary {margin:0;color:var(--ink);font-weight:400;cursor:pointer;list-style:none}
+.ticket-log summary::-webkit-details-marker {display:none}
+.ticket-log summary::after {content:"›";align-self:start;justify-self:center;color:var(--muted);line-height:1.4}
+.ticket-log details[open] summary::after {transform:rotate(90deg)}
+.ticket-log summary:hover {background:var(--soft)}
+.ticket-log time {font:11px/1.8 ui-monospace,monospace;color:var(--muted);white-space:nowrap}
+.log-text {display:flex;flex-direction:column;min-width:0}
+.log-text strong {font-weight:600}
+.log-text span {color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ticket-log .problem strong {color:var(--red)}
+.ticket-log pre {margin:0 6px 10px 134px;padding:10px;max-height:320px;overflow:auto;border-radius:6px;background:var(--soft);font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:720px) {.ticket-log summary,.log-row {grid-template-columns:minmax(0,1fr) 12px}.ticket-log time {grid-column:1/-1}.ticket-log pre {margin-left:6px}}
 #inbox-composer {padding:12px 20px 18px;border-top:1px solid var(--line);background:var(--surface)}
 #instruct-form {border:1px solid #d3d6d0;border-radius:14px;padding:10px 12px;box-shadow:var(--card)}
 #instruct-form:focus-within {border-color:var(--green);box-shadow:0 0 0 3px #24544022}

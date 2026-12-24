@@ -347,5 +347,48 @@ class ReviewTests(Board):
             worker._validate("discovery", self.found(priority=9))
 
 
+    # The ticket log
+
+    def log(self, key):
+        return [(a["kind"], a["detail"]) for a in reversed(self.db.history()) if a["task"] == key]
+
+    def test_log_keeps_the_output_of_a_failed_agent(self):
+        key = self.todo()
+        error = worker.WorkerError("The claude CLI exited with status 1.")
+        error.output = "Usage limit reached"
+        with self.agents(task=error):
+            self.engine.process(key)
+        entry = next(d for k, d in self.log(key) if k == "Agent failed")
+        self.assertTrue(entry.startswith("task · The claude CLI exited"))
+        self.assertIn("Usage limit reached", entry)
+        self.assertNotIn("Usage limit", self.task(key)["result"], "the ticket's own message stays short")
+
+    def test_log_says_when_a_change_stopped_a_run(self):
+        key = self.todo()
+
+        def edited(*_, **__):
+            self.engine.save(self.task(key), "Edited by the user")
+            return self.draft()
+        with patch("engine.worker.run_agent", side_effect=edited):
+            self.engine.process(key)
+        kinds = [k for k, _ in self.log(key)]
+        self.assertIn("Agent stopped", kinds)
+        self.assertNotIn("Agent failed", kinds)
+
+    def test_log_lists_requested_changes_and_tool_calls(self):
+        key = self.todo()
+        with self.agents(task=self.draft(), review=CHANGES):
+            self.engine.process(key)
+            self.engine.check_work(key)
+        self.assertTrue(any("- State the release date." in d for _, d in self.log(key)))
+        token = self.engine.mcp_sessions.issue(app_mcp.TASK, key, ("send_message",))
+        session = self.engine.mcp_sessions.get(token)
+        for name in ("read_task", "dispatch_task"):
+            app_mcp.handle(self.engine.mcp_tools, session, dict(
+                jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments={"id": key})))
+        log = self.log(key)
+        self.assertTrue(any(k == "Agent tool" and d.startswith("read_task") for k, d in log))
+        self.assertTrue(any(k == "Agent tool refused" and d.startswith("dispatch_task") for k, d in log))
+
 if __name__ == "__main__":
     unittest.main()

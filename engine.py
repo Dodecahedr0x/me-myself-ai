@@ -716,6 +716,16 @@ class Engine:
                 self.db.log("Local command", json.dumps(result, ensure_ascii=False), project, task)
                 self.require_current_task(initial)
                 results.append(result)
+        except worker.WorkerStopped:
+            self.db.log("Agent stopped", f"{role} · The app is quitting. The run starts again on the next start.", project, task)
+            raise
+        except Exception as exc:
+            latest = self.db.get("tasks", task) if initial else None
+            changed = latest and latest["version"] != initial["version"]
+            printed = getattr(exc, "output", "")
+            self.db.log("Agent stopped" if changed else "Agent failed", f"{role} · {exc}"
+                        + (f"\nOutput of the {provider} CLI:\n{printed}" if printed and not changed else ""), project, task)
+            raise
         finally:
             if token:
                 self.mcp_sessions.revoke(token)
@@ -1057,7 +1067,7 @@ class Engine:
                 try:
                     checkouts[item] = self.checkout_for(t["repository_origin"], t.get("repository_remote", ""))
                 except Exception as exc:
-                    self.db.log("Not taken over", f"{item}: {exc}")
+                    self.db.log("Not taken over", f"{item}: {exc}", task=item[5:])
         items = [i for i in items if not i.startswith("task:") or i in checkouts
                  or not (self.db.get("tasks", i[5:]) or {}).get("repository")]
         taken = self.instances.takeover(peer["id"], items)
@@ -1175,7 +1185,8 @@ class Engine:
                     offered[item] = now
                     best["capacity"]["free"] -= 1
                     self.db.log("Handing over", f"{item} to {best['name']}: "
-                                + ("no free slot here" if self.eligible(me) else "not eligible here"))
+                                + ("no free slot here" if self.eligible(me) else "not eligible here"),
+                                task=item[5:] if item.startswith("task:") else "")
         if free <= 0 or self.absent():
             return
         owners = {p["id"]: p for p in peers}
@@ -1279,7 +1290,8 @@ class Engine:
                 try:
                     job.result()
                 except Exception as exc:
-                    self.db.log("Job failed", str(exc))
+                    kind, _, item = key.partition(":")
+                    self.db.log("Job failed", str(exc), task=item if kind in {"task", "send", "discover"} else "")
         now = self.now()
 
         def submit(key, fn, arg, pool):
@@ -1996,7 +2008,7 @@ class Engine:
                      draft="", reason="Changes requested: " + summary)
             if t.get("changes") and (outcome == "done" or t.get("operation") == "publish branch"):
                 t["partial_changes"] = True  # the edits stay, and an agent works on them again
-            self.save(t, "Agent review requested changes: " + summary)
+            self.save(t, "\n- ".join(["Agent review requested changes: " + summary, *changes]))
             return
         t.update(review_round=0, previous_attempt="")
         if passed:
@@ -2009,7 +2021,7 @@ class Engine:
                      result=f"Agent review still requested changes after {REVIEW_ROUNDS} rounds.\n{summary}\n{points}")
         else:
             t.update(status=outcome, unreviewed_version=t["version"] + 1)  # save() moves the version to this value
-        self.save(t, "Handed over without passing agent review: " + summary)
+        self.save(t, "\n- ".join(["Handed over without passing agent review: " + summary, *changes]))
 
     def promote(self, t, note, **fields):
         """Move a backlog or declined ticket to Todo without waiting for an inspector."""

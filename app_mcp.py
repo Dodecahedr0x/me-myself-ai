@@ -497,8 +497,11 @@ def handle(tools, session, message):
     if method == "tools/call":
         name = params.get("name") if isinstance(params, dict) else None
         try:
-            result = tools.call(session, name, params.get("arguments") or {})
+            arguments = params.get("arguments") or {}
+            result = tools.call(session, name, arguments)
             error = False
+            if session.role == TASK and name != "record_progress":  # progress notes make their own entry
+                tools.db.log("Agent tool", f"{name} {json.dumps(arguments, ensure_ascii=False)[:1000]}", task=session.task)
         except Refused as exc:
             tools.db.log("Agent tool refused", f"{name}: {exc}", task=session.task)
             # Hermes counts every error result against the server and stops calling it after three in
