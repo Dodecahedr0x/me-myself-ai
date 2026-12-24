@@ -4,7 +4,15 @@ const $ = selector => document.querySelector(selector);
 const esc = (value = "") => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plain = value => typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
 const titleCase = text => String(text ?? "").replace(/[_-]/g, " ").replace(/^./, c => c.toUpperCase());
-const viewNames = {board:"Board", inbox:"Inbox", overview:"Overview", tasks:"Tasks", activity:"Activity", connections:"Connections", projects:"Projects", context:"Context", learned:"Learned", policies:"Decision rules", skills:"Skills & style", setup:"Setup", settings:"Settings"};
+// Four places. Every other page is a tab inside one of them. See docs/specs/simpler-workspace.md#four-places.
+const places = {
+  inbox:{label:"Inbox",glyph:"inbox",tabs:{inbox:"Inbox"}},
+  work:{label:"Work",glyph:"board",tabs:{board:"Board",tasks:"List",activity:"Activity"}},
+  memory:{label:"Memory",glyph:"learned",tabs:{context:"Context",learned:"Learned",skills:"Skills & style"}},
+  settings:{label:"Settings",glyph:"settings",tabs:{connections:"Connections",projects:"Projects",policies:"Trust","settings?tab=agents":"Agents","settings?tab=instances":"Instances","settings?tab=general":"General",setup:"Setup"}}
+};
+const tabOf = view => view==="settings"?"settings?tab="+settingsTab():view;
+const placeOf = view => Object.keys(places).find(k=>Object.hasOwn(places[k].tabs,tabOf(view)));
 const paths = {
   ignore:'<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
   overview:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -58,8 +66,8 @@ function sourceMark(name,size=16) {
   return Object.hasOwn(sourceIcons,key)?namedIcon(sourceIcons[key],key==="github"?"GitHub":titleCase(name),size):esc(name);
 }
 const groups = {attention:["review","question","failed","uncertain"], progress:["queued","working","reviewing","sending","scheduled"], backlog:["backlog"], completed:["done"]};
-const statusNames = {backlog:"Backlog",reviewing:"Agent review",queued:"Todo",working:"In progress",review:"Awaiting approval",question:"Needs an answer",done:"Completed",failed:"Failed",skipped:"Skipped",dismissed:"Dismissed",closed:"Closed",paused:"Ignored",uncertain:"Delivery uncertain",sending:"Sending",scheduled:"Scheduled"};
-const filters = {open:"Open",all:"All tasks",attention:"Needs attention",backlog:"Backlog",progress:"In progress",completed:"Completed",closed:"Closed",inactive:"Not promoted, skipped & dismissed"};
+const statusNames = {backlog:"Backlog",reviewing:"Agent review",queued:"Todo",working:"In progress",review:"Needs approval",question:"Needs answer",done:"Done",failed:"Failed",skipped:"Skipped",dismissed:"Dismissed",closed:"Closed",paused:"Ignored",uncertain:"Delivery uncertain",sending:"Sending",scheduled:"Scheduled"};
+const filters = {open:"Open",all:"All tasks",attention:"Needs you",backlog:"Backlog",progress:"In progress",completed:"Done",closed:"Closed",inactive:"Not promoted, skipped & dismissed"};
 const compactDate = stamp => stamp ? new Date(Number(stamp)*1000).toLocaleDateString(undefined,{month:"short",day:"numeric"}) : "";
 const fullDate = stamp => stamp ? new Date(Number(stamp)*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}) : "";
 function relativeDate(stamp) {
@@ -74,7 +82,7 @@ let activityProject = "", activityQuery = "", activityConnection = "";
 const providerNames = {claude:"Claude Code", codex:"Codex CLI"};
 let providers = null, providersPending = false, providersChecked = 0;
 let agentSetup = null, agentsPending = false, agentsChecked = 0;
-let setup = null, setupPending = false, setupChecked = 0, setupOpened = false, hostDraft = "";
+let setup = null, setupPending = false, setupChecked = 0, hostDraft = "";
 const agentStates = {ready:"Ready",sign_in:"Sign in needed",not_installed:"Not installed",unsupported_version:"Unsupported version",unknown:"Status unavailable"};
 const subscriptionNames = {claude:"Claude subscription",codex:"ChatGPT subscription"};
 const button = (label, action, glyph, style = "secondary", attrs = "") => '<button type="button" class="btn '+style+'" data-action="'+action+'" '+attrs+'>'+ (glyph ? icon(glyph,16) : "") +esc(label)+'</button>';
@@ -97,26 +105,29 @@ function setIfChanged(el, html) {
 }
 const recent = (list,key) => [...list].sort((a,b) => Number(b[key]||0)-Number(a[key]||0));
 function shell(view) {
-  const glyphs={overview:"home",board:"bars"};
-  const waiting=state.tasks.filter(t=>inboxKind(t)).length;
-  const nav = key => '<a href="#'+key+'" '+(view===key?'aria-current="page"':'')+'>'+icon(glyphs[key]||key,18)+'<span>'+esc(viewNames[key])+'</span>'+
-    (key==="inbox" && waiting?'<b class="badge" aria-label="'+waiting+' need you">'+waiting+'</b>':"")+'</a>';
-  const who=providerNames[state.settings.provider]||"Choose an agent";
-  const account='<a class="account" href="#settings?tab=agents" aria-label="Settings: '+esc(who)+'"><span class="avatar" aria-hidden="true">'+esc(who[0])+'</span><span><strong>'+esc(who)+'</strong><small>'+(loaded?(state.settings.dry?"Dry mode":"Live mode"):"Connecting…")+'</small></span>'+icon("chevron",14)+'</a>';
-  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong><small>AI agent workspace</small></span></div><nav><div class="navgroup">'+["board","inbox","overview","tasks","activity","projects","connections"].map(nav).join("")+'</div><div class="navgroup">'+["context","learned","policies","skills","setup","settings"].map(nav).join("")+'</div></nav><div class="sidebar-foot">'+account+'</div>');
-  document.body.dataset.view=view;
+  const here=placeOf(view), tab=tabOf(view), waiting=state.tasks.filter(t=>inboxKind(t)).length, styles=styleReviews();
+  const badge=(n,label,cls="")=>n?'<b class="badge '+cls+'" aria-label="'+n+' '+label+'">'+n+'</b>':"";
+  const nav=key=>'<a href="#'+Object.keys(places[key].tabs)[0]+'" '+(here===key?'aria-current="page"':'')+'>'+icon(places[key].glyph,18)+'<span>'+esc(places[key].label)+'</span>'+
+    (key==="inbox"?badge(waiting,"need you"):key==="memory"?badge(styles,"style suggestions to review","quiet"):"")+'</a>';
+  const who=providerNames[state.settings.provider]||"Choose an agent", live=loaded && !state.settings.dry;
+  const account='<a class="account" href="#policies" aria-label="Delivery: '+(live?"Live mode":"Dry mode")+'. Agent: '+esc(who)+'"><span class="avatar" aria-hidden="true">'+esc(who[0])+'</span><span><strong>'+esc(who)+'</strong><small'+(live?' class="live"':"")+'>'+(loaded?(live?"Live mode":"Dry mode"):"Connecting…")+'</small></span>'+icon("chevron",14)+'</a>';
+  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong></span></div><nav>'+Object.keys(places).map(nav).join("")+'</nav><div class="sidebar-foot">'+account+'</div>');
+  document.body.dataset.view=view; document.body.dataset.place=here;
   const buttons = {
-    board:["New task","task","add"], overview:["New task","task","add"], tasks:["New task","task","add"],
+    board:["New task","task","add"], tasks:["New task","task","add"],
     activity:["Report missed work","report","flag"], projects:["Add project","project","add"],
     policies:["Add rule","rule","add"], skills:["Suggest style","style","add"]
   };
   const primary = buttons[view] ? button(...buttons[view],"primary") :
     view==="connections" && state.connections.length ? button("Sync now","sync","sync") : "";
-  const delivery = loaded ? '<a class="mode '+(state.settings.dry?'':'live')+'" href="#settings?tab=delivery">'+icon("shield",13)+(state.settings.dry?"Dry mode":"Live mode")+'</a>' : "";
-  const provider = providerNames[state.settings.provider] || "Choose provider";
-  const actions = '<div class="toolbar-actions"><a class="provider-link" href="#settings?tab=agents" aria-label="Choose the task agent">'+esc(provider)+'</a>'+delivery+(loaded?primary:"")+'</div>';
-  setIfChanged($("#bar"), '<div class="toolbar-title"><button type="button" class="iconbtn menu-toggle" data-action="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">'+icon("menu")+'</button><h1>'+esc(viewNames[view])+'</h1>'+(["board","tasks"].includes(view)?layoutSwitch(view):"")+'</div>'+actions);
+  // Shown only where the sidebar, which carries the same line, is hidden.
+  const delivery = loaded ? '<a class="mode '+(live?'live':'')+'" href="#policies">'+icon("shield",13)+(live?"Live mode":"Dry mode")+'</a>' : "";
+  const tabs=Object.entries(places[here].tabs);
+  const strip=tabs.length>1?'<nav class="tabs place-tabs" aria-label="'+esc(places[here].label)+'">'+tabs.map(([key,label])=>
+    '<a href="#'+key+'"'+(key===tab?' aria-current="page"':"")+'>'+esc(label)+(key==="skills"?badge(styles,"to review","quiet"):"")+'</a>').join("")+'</nav>':"";
+  setIfChanged($("#bar"), '<div class="toolbar-title"><button type="button" class="iconbtn menu-toggle" data-action="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">'+icon("menu")+'</button><h1>'+esc(places[here].label)+'</h1></div><div class="toolbar-actions">'+delivery+(loaded?primary:"")+'</div>'+strip);
 }
+const styleReviews = () => state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending").length;
 function empty(message, action = "") {
   return '<div class="empty"><span>'+esc(message)+'</span>'+action+'</div>';
 }
@@ -230,116 +241,32 @@ function taskSuggestions(showSources = true) {
   return section("Suggested tasks",button("Check activity","suggestion_scan","sync","quiet"),items+gaps||
     empty(data.scan.at?"No new suggestions · "+relativeDate(data.scan.at):"No suggestions yet.",showSources?link("Activity sources","connections"):""));
 }
-// Overview dashboard: stats, an activity report and a chat with Hermes. See docs/specs/dashboard.md#overview-dashboard.
-const reportPeriods = {today:["Today",1], week:["7 days",7], month:["30 days",30]};
-let reportPeriod = Object.hasOwn(reportPeriods,localStorage.getItem("report-period"))?localStorage.getItem("report-period"):"week";
 let chatDraft = "", chatSending = false;
 const chatPrompts = [
   ["What's on my plate?","What's on my plate right now? List what needs me first."],
   ["What's stuck?","Which tasks are stuck or failing, and why?"],
+  ["What did you do this week?","Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me. Link each task and lead with what I need to do."],
 ];
-function reportPrompt() {
-  const span=reportPeriod==="today"?"today":"over the last "+reportPeriods[reportPeriod][0];
-  return "Report on my activity "+span+": what came in, what you dispatched, what finished, what failed and what is waiting for me. Link each task and lead with what I need to do.";
-}
-function dayStart(offset=0) {
-  const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-offset); return d.getTime()/1000;
-}
-function connectionName(id) {
-  if (!id) return "MeMyselfAI";
-  const c=state.connections.find(c=>c.id===id);
-  return c?(c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label):{"desktop:mac":"This Mac","desktop:claude":"Claude","desktop:chatgpt":"ChatGPT"}[id]||"Disconnected source";
-}
-// The server counts the log in 15-minute slots; the browser groups them into local hours and days.
-// See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
-let reportData=null, reportFetched=0, reportLoading=false;
-const reportSince=()=>dayStart(reportPeriods[reportPeriod][1]-1);
-async function loadReport(force=false) {
-  const since=reportSince();
-  if (reportLoading || !force && reportData?.since===since && Date.now()-reportFetched<30000) return;
-  reportLoading=true;
-  try {
-    reportData=await request("/api/activity/report?since="+since); reportFetched=Date.now();
-    if (activeView==="overview") renderOverview();
-  } catch { /* the next poll retries */ }
-  finally { reportLoading=false; }
-  if (reportData?.since!==reportSince()) void loadReport();
-}
-function reportCount(from,to=Infinity) {
-  if (!reportData) return 0;
-  let n=0;
-  for (const [i,c] of Object.entries(reportData.counts)) { const at=reportData.since+Number(i)*reportData.slot; if (at>=from && at<to) n+=c; }
-  return n;
-}
-function tally(counts,label) {
-  const merged=new Map();
-  for (const [key,n] of Object.entries(counts||{})) { const name=label(key); if (name!=null) merged.set(name,(merged.get(name)||0)+n); }
-  return merged;
-}
-function activityReport() {
-  const [label,days]=reportPeriods[reportPeriod], since=dayStart(days-1), events=lastEvents();
-  const data=reportData?.since===since?reportData:null;
-  // Hourly bars for today, daily bars otherwise.
-  const buckets=days===1?Array.from({length:24},(_,h)=>[since+h*3600,since+(h+1)*3600,String(h).padStart(2,"0")+":00"]):
-    Array.from({length:days},(_,i)=>{const from=dayStart(days-1-i);return [from,dayStart(days-2-i),compactDate(from)];});
-  const counts=buckets.map(([from,to])=>data?reportCount(from,to):0);
-  const peak=Math.max(1,...counts);
-  const bars=buckets.map(([,,name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" data-tip="'+esc(name+": "+counts[i]+(counts[i]===1?" event":" events"))+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("");
-  const axis=[buckets[0][2],buckets[Math.floor(buckets.length/2)][2],buckets[buckets.length-1][2]];
-  const chart='<figure class="report-chart"><figcaption><strong>'+(data?data.total:"…")+'</strong> events · '+esc(label.toLowerCase())+'</figcaption>'+
-    '<ol class="bars" role="img" aria-label="'+esc("Events per "+(days===1?"hour":"day")+": "+buckets.map(([,,n],i)=>n+" "+counts[i]).join(", "))+'">'+bars+'</ol>'+
-    '<div class="bar-axis" aria-hidden="true">'+axis.map(a=>'<span>'+esc(a)+'</span>').join("")+'</div></figure>';
-  const touched=t=>(events.get(String(t.id))||Number(t.created||0))>=since;
-  const facts=[
-    ["New tasks",state.tasks.filter(t=>Number(t.created)>=since).length,"all"],
-    ["Completed",state.tasks.filter(t=>t.status==="done" && touched(t)).length,"completed"],
-    ["Failed",state.tasks.filter(t=>t.status==="failed" && touched(t)).length,"attention"],
-    ["Waiting for you",state.tasks.filter(t=>inboxKind(t)).length,null],
-  ].map(([name,n,f])=>'<div><dt>'+esc(name)+'</dt><dd>'+(f?'<button type="button" class="fact-link" data-action="filter" data-filter="'+f+'">'+n+'</button>':'<a class="fact-link" href="#inbox">'+n+'</a>')+'</dd></div>').join("");
-  const top=(counts,name)=>{
-    const rows=[...counts].sort((a,b)=>b[1]-a[1]).slice(0,5);
-    return '<div class="report-list"><h3>'+esc(name)+'</h3>'+(rows.length?'<ol>'+rows.map(([k,n])=>'<li><span>'+esc(k)+'</span><b>'+n+'</b></li>').join("")+'</ol>':'<p class="empty">Nothing yet.</p>')+'</div>';
-  };
-  const periods='<div class="segmented" role="group" aria-label="Report period">'+Object.entries(reportPeriods).map(([key,[name]])=>
-    '<button type="button" data-action="report-period" data-period="'+key+'" aria-pressed="'+(reportPeriod===key)+'">'+esc(name)+'</button>').join("")+'</div>';
-  const ask=button("Ask Hermes for a report","chat-report","review","secondary",state.orchestrator?.pending||chatSending?"disabled":"");
-  return '<section class="block report"><div class="section-title"><h2>Activity report</h2><div class="entry-actions">'+periods+ask+'</div></div>'+
-    '<div class="report-body">'+chart+'<dl class="report-facts">'+facts+'</dl></div>'+
-    '<div class="report-lists">'+top(tally(data?.by_connection,connectionName),"By source")+top(tally(data?.by_project,k=>k||null),"By project")+top(tally(data?.by_kind,titleCase),"By kind")+'</div></section>';
-}
-function dashboardStats() {
-  const events=lastEvents(), week=dayStart(6), o=state.orchestrator;
-  const attention=state.tasks.filter(t=>inboxKind(t)).length;
-  const progress=state.tasks.filter(t=>groups.progress.includes(t.status)).length;
-  const done=state.tasks.filter(t=>t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week).length;
-  const today=reportData?reportCount(dayStart()):"–";
-  const card=(cls,glyph,n,label,attrs)=>'<'+(attrs.startsWith("href")?'a':'button type="button"')+' class="stat '+cls+'" '+attrs+'><span class="stat-top">'+icon(glyph,22)+'<strong>'+n+'</strong></span><span>'+esc(label)+'</span></'+(attrs.startsWith("href")?'a':'button')+'>';
-  return '<div class="stats dash-stats">'+card(attention?"attention":"","user",attention,"Need you",'href="#inbox"')+
-    card("progress","working",progress,"In progress",'data-action="filter" data-filter="progress"')+
-    card("complete","check",done,"Done in 7 days",'data-action="filter" data-filter="completed"')+
-    card("progress","stack",o?o.used_today+" / "+o.budget:"–","Hermes started today",'data-action="chat-focus"')+
-    card("blocked","activity",today,"Events today",'href="#activity"')+'</div>';
-}
 function chatHead() {
   const o=state.orchestrator;
-  if (!o) return '<div class="chat-head"><h2>Hermes</h2></div>';
+  if (!o) return '<div class="chat-head"><h2>Your assistant</h2></div>';
   const busy=o.pending||chatSending;
   const statusText=!o.enabled?"Paused":busy?"Answering…":o.status==="failed"||o.status==="waiting"?"Needs attention":titleCase(o.status||"idle");
   const tone=!o.enabled?"neutral":o.error?"attention":busy||o.status!=="idle"?"progress":"complete";
   const last=o.last_sweep?"Last sweep "+relativeDate(o.last_sweep):"No sweep yet";
-  return '<div class="chat-head"><div><h2>Hermes</h2><p><span class="status '+tone+'"><i></i>'+esc(statusText)+'</span> · '+esc(last)+'</p></div><div class="entry-actions">'+
+  return '<div class="chat-head"><div><h2>Your assistant</h2><p><span class="status '+tone+'"><i></i>'+esc(statusText)+'</span> · '+esc(last)+'</p></div><div class="entry-actions">'+
     '<button type="button" class="iconbtn plain" data-action="orchestrator-run" aria-label="Sweep now" title="Sweep now">'+icon("sync",16)+'</button>'+
-    '<button type="button" class="iconbtn plain" data-action="orchestrator-toggle" aria-label="'+(o.enabled?"Pause Hermes":"Resume Hermes")+'" title="'+(o.enabled?"Pause":"Resume")+'">'+icon(o.enabled?"pause":"play",16)+'</button></div></div>'+
+    '<button type="button" class="iconbtn plain" data-action="orchestrator-toggle" aria-label="'+(o.enabled?"Pause your assistant":"Resume your assistant")+'" title="'+(o.enabled?"Pause":"Resume")+'">'+icon(o.enabled?"pause":"play",16)+'</button></div></div>'+
     (o.error?'<p class="chat-error">'+icon("alert",14)+' '+esc(o.error)+'</p>':"");
 }
 function chatThread() {
   const o=state.orchestrator;
-  if (!o) return empty("Hermes is not available on this instance.");
-  const who={user:"You",hermes:"Hermes",app:"MeMyselfAI"};
+  if (!o) return empty("Your assistant is not available on this instance.");
+  const who={user:"You",hermes:"Assistant",app:"MeMyselfAI"};
   const messages=(o.messages||[]).map(m=>'<div class="chat-msg '+esc(m.role)+'"><div class="chat-meta"><strong>'+esc(who[m.role]||m.role)+'</strong><time title="'+esc(fullDate(m.at))+'">'+esc(relativeDate(m.at))+'</time></div>'+
     (m.role==="user"?'<p class="message-text">'+esc(m.text)+'</p>':m.role==="hermes"?'<div class="markdown-body">'+chatMarkdown.render(plain(m.text),{tasks:(m.tasks||[]).map(String)})+'</div>'+chatActions(m.tasks):'<div class="markdown-body">'+taskMarkdown.render(plain(m.text))+'</div>')+'</div>').join("");
-  const typing=o.pending||chatSending?'<div class="chat-msg hermes typing" aria-label="Hermes is answering"><span></span><span></span><span></span></div>':"";
-  return messages+typing || '<div class="chat-empty">'+icon("review",22)+'<p>Ask Hermes what is on your plate, why a task is stuck, or for a report on your activity. It reads your connected accounts and can start tasks. Anything it prepares to send still waits for your approval.</p></div>';
+  const typing=o.pending||chatSending?'<div class="chat-msg hermes typing" aria-label="Your assistant is answering"><span></span><span></span><span></span></div>':"";
+  return messages+typing || '<div class="chat-empty">'+icon("review",22)+'<p>Ask your assistant what is on your plate, why a task is stuck, or for a report on your activity. It reads your connected accounts and can start tasks. Anything it prepares to send still waits for your approval.</p></div>';
 }
 // One card per task a Hermes message links, with its current status and primary action.
 // See docs/specs/hermes-orchestrator.md#message-format-and-actions.
@@ -364,7 +291,6 @@ window.openTaskFromNotification=id=>{
 function openTaskFromChat(id) {
   const t=findTask(id); if (!t) return;
   if (!inboxKind(t)) { handleAction({dataset:{action:"detail",id:String(t.id)}}); return; }
-  inboxFilter="all";
   if (!inboxScoped(t)) { inboxProject=""; localStorage.setItem("inbox-project",""); }
   // The Inbox renders on hashchange, after this returns; select first so it opens on this task.
   if (activeView!=="inbox") { selectedTask=t.id; detailTab="activity"; inboxNarrowOpen=true; location.hash="inbox"; return; }
@@ -373,111 +299,11 @@ function openTaskFromChat(id) {
 function chatComposer() {
   const busy=!!(state.orchestrator?.pending||chatSending), off=!state.orchestrator;
   const quick=chatPrompts.map(([label,text])=>'<button type="button" class="chip" data-action="chat-quick" data-text="'+esc(text)+'" '+(busy||off?"disabled":"")+'>'+esc(label)+'</button>').join("");
-  return '<div class="chip-row chat-quick">'+quick+'</div><form id="chat-form"><label class="sr-only" for="chat-text">Message Hermes</label>'+
-    '<textarea id="chat-text" name="text" rows="2" maxlength="4000" placeholder="'+(busy?"Hermes is answering…":"Message Hermes…")+'" '+(off?"disabled":"")+'>'+esc(chatDraft)+'</textarea>'+
+  return '<div class="chip-row chat-quick">'+quick+'</div><form id="chat-form"><label class="sr-only" for="chat-text">Message your assistant</label>'+
+    '<textarea id="chat-text" name="text" rows="2" maxlength="4000" placeholder="'+(busy?"Your assistant is answering…":"Message your assistant…")+'" '+(off?"disabled":"")+'>'+esc(chatDraft)+'</textarea>'+
     '<div class="composer-foot"><small>⌘↵ to send</small><button type="submit" class="btn primary send" aria-label="Send" '+(busy||off?"disabled":"")+'>'+icon("send",16)+'</button></div></form>';
 }
-function overview() {
-  return '<div class="dashboard dash-grid"><div class="dash-main"><div id="ov-top"></div><div id="ov-main"></div></div>'+
-    '<aside class="dash-chat" id="ov-chat" aria-label="Chat with Hermes"><div id="ov-chat-head"></div><div class="chat-thread" id="ov-thread" aria-live="polite"></div><div id="ov-composer"></div></aside></div>';
-}
-// Dashboard panels: what blocks tasks, how long they wait, and where tasks sit by project.
-// See docs/specs/dashboard.md#overview-dashboard. No task rows: every number opens its list.
-const blockerTypes = [
-  ["approval","Awaiting approval","Waiting for you to approve a proposed write"],
-  ["answer","Needs an answer","The agent asked you a question"],
-  ["checkout","Checkout or folder access","The agent needs a checkout chosen or a folder it can open"],
-  ["failed","Failed","The agent stopped with an error"],
-  ["delivery","Delivery uncertain","A send may or may not have gone out"],
-];
-function blockerType(t) {
-  if (t.status==="failed") return "failed";
-  if (t.status==="uncertain") return "delivery";
-  if (t.status==="review") return "approval";
-  if (t.status==="question") return t.checkout_inaccessible||t.repository_question?"checkout":"answer";
-  return "";
-}
-const pct=(n,total)=>(total?n/total*100:0).toFixed(1)+"%";
-function meterRow(label,n,total,cls,attrs) {
-  const tag=attrs?'button type="button" '+attrs:'div';
-  return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+n)+'"><span class="meter-label"><i class="swatch '+cls+'"></i>'+esc(label)+'</span>'+
-    '<span class="meter-track" aria-hidden="true"><i class="'+cls+'" style="width:'+pct(n,total)+'"></i></span><b>'+n+'</b></'+tag.split(" ")[0]+'></li>';
-}
-function blockersPanel() {
-  const waiting=state.tasks.filter(t=>blockerType(t));
-  const by=Object.fromEntries(blockerTypes.map(([k])=>[k,waiting.filter(t=>blockerType(t)===k)]));
-  const peak=Math.max(1,...Object.values(by).map(l=>l.length));
-  const share='<div class="share-bar" role="img" aria-label="'+esc(blockerTypes.map(([k,name])=>name+" "+by[k].length).join(", "))+'">'+
-    blockerTypes.filter(([k])=>by[k].length).map(([k,name])=>'<i class="b-'+k+'" style="flex:'+by[k].length+'" title="'+esc(name+": "+by[k].length)+'"></i>').join("")+'</div>';
-  const rows=blockerTypes.map(([k,name,why])=>by[k].length?meterRow(name,by[k].length,peak,"b-"+k,'data-action="overview-blocker" data-filter="'+inboxKind(by[k][0])+'" aria-label="'+esc(by[k].length+" "+name+": "+why+". Open in Inbox")+'"'):"").join("");
-  const causes=new Map();
-  for (const t of by.failed) { const k=errorKey(t), c=causes.get(k)||[errorHead(t),0]; c[1]++; causes.set(k,c); }
-  const top=[...causes.values()].sort((a,b)=>b[1]-a[1]).slice(0,3);
-  const failures=top.length?'<div class="report-list"><h3>Top failure causes</h3><ol>'+top.map(([head,n])=>'<li><span title="'+esc(head)+'">'+esc(head)+'</span><b>'+n+'</b></li>').join("")+'</ol></div>':"";
-  const body=waiting.length?'<p class="panel-figure"><strong>'+waiting.length+'</strong> '+(waiting.length===1?"task is":"tasks are")+' waiting on you</p>'+share+'<ul class="meters">'+rows+'</ul>'+failures:
-    '<div class="panel-empty">'+icon("done",22)+'<p>Nothing is blocked. Agents keep working on their own.</p></div>';
-  return '<section class="block panel"><div class="section-title"><h2>What\'s blocking tasks</h2>'+link("Open Inbox","inbox")+'</div>'+body+'</section>';
-}
-function waitedFor(seconds) {
-  const m=Math.floor(seconds/60), h=Math.floor(m/60), d=Math.floor(h/24);
-  return d?d+(d===1?" day":" days"):h?h+"h":Math.max(m,1)+"m";
-}
-function waitingPanel() {
-  const events=lastEvents(), now=Date.now()/1000;
-  const ages=state.tasks.filter(t=>blockerType(t)).map(t=>now-(events.get(String(t.id))||Number(t.created||now)));
-  const buckets=[["Under 1 hour",0,3600],["1–24 hours",3600,86400],["1–7 days",86400,604800],["Over a week",604800,Infinity]];
-  const counts=buckets.map(([,lo,hi])=>ages.filter(a=>a>=lo && a<hi).length), peak=Math.max(1,...counts);
-  const oldest=ages.length?Math.max(...ages):0;
-  const bars='<ol class="bars short" role="img" aria-label="'+esc("Tasks waiting on you by time waited: "+buckets.map(([n],i)=>n+" "+counts[i]).join(", "))+'">'+
-    buckets.map(([name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" class="'+(i>=2&&counts[i]?"stale":"")+'" data-tip="'+esc(name+": "+counts[i])+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("")+'</ol>'+
-    '<div class="bar-axis even" aria-hidden="true">'+buckets.map(([n])=>'<span>'+esc(n)+'</span>').join("")+'</div>';
-  const head=ages.length?'<p class="panel-figure"><strong>'+esc(waitedFor(oldest))+'</strong> longest wait</p>':'<p class="panel-figure"><strong>0</strong> waiting</p>';
-  return '<section class="block panel"><div class="section-title"><h2>How long tasks wait on you</h2></div>'+head+bars+'</section>';
-}
-const projectSegments=[["failed","Failed",t=>t.status==="failed"],["attention","Needs you",t=>blockerType(t) && t.status!=="failed"],["progress","In progress",t=>groups.progress.includes(t.status)],["done","Done in 7 days",null]];
-function projectsPanel() {
-  const events=lastEvents(), week=dayStart(6);
-  const live=state.tasks.filter(t=>blockerType(t)||groups.progress.includes(t.status)||(t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week));
-  const tally=new Map();
-  for (const t of live) {
-    const name=t.project||"", row=tally.get(name)||{failed:0,attention:0,progress:0,done:0,total:0};
-    const seg=projectSegments.find(([,,test])=>test&&test(t))?.[0]||"done";
-    row[seg]++; row.total++; tally.set(name,row);
-  }
-  const sorted=[...tally].sort((a,b)=>(b[1].total-b[1].done)-(a[1].total-a[1].done)||b[1].total-a[1].total);
-  const shown=sorted.slice(0,8), rest=sorted.slice(8);
-  if (rest.length) { const other={failed:0,attention:0,progress:0,done:0,total:0}; for (const [,r] of rest) for (const k in other) other[k]+=r[k]; shown.push([null,other]); }
-  const peak=Math.max(1,...shown.map(([,r])=>r.total));
-  const legend='<ul class="legend" aria-hidden="true">'+projectSegments.map(([k,name])=>'<li><i class="swatch p-'+k+'"></i>'+esc(name)+'</li>').join("")+'</ul>';
-  const rows=shown.map(([name,r])=>{
-    const label=name===null?rest.length+" more projects":name||"No project";
-    const detail=projectSegments.filter(([k])=>r[k]).map(([k,n])=>r[k]+" "+n.toLowerCase()).join(", ");
-    const segs=projectSegments.filter(([k])=>r[k]).map(([k,n])=>'<i class="p-'+k+'" style="width:'+pct(r[k],peak)+'" title="'+esc(n+": "+r[k])+'"></i>').join("");
-    const attrs=name?'data-action="overview-project" data-project="'+esc(name)+'" aria-label="'+esc(label+": "+detail+". Open its tasks")+'"':"";
-    const tag=attrs?'button type="button" '+attrs:'div';
-    return '<li><'+tag+' class="meter-row'+(attrs?"":" static")+'" title="'+esc(label+": "+detail)+'"><span class="meter-label">'+esc(label)+'</span><span class="meter-track stacked">'+segs+'</span><b>'+r.total+'</b></'+tag.split(" ")[0]+'></li>';
-  }).join("");
-  const body=shown.length?legend+'<ul class="meters projects">'+rows+'</ul>':'<div class="panel-empty">'+icon("projects",22)+'<p>No open or recent tasks yet.</p></div>';
-  return '<section class="block panel wide"><div class="section-title"><h2>Tasks by project</h2>'+link("Projects","projects")+'</div>'+body+'</section>';
-}
-function housekeeping() {
-  const suggestions=state.suggestions?.pending?.length||0;
-  const style=state.skills.filter(s=>s.kind==="style" && !s.active && s.status==="pending").length;
-  const live=state.connections.length;
-  const tile=(href,glyph,n,label)=>'<a class="mini-stat" href="#'+href+'">'+icon(glyph,18)+'<strong>'+n+'</strong><span>'+esc(label)+'</span></a>';
-  return '<div class="mini-stats">'+tile("tasks","review",suggestions,suggestions===1?"Suggested task":"Suggested tasks")+tile("skills","skills",style,"Style to review")+
-    tile("connections","sync",live,live===1?"Connection":"Connections")+tile("projects","projects",state.projects.length,state.projects.length===1?"Project":"Projects")+'</div>';
-}
-function overviewMain() {
-  return activityReport()+'<div class="panel-grid">'+blockersPanel()+waitingPanel()+projectsPanel()+'</div>'+housekeeping();
-}
-function renderOverview() {
-  if (!$("#ov-top")) return;
-  setIfChanged($("#ov-top"),setupCard()+dashboardStats());
-  setIfChanged($("#ov-main"),overviewMain());
-  renderChat($("#ov-chat-head"),$("#ov-thread"),$("#ov-composer"));
-}
-// The Hermes chat, on Overview and pinned at the top of the inbox.
+// The assistant chat, pinned at the top of the inbox.
 function renderChat(head,thread,box) {
   setIfChanged(head,chatHead());
   const html=chatThread();
@@ -532,13 +358,7 @@ function taskList() {
   return items.length?taskTable(items):empty(state.tasks.length?"No matching tasks.":"No tasks yet.");
 }
 function tasksPage() {
-  const repo=state.app_repository?.toLowerCase();
-  const connected=repo && state.connections.some(c=>
-    c.config?.repository?.toLowerCase()===repo || c.repositories?.some(r=>r.name.toLowerCase()===repo));
-  const testing=section("Improve MeMyselfAI","",entry("tasks","App testing","Run the workflow checks or report a problem you observed.",
-    button("Run checks","self_check","sync","secondary")+button("Report a finding","app_finding",null,"secondary")+
-    (repo && !connected?button("Connect app repository","connect_app_repo",null,"quiet"):"")));
-  return testing+'<div class="filters">'+searchInput("task-search",query,"Search tasks")+projectSelect("task-project",projectFilter)+instanceSelect()+button("Manage ignore list","ignorelist",null,"quiet")+'</div><div class="tabs">'+Object.entries(filters).map(([key,label])=>'<button type="button" data-action="filter" data-filter="'+key+'" aria-pressed="'+(filter===key)+'">'+label+'</button>').join("")+'</div><div id="task-list">'+taskList()+'</div>'+taskSuggestions();
+  return '<div class="filters">'+searchInput("task-search",query,"Search tasks")+projectSelect("task-project",projectFilter)+instanceSelect()+button("Manage ignore list","ignorelist",null,"quiet")+'</div><div class="tabs">'+Object.entries(filters).map(([key,label])=>'<button type="button" data-action="filter" data-filter="'+key+'" aria-pressed="'+(filter===key)+'">'+label+'</button>').join("")+'</div><div id="task-list">'+taskList()+'</div>'+taskSuggestions();
 }
 // The Activity view reads the log from the server a page at a time, so the page never holds or draws it whole.
 // See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
@@ -714,19 +534,19 @@ function timing(s) {
 }
 function scheduleState(s) {
   if (s.status==="active") return s.next?"Next "+fullDate(s.next):"Active";
-  if (s.status==="cancelled") return "Cancelled by "+(s.cancelled_by==="user"?"you":"Hermes")+": "+(s.cancel_reason||"");
+  if (s.status==="cancelled") return "Cancelled by "+(s.cancelled_by==="user"?"you":"your assistant")+": "+(s.cancel_reason||"");
   return "Finished";
 }
 function contextPage() {
-  const hermes = state.hermes?.last_call ? "Hermes last worked on context and schedules "+relativeDate(state.hermes.last_call)+"." :
-    "Hermes hasn't worked on context yet. Once the app's Hermes is installed and signed in (Settings → Agents), it updates context and schedules during its sweeps.";
+  const hermes = state.hermes?.last_call ? "Your assistant last worked on context and schedules "+relativeDate(state.hermes.last_call)+"." :
+    "Your assistant hasn't worked on context yet. Once it is installed and signed in (Settings → Agents), it updates context and schedules during its sweeps.";
   const rank = (active,first) => active ? (first?0:1) : 2;
   const schedules = [...(state.schedules||[])].sort((a,b)=>rank(a.status==="active")-rank(b.status==="active")).map(s=>entry("clock",s.title,
     [timing(s),s.project,(s.origin==="inferred"?"Inferred: ":"You asked: ")+s.reason,scheduleState(s)].join(" · "),
     s.status==="active"?button("Cancel","schedule_cancel",null,"secondary",'data-id="'+esc(s.id)+'"'):"")).join("");
   // Stale entries first (Hermes reviews them next), then active, then retired.
   const entries = [...(state.context||[])].sort((a,b)=>rank(a.status==="active",a.stale)-rank(b.status==="active",b.stale)).map(e=>entry("context",e.subject,
-    [titleCase(e.kind),e.project,e.status==="retired"?"Retired: "+(e.retired_reason||""):e.stale?"Stale, withheld from agents until Hermes reviews it":"Review "+compactDate(e.review_at),e.body].join(" · "),
+    [titleCase(e.kind),e.project,e.status==="retired"?"Retired: "+(e.retired_reason||""):e.stale?"Stale, withheld from agents until your assistant reviews it":"Review "+compactDate(e.review_at),e.body].join(" · "),
     e.status==="retired"?button("Restore","context_restore",null,"quiet",'data-id="'+esc(e.id)+'"'):button("Retire","context_retire",null,"secondary",'data-id="'+esc(e.id)+'"'))).join("");
   return '<div class="policy-note">'+icon("context")+'<span>'+esc(hermes)+'</span></div>'+
     section("Schedules","",schedules||empty("No schedules yet. Ask for recurring work in a task, for example “every Friday, summarize open pull requests”."))+
@@ -734,11 +554,11 @@ function contextPage() {
 }
 // Every change to what agents know, newest first. See docs/specs/learning-from-interactions.md.
 let learnedAuthor = "";
-const learnedAuthors = {hermes:"Hermes", agent:"A task agent", user:"You"};
+const learnedAuthors = {hermes:"Your assistant", agent:"A task agent", user:"You"};
 const learnedVerbs = {learned:"learnt", updated:"updated", proposed:"proposed", approved:"approved", retired:"retired", restored:"restored", removed:"removed", declined:"declined", reverted:"reverted"};
 function learnedList() {
   const rows=(state.learnings||[]).filter(r=>!learnedAuthor||r.author===learnedAuthor);
-  if (!rows.length) return empty(learnedAuthor?"Nothing learnt by "+learnedAuthors[learnedAuthor].toLowerCase()+" yet.":"Nothing learnt yet. Corrections, answers and messages to Hermes become lessons here.");
+  if (!rows.length) return empty(learnedAuthor?"Nothing learnt by "+learnedAuthors[learnedAuthor].toLowerCase()+" yet.":"Nothing learnt yet. Corrections, answers and messages to your assistant become lessons here.");
   return rows.map(r=>{
     const who=learnedAuthors[r.author]||titleCase(r.author);
     const title=who+" "+(learnedVerbs[r.action]||r.action)+" · "+(r.target==="skill"?"":titleCase(r.kind)+" · ")+r.subject;
@@ -750,18 +570,48 @@ function learnedList() {
   }).join("");
 }
 function learnedPage() {
-  const pending=state.interactions_pending?'<div class="policy-note">'+icon("learned")+'<span>'+esc(state.interactions_pending===1?"1 of your recent interactions is waiting for Hermes to learn from it.":state.interactions_pending+" of your recent interactions are waiting for Hermes to learn from them.")+'</span></div>':"";
-  const authors='<select aria-label="Filter by who learnt it" id="learned-author">'+selectOptions([["","Everyone"],["hermes","Hermes"],["agent","Task agents"],["user","You"]],learnedAuthor)+'</select>';
+  const pending=state.interactions_pending?'<div class="policy-note">'+icon("learned")+'<span>'+esc(state.interactions_pending===1?"1 of your recent interactions is waiting for your assistant to learn from it.":state.interactions_pending+" of your recent interactions are waiting for your assistant to learn from them.")+'</span></div>':"";
+  const authors='<select aria-label="Filter by who learnt it" id="learned-author">'+selectOptions([["","Everyone"],["hermes","Your assistant"],["agent","Task agents"],["user","You"]],learnedAuthor)+'</select>';
   return pending+'<div class="filters">'+authors+'</div><div id="learned-list">'+learnedList()+'</div>';
 }
-const modes = {auto:"Allow autonomous handling",review:"Require review",user:"Leave to me"};
+const modes = {auto:"Send without asking",review:"Ask me first",user:"Leave to me"};
+// What a grant covers, in the user's words. See docs/specs/simpler-workspace.md#trust.
+const operationNames = {reply:"replies","create issue":"new issues","publish branch":"branches","create pull request":"pull requests","submit PR review":"pull request reviews","merge pull request":"merges",calendar_event:"calendar events"};
+const operationName = op => operationNames[op||"reply"]||op;
+const deliveryKinds = t => [...new Set([t.kind,...(t.categories||[]),...(present(t.commitments)?["commitment"]:[])].filter(Boolean))];
+const ruleFor = (project,kind) => state.rules.find(r=>r.project===project && r.kind===String(kind).toLowerCase());
+function ruleText(rule,op) {
+  if (!rule || rule.mode!=="review" || !rule.operations?.length || op && !rule.operations.includes(op)) return modes[rule?.mode||"review"];
+  return modes.auto+(op?"":": "+rule.operations.map(operationName).join(", "));
+}
+// The one confirmation for granting trust, from a card or from the list of candidates.
+function openTrust({task,project,kinds,operations}) {
+  const dry=!!state.settings.dry, what=operations.map(operationName).join(", ");
+  const others=dry?state.rules.filter(r=>(r.mode==="auto"||r.operations?.length) && !(r.project===project && kinds.includes(r.kind))):[];
+  const waiting=state.tasks.some(t=>t.status==="review" && String(t.id)!==String(task?.id));
+  const body=facts([["Goes out alone",titleCase(what)],["Project",project],["Kind of work",kinds.map(titleCase).join(", ")]])+
+    '<p>'+(task?"This one is sent now. Later ones":"They")+' go out as soon as they are ready, to whoever they are for. You can take this back in Settings → Trust.</p>'+
+    '<p><strong>Still asks you:</strong> anything that makes a promise'+(waiting?", everything already waiting for you":"")+", and every other kind of action.</p>"+
+    (dry?'<div class="callout decision trust-dry"><strong>This also ends dry mode.</strong><p>Dry mode holds every send, trusted or not. Ready pull requests and new issues will keep asking.'+
+      (others.length?' These rules you set earlier start to apply:</p><ul>'+others.map(r=>'<li>'+esc(titleCase(r.kind)+" in "+r.project+" · "+ruleText(r))+'</li>').join("")+'</ul>':'</p>')+'</div>':"");
+  openForm("trust",task?"Always send "+what+" like this?":"Send these without asking?",body,(task?"Send and trust":"Trust")+(dry?", end dry mode":""),
+    task?{id:task.id,version:task.version,dry}:{project,kind:kinds[0],dry});
+}
 function policiesPage() {
-  const ready = (state.handoffs||[]).map(h=>entry("shield",titleCase(h.kind)+" in "+h.project,
-    h.delivered+" delivered in 30 days, none corrected, no missed work reported",
-    button("Allow autonomous handling","handoff",null,"secondary",'data-project="'+esc(h.project)+'" data-kind="'+esc(h.kind)+'"'))).join("");
-  return '<div class="policy-note">'+icon("shield")+'<span>'+esc(state.settings.dry?"Dry mode requires approval for every external write.":"Live mode follows the rules below.")+'</span></div>'+
-    (ready?section("Ready to hand off","",ready):"")+
-    (state.rules.length?state.rules.map(r=>entry("policies",titleCase(r.kind),r.project, '<span class="rule-mode">'+esc(modes[r.mode]||r.mode)+'</span>'+button("Edit","rule",null,"secondary",'data-project="'+esc(r.project)+'" data-kind="'+esc(r.kind)+'"'))).join(""):empty("No decision rules yet."));
+  const dry=!!state.settings.dry;
+  const ready=(state.handoffs||[]).map(h=>entry("shield",titleCase(h.operations.map(operationName).join(", "))+" for "+h.kind+" work in "+h.project,
+    h.delivered+" sent in 30 days, none corrected, no missed work reported",
+    button("Trust…","handoff",null,"secondary",'data-project="'+esc(h.project)+'" data-kind="'+esc(h.kind)+'"'))).join("");
+  const rules=state.rules.map(r=>{
+    const at='data-project="'+esc(r.project)+'" data-kind="'+esc(r.kind)+'"', trusted=r.mode==="auto"||r.operations?.length;
+    return entry(trusted?"shield":"policies",titleCase(r.kind)+" in "+r.project,ruleText(r),(trusted?button("Ask me first","untrust",null,"secondary",at):"")+button("Edit","rule",null,"quiet",at));
+  }).join("");
+  return '<div class="settings-panel"><p class="settings-intro">Decide what may leave without you.</p><fieldset class="choices"><legend>Delivery mode</legend>'+
+    choice("set-dry","true",dry,"Dry mode","Everything waits for your approval, even what you have trusted. Agents still find and prepare work on their own.")+
+    choice("set-dry","false",!dry,"Live mode","What you trust goes out without asking. Everything else still waits for you.")+'</fieldset>'+
+    '<label class="switch"><input type="checkbox" name="set-auto-repository" '+(state.settings.auto_repository!==false?"checked":"")+'><span aria-hidden="true"></span>In live mode, merge ready pull requests and file issues without asking</label>'+
+    (ready?section("Ready to trust","",ready):"")+
+    section("What you trust","",(dry && rules?'<p class="section-note">Dry mode is on, so none of this goes out alone yet.</p>':"")+(rules||empty("Nothing yet. When you approve something, you can choose to always send others like it.")))+'</div>';
 }
 function skillsPage() {
   return (state.skills.length?recent(state.skills,"at").map(s=>'<button class="skill-row" data-action="skill" data-id="'+esc(s.id)+'"><span class="source-icon">'+icon("skills")+'</span><span class="row-title"><strong>'+esc(titleCase(s.kind))+'</strong><small>'+esc(plain(s.body).split("\n").find(Boolean)||"Empty revision")+'</small></span><span class="status '+(s.active?'complete':'neutral')+'">'+esc(skillState(s))+'</span>'+icon("chevron",14)+'</button>').join(""):empty("No saved revisions."));
@@ -804,7 +654,7 @@ const shortPrint = fp => (fp||"").slice(0,16).match(/.{1,4}/g)?.join(" ")||"";
 function instancesSection() {
   const inst=state.instances;
   if (!inst) return "";
-  const self=entry("stack",inst.name+" (this instance)",[titleCase(inst.platform),"Fingerprint "+shortPrint(inst.fingerprint),inst.listening?"Accepts paired instances on port "+inst.listening:"Dials out to paired instances",inst.owns+" items owned",inst.paired?"Orchestrator on "+inst.orchestrator:"",inst.checkouts?.length?"Checkouts: "+inst.checkouts.join(", "):""].filter(Boolean).join(" · "),
+  const self=entry("stack",inst.name+" (this instance)",[titleCase(inst.platform),"Fingerprint "+shortPrint(inst.fingerprint),inst.listening?"Accepts paired instances on port "+inst.listening:"Dials out to paired instances",inst.owns+" items owned",inst.paired?"Assistant on "+inst.orchestrator:"",inst.checkouts?.length?"Checkouts: "+inst.checkouts.join(", "):""].filter(Boolean).join(" · "),
     button("Rename","instance-rename",null,"quiet")+button("Add checkout","instance-checkout",null,"quiet")+(inst.listening?button("Add instance","instance-code","add"):"")+button("Join","instance-join",null));
   const peers=inst.peers.map(p=>{
     const id='data-peer="'+esc(p.id)+'"', cap=p.capacity||{};
@@ -831,27 +681,18 @@ async function pairingCode() {
     await refresh();
   } catch(e) { notify(e.message); }
 }
-// Settings: four tabs, every control saves where it sits. See docs/specs/dashboard.md#settings.
-const settingsTabs={delivery:"Delivery",agents:"Agents",instances:"Instances",workspace:"Workspace"};
+// Settings: every control saves where it sits. See docs/specs/dashboard.md#settings.
 const settingsIntro={
-  delivery:"Decide what may leave without you.",
-  agents:"The command-line agents that prepare tasks and the orchestrator that dispatches them, on this instance.",
+  agents:"The command-line agents that prepare tasks, and the assistant that finds them, on this instance.",
   instances:"Machines that share this workspace and its work.",
-  workspace:"Notifications, folder permissions, ignored work and sample data."
+  general:"Notifications, folder permissions, ignored work, sample data and app testing."
 };
 function settingsTab() {
   const tab=new URLSearchParams(location.hash.split("?")[1]).get("tab");
-  return Object.hasOwn(settingsTabs,tab)?tab:"delivery";
+  return Object.hasOwn(settingsIntro,tab)?tab:"general";
 }
 function choice(name,value,checked,title,detail,extra="") {
   return '<label class="choice"><input type="radio" name="'+name+'" value="'+esc(value)+'"'+(checked?" checked":"")+'><span class="choice-text"><strong>'+esc(title)+'</strong>'+(detail?'<small>'+esc(detail)+'</small>':"")+'</span>'+extra+'</label>';
-}
-function deliveryTab() {
-  const dry=!!state.settings.dry;
-  return '<fieldset class="choices"><legend>Delivery mode</legend>'+
-    choice("set-dry","true",dry,"Dry mode","Every reply, post and repository write waits for your approval. Agents still discover and prepare work on their own.")+
-    choice("set-dry","false",!dry,"Live mode","Work goes out without asking when every applicable decision rule allows the full action. Anything else still waits for you.")+
-    '</fieldset><p class="section-note">'+link("Edit decision rules","policies")+'</p>';
 }
 function agentDetail(a) {
   return [agentStates[a.state]||"Status unavailable",a.version,a.state==="sign_in"?"Run: "+a.sign_in:"",a.detail].filter(Boolean).join(" · ");
@@ -872,7 +713,7 @@ function agentsTab() {
     :entry("stack","Hermes",agentSetup===null?"Checking…":"Status unavailable",subSelect);
   return section("Task agent",recheck,'<p class="section-note">Prepares every task. Install the CLI and sign in from your terminal. It may send task context, including connected activity and code, to its AI service.</p><fieldset class="choices plain"><legend>Task agent</legend>'+tasks+'</fieldset>')+
     section("Agent review","",'<label class="switch"><input type="checkbox" name="set-agent-review" '+(state.settings.agent_review!==false?"checked":"")+'><span aria-hidden="true"></span>Review finished work</label><p class="section-note">A second agent checks each proposal and result before it reaches you. It sends work back to Todo when something is missing. This uses one more agent run per task.</p>')+
-    section("Orchestrator","",'<p class="section-note">Hermes sweeps your accounts, starts tasks and posts a daily summary.</p>'+hermes);
+    section("Your assistant","",'<p class="section-note">It runs on Hermes, sweeps your accounts, starts tasks and posts a daily summary.</p>'+hermes);
 }
 function instancesTab() {
   const inst=state.instances;
@@ -882,29 +723,34 @@ function instancesTab() {
     '<label class="field"><span>Agent slots</span><input type="number" name="set-slots" min="0" max="64" value="'+esc(String(state.settings.slots||""))+'" placeholder="Default"><small>How many tasks run here at once. Leave empty for the default.</small></label></div>'):"";
   return instancesSection()+capacity;
 }
-function workspaceTab() {
+function appTesting() {
+  const repo=state.app_repository?.toLowerCase();
+  const connected=repo && state.connections.some(c=>
+    c.config?.repository?.toLowerCase()===repo || c.repositories?.some(r=>r.name.toLowerCase()===repo));
+  return section("Improve MeMyselfAI","",entry("tasks","App testing","Run the workflow checks or report a problem you observed.",
+    button("Run checks","self_check","sync","secondary")+button("Report a finding","app_finding",null,"secondary")+
+    (repo && !connected?button("Connect app repository","connect_app_repo",null,"quiet"):"")));
+}
+function generalTab() {
   const ignored=[(state.ignorelist?.projects||[]).length+" projects",(state.ignorelist?.repositories||[]).length+" repositories"].join(" · ");
   const notify='<label class="switch"><input type="checkbox" name="set-notifications" '+(state.settings.notifications!==false?"checked":"")+'><span aria-hidden="true"></span>Notify me</label>';
-  return entry("inbox","Notifications","A macOS notification when a task newly needs you, and when a task the orchestrator started finishes. Click one to open its task.",notify)+
+  return entry("inbox","Notifications","A macOS notification when a task newly needs you, and when a task your assistant started finishes. Click one to open its task.",notify)+
     entry("projects","Folder access","Check a repository folder or update its macOS permission.",button("Manage folder access","folder-access",null))+
     entry("projects","Ignore list",ignored+" ignored",button("Edit ignore list","ignorelist",null))+
-    entry("stack","Sample workspace","Add fixture tasks and activity to explore the app.",button("Load sample","demo",null));
+    entry("stack","Sample workspace","Add fixture tasks and activity to explore the app.",button("Load sample","demo",null))+appTesting();
 }
 function settingsPage() {
   const tab=settingsTab();
-  const body={delivery:deliveryTab,agents:agentsTab,instances:instancesTab,workspace:workspaceTab}[tab]();
-  return '<nav class="tabs settings-tabs" aria-label="Settings sections">'+Object.entries(settingsTabs).map(([key,label])=>
-      '<a href="#settings?tab='+key+'"'+(key===tab?' aria-current="page"':"")+'>'+label+'</a>').join("")+'</nav>'+
-    '<div class="settings-panel"><p class="settings-intro">'+esc(settingsIntro[tab])+'</p>'+body+'</div>';
+  return '<div class="settings-panel"><p class="settings-intro">'+esc(settingsIntro[tab])+'</p>'+{agents:agentsTab,instances:instancesTab,general:generalTab}[tab]()+'</div>';
 }
 // Guided setup. See docs/specs/guided-setup.md.
 const stepInfo={
   agent:{title:"Task agent",glyph:"working",why:"Prepares every task: reads the context, drafts replies and edits code. It runs on this Mac with your own Claude or ChatGPT sign-in."},
   accounts:{title:"Accounts",glyph:"connections",why:"Where work comes from. The app reads new activity every minute and turns requests and follow-ups into tasks."},
   projects:{title:"Projects",glyph:"projects",why:"Groups repositories so coding tasks get their own private copy, the right rules and the right reviewers."},
-  orchestrator:{title:"Orchestrator",glyph:"stack",why:"Sweeps your accounts on a schedule, starts tasks on its own and posts a daily summary."},
+  orchestrator:{title:"Your assistant",glyph:"stack",why:"Sweeps your accounts on a schedule, starts tasks on its own and posts a daily summary."},
   server:{title:"Always-on server",glyph:"sync",why:"Keeps discovery and tasks going while this Mac sleeps or is closed. Both share one workspace."},
-  delivery:{title:"Delivery",glyph:"shield",why:"Decides what may leave without you. Every send and repository write waits for your approval until you change it."}
+  delivery:{title:"Trust",glyph:"shield",why:"Decides what may leave without you. Every send and repository write waits for your approval until you change it."}
 };
 const pill=(kind,label)=>'<span class="status '+kind+'"><i></i>'+esc(label)+'</span>';
 const vpsActive=()=>["running","needs_password"].includes(setup?.vps?.run?.status);
@@ -916,11 +762,7 @@ async function loadSetup(force=false) {
   try { setup=await request("/api/setup"+(force?"?refresh=1":"")); }
   catch { /* keep the last known state */ }
   finally { setupPending=false; }
-  if (!setupOpened && setup) {
-    setupOpened=true;
-    if (!location.hash && setup.first_run) { location.hash="setup"; return; }
-  }
-  if (["overview","setup","inbox"].includes(activeView)) render();
+  if (["setup","inbox"].includes(activeView)) render();
 }
 // One state per step, used by the progress bar, the flow and the cards.
 function stepState(s) {
@@ -961,7 +803,7 @@ function stepSummary(s) {
       const p=s.peers[0], left=[!p.online&&"it has been silent since "+ago(p.last_seen),!p.agent_ready&&"its task agent needs a sign-in"].filter(Boolean);
       return "Paired with "+p.name+(left.length?". Left: "+left.join(", ")+".":", online and syncing.");
     }
-    case "delivery": return s.dry?"Dry mode. You approve each send and repository write.":"Live mode. Project decision rules govern delivery.";
+    case "delivery": return s.dry?"Dry mode. You approve each send and repository write.":"Live mode. What you trust goes out without asking.";
   }
   return "";
 }
@@ -972,7 +814,7 @@ function stepActions(s) {
     case "projects": return s.ready?'<a class="btn quiet" href="#projects">Manage</a>':button("Add project","project","add","secondary")+(s.skipped?"":button("Skip","setup-skip",null,"quiet",'data-step="projects"'));
     case "orchestrator": return s.state==="sign_in"?button("Sign in","agent-sign-in",null,"secondary",'data-agent="hermes"'):"";
     case "server": return s.ready&&s.peers.some(p=>!p.agent_ready)?button("Sign in on server","vps-sign-in",null,"primary"):"";
-    case "delivery": return '<a class="btn quiet" href="#settings?tab=delivery">Change</a>';
+    case "delivery": return '<a class="btn quiet" href="#policies">Change</a>';
   }
   return "";
 }
@@ -985,7 +827,7 @@ function serverChecklist(s) {
       check(true,"Installed and paired",p.address),
       check(p.online,p.online?"Online and syncing":"Not heard from recently","Last seen "+ago(p.last_seen)+(p.error?" · "+p.error:"")),
       check(p.agent_ready,p.agent_ready?"Task agent signed in on the server":"Sign in the task agent on the server",p.agent_ready?p.free+" of "+p.slots+" agent slots free. Queued tasks move there when this Mac is full or asleep.":"Without it the server can't run tasks.",p.agent_ready?"":button("Sign in on server","vps-sign-in",null,"secondary")),
-      check(p.hermes_ready?true:null,p.orchestrator?"Orchestrator runs on the server":p.hermes_ready?"Orchestrator moves to the server":"Orchestrator runs on this Mac",p.hermes_ready||p.orchestrator?"":"Install Hermes on the server to keep sweeps going while this Mac sleeps."),
+      check(p.hermes_ready?true:null,p.orchestrator?"Your assistant runs on the server":p.hermes_ready?"Your assistant moves to the server":"Your assistant runs on this Mac",p.hermes_ready||p.orchestrator?"":"Install Hermes on the server to keep sweeps going while this Mac sleeps."),
       check(null,"Polling: "+p.connections+" on the server, "+place.here+" on this Mac",place.local_only?place.local_only+(place.local_only===1?" uses a login":" use logins")+" that stay on this Mac, such as the GitHub CLI, so this Mac keeps polling "+(place.local_only===1?"it":"them")+". While it sleeps, they wait until it wakes.":"Connections move to the server by themselves.")
     ];
     return '<ul class="setup-checklist" aria-label="'+esc(p.name)+' status">'+items.join("")+'</ul>';
@@ -1059,7 +901,7 @@ const boardColumns=[
   {id:"todo",label:"Todo",statuses:["queued","scheduled"],empty:"Nothing waiting for an agent."},
   {id:"progress",label:"In progress",statuses:["working","sending"],empty:"No agent is working."},
   {id:"checking",label:"Agent review",statuses:["reviewing"],empty:"Nothing to check."},
-  {id:"human",label:"Human review",statuses:groups.attention,empty:"Nothing needs you."},
+  {id:"human",label:"Needs you",statuses:groups.attention,empty:"Nothing needs you."},
   {id:"done",label:"Done",statuses:groups.completed,empty:"Nothing finished in the last 7 days."}
 ];
 const priorityNames={urgent:"Urgent",high:"High",medium:"Medium",low:"Low"};
@@ -1068,10 +910,6 @@ const priorityOf=t=>priorityNames[t.priority]?t.priority:"medium";
 const BOARD_DAYS=7, BOARD_LIMIT=100;
 let boardColumn=4, boardRow=0, boardQuery="", boardProject=localStorage.getItem("board-project")||"", draggedTask=null;
 const columnOf=t=>boardColumns.find(c=>c.statuses.includes(t.status));
-function layoutSwitch(view) {
-  return '<div class="layout-switch" role="group" aria-label="Layout">'+[["board","Board","board"],["tasks","List","tasks"]].map(([key,label,glyph])=>
-    '<a href="#'+key+'" title="'+label+'"'+(view===key?' aria-current="page"':"")+'>'+icon(glyph,14)+'<span>'+label+'</span></a>').join("")+'</div>';
-}
 // How far a ticket has come, as a filling circle.
 function stageMark(id) {
   const fill={progress:.5,checking:.75,human:.75}[id];
@@ -1153,7 +991,7 @@ const boardSkeleton='<div class="board-page"><div id="board-filters"></div><div 
 function renderBoard() {
   if (draggedTask!=null) return; // Replacing the card would cancel the drag.
   const filters=$("#board-filters");
-  if (!filters.contains(document.activeElement)) setIfChanged(filters,'<div class="filters board-filters">'+searchInput("board-search",boardQuery,"Search tickets")+
+  if (!filters.contains(document.activeElement)) setIfChanged(filters,'<div class="filters board-filters">'+searchInput("board-search",boardQuery,"Search tasks")+
     projectSelect("board-project",state.projects.some(p=>p.name===boardProject)?boardProject:"")+instanceSelect().replace("task-instance","board-instance")+'</div>');
   const declined=state.tasks.filter(t=>t.status==="skipped" && t.declined).length;
   const cols=boardTasks();
@@ -1165,7 +1003,7 @@ function renderBoard() {
       (id==="todo"?'<button type="button" class="iconbtn plain" data-action="task" aria-label="New task" title="New task">'+icon("add",15)+'</button>':""));
     const more=list.length>BOARD_LIMIT?'<p class="board-more">'+(list.length-BOARD_LIMIT)+' more. '+link("Open the list","tasks")+'</p>':"";
     const left=id==="backlog" && declined?'<button type="button" class="board-more" data-action="filter" data-filter="inactive">'+declined+' not promoted</button>':"";
-    const none=id==="backlog" && !state.connections.length?'<p class="board-empty">Connect an account and its activity lands here.<br>'+link("Connect an account","connections")+'</p>':'<p class="board-empty">'+(boardQuery||boardProject||instanceFilter?"No matching tickets.":column.empty)+'</p>';
+    const none=id==="backlog" && !state.connections.length?'<p class="board-empty">Connect an account and its activity lands here.<br>'+link("Connect an account","connections")+'</p>':'<p class="board-empty">'+(boardQuery||boardProject||instanceFilter?"No matching tasks.":column.empty)+'</p>';
     setIfChanged($("#board-cards-"+id),(list.length?list.slice(0,BOARD_LIMIT).map((t,i)=>boardCard(t,boardColumns[boardColumn].id===id && boardRow===i)).join(""):none)+more+left);
   }
 }
@@ -1203,7 +1041,7 @@ document.addEventListener("drop",event=>{
   const t=findTask(draggedTask), move=boardMove(t,column.dataset.column), same=t && columnOf(t)?.id===column.dataset.column;
   endDrag();
   if (move) handleAction({dataset:{action:move,id:String(t.id)}});
-  else if (!same) notify(t?.status==="review" && column.dataset.column==="progress"?"Open the ticket to approve its exact version.":"Agents move tickets there. You can promote, send back or close them.");
+  else if (!same) notify(t?.status==="review" && column.dataset.column==="progress"?"Open the task to approve its exact version.":"Agents move tasks there. You can promote, send back or close them.");
   renderBoard();
 });
 document.addEventListener("dragend",()=>{ if (draggedTask!=null) { endDrag(); if (activeView==="board") renderBoard(); } });
@@ -1225,7 +1063,7 @@ function inboxKind(t) {
   if (t.status==="done") return "result";
   return "decision";
 }
-const pillNames={failed:"Failed",review:"Needs approval",question:"Needs answer",uncertain:"Blocked",done:"Finished"};
+const pillNames={failed:"Failed",review:"Needs approval",question:"Needs answer",uncertain:"Blocked",done:"Done"};
 function inboxPill(t) {
   const kind=inboxKind(t);
   const label=kind==="blocked"?"Blocked":pillNames[t.status]||statusNames[t.status]||titleCase(t.status);
@@ -1248,17 +1086,12 @@ function errorHead(t) {
   const line=errorLine(t), cut=line.search(/[.!?](\s|$)/);
   return cut>0 && cut<160?line.slice(0,cut+1):line.slice(0,160);
 }
-const errorKey=t=>errorHead(t).toLowerCase().replace(/(['"`]).*?\1|\/\S+|\d+/g,"…").slice(0,140);
-// Overview's blocker bars open the inbox on one kind of row; "all" shows every row.
-let inboxFilter="all";
-const inboxKinds={decision:"Decisions",failed:"Failures",blocked:"Blocked",result:"Finished work"};
 // The project filter keeps a named group's child projects, like the Tasks filter.
 const inboxScoped=t=>inProject(state.projects.some(p=>p.name===inboxProject)?inboxProject:"",t.project);
 const byImportance=(a,b)=>Number(a.importance??0)-Number(b.importance??0);
 function inboxTasks() {
   const all=state.tasks.filter(t=>inboxKind(t) && inboxScoped(t)).sort(byImportance);
-  if (!inboxKinds[inboxFilter]) inboxFilter="all";
-  return {all,shown:inboxFilter==="all"?all:all.filter(t=>inboxKind(t)===inboxFilter)};
+  return {all,shown:all};
 }
 function inboxScope(t) {
   const repo=taskRepository(t), value=repo||t.project;
@@ -1284,11 +1117,11 @@ function hermesRow() {
   const o=state.orchestrator;
   if (!o) return "";
   const selected=selectedTask===HERMES, last=hermesLast(), fresh=hermesFresh(), busy=o.pending||chatSending;
-  const line=busy?"Hermes is answering…":last?chatLine(last.text):"Ask Hermes what is on your plate.";
+  const line=busy?"Your assistant is answering…":last?chatLine(last.text):"Ask your assistant what is on your plate.";
   const status=!o.enabled?"Paused":o.error?"Needs attention":o.last_sweep?"Last sweep "+relativeDate(o.last_sweep):"No sweep yet";
   return '<div class="task-entry inbox-row hermes-row'+(selected?" selected":"")+'" data-row="'+HERMES+'">'+
-    '<span class="row-icon">'+icon("review",18)+'</span><div class="row-main"><button type="button" class="task-open" data-action="inbox-select" data-id="'+HERMES+'" aria-current="'+selected+'" title="Chat with Hermes, the agent that finds and plans your work"><strong>'+esc(line)+'</strong></button>'+
-    '<span class="row-two"><strong class="hermes-name">Hermes</strong>· '+esc(status)+'</span></div>'+
+    '<span class="row-icon">'+icon("review",18)+'</span><div class="row-main"><button type="button" class="task-open" data-action="inbox-select" data-id="'+HERMES+'" aria-current="'+selected+'" title="Chat with your assistant, the agent that finds and plans your work"><strong>'+esc(line)+'</strong></button>'+
+    '<span class="row-two"><strong class="hermes-name">Your assistant</strong>· '+esc(status)+'</span></div>'+
     '<div class="row-side">'+(fresh?'<span class="pill decision">New</span>':'<span class="pill neutral">Pinned</span>')+(last?'<time title="'+esc(fullDate(last.at))+'">'+esc(relativeDate(last.at))+'</time>':"")+'</div></div>';
 }
 function inboxRow(t) {
@@ -1300,20 +1133,68 @@ function inboxRow(t) {
     '<div class="row-side">'+inboxPill(t)+'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div></div>';
 }
 function inboxList(shown) {
-  return hermesRow()+inboxRows(shown);
+  return startStage()?startCard():setupCard()+hermesRow()+inboxRows(shown);
+}
+// First run: one card that asks for one account. See docs/specs/simpler-workspace.md#first-run.
+function startStage() {
+  if (localStorage.getItem("start-dismissed")) return "";
+  const mine=state.tasks.filter(t=>!t.sample);
+  if (state.tasks.some(t=>inboxKind(t)) || mine.some(t=>["done","closed",...groups.attention].includes(t.status) || !t.event && !["skipped","backlog"].includes(t.status))) return "";
+  if (state.connections.length) return "reading";
+  if (!setup) return mine.length?"":"checking";
+  return setup.first_run?"connect":"";
+}
+function startCard() {
+  const stage=startStage(), agent=setup?.steps.find(s=>s.id==="agent");
+  const later=button("Skip for now","start-dismiss",null,"quiet");
+  if (stage==="checking") return '<div class="start-card"><p class="muted">Checking your setup…</p></div>';
+  const agentLine=agent?'<p class="start-agent'+(agent.ready?" ready":"")+'">'+icon(agent.ready?"check":"alert",15)+'<span>'+esc(agent.ready?(providerNames[agent.agent]||agent.label)+" is ready to do the work.":stepSummary(agent))+'</span>'+(agent.ready?"":stepActions(agent)+button("Check again","setup-refresh",null,"quiet"))+'</p>':"";
+  if (stage==="connect") {
+    const login=setup.steps.find(s=>s.id==="accounts")?.github_login;
+    const pick=(kind,name,what,primary)=>'<button type="button" class="start-pick'+(primary?" primary":"")+'" data-action="'+(primary?"setup-github":"connect")+'" data-kind="'+kind+'">'+sourceMark(kind==="email"?"google":kind,20)+'<span><strong>'+esc(name)+'</strong><small>'+esc(what)+'</small></span>'+icon("chevron",14)+'</button>';
+    return '<div class="start-card"><h2>Connect one account to start</h2><p>Your agents read it, find what needs doing and prepare it. Nothing is sent until you approve it.</p><div class="start-picks">'+
+      (login?pick("github","GitHub as @"+login,"Already signed in on this computer. One click.",true):pick("github","GitHub","Issues and pull requests"))+
+      pick("email","Google","Gmail, Calendar and Drive")+pick("slack","Slack","Your workspace's channels")+'</div>'+agentLine+'<div class="entry-actions">'+later+'</div></div>';
+  }
+  const found=state.tasks.filter(t=>t.event), waiting=found.filter(t=>t.status==="backlog").length, started=found.filter(t=>!["backlog","skipped"].includes(t.status)).length;
+  const names=state.connections.map(c=>c.identity||c.label).filter(Boolean).join(", "), broken=state.connections.find(c=>/^Needs attention/.test(c.status||""));
+  const count=(n,one,many)=>n+" "+(n===1?one:many), quiet=!waiting && !started && state.connections.some(c=>c.cursor);
+  const head=started?"Preparing your first draft":quiet?"Nothing needs you yet":"Reading "+names;
+  const text=started?count(found.length,"item","items")+" read, "+count(started,"became a task","became tasks")+". The first one that needs you appears here."+(waiting?" "+waiting+" still to look at.":""):
+    waiting?count(found.length,"item","items")+" read so far. An agent is deciding which ones need work.":
+    quiet?"Nothing recent in "+names+" needs work. New requests are picked up on their own, or you can give your agents something now.":"This takes a minute or two. You can leave the app closed.";
+  return '<div class="start-card"><h2>'+esc(head)+'</h2><p>'+esc(text)+'</p>'+(quiet?"":'<div class="start-pulse" aria-hidden="true"><i></i></div>')+
+    (broken?'<p class="start-agent">'+icon("alert",15)+'<span>'+esc((broken.label||titleCase(broken.kind))+": "+broken.status)+'</span><a class="btn secondary" href="#connections">Fix it</a></p>':"")+agentLine+
+    '<div class="entry-actions">'+button("New task","task","add","secondary")+'<a class="btn quiet" href="#connections">Connect another</a>'+later+'</div></div>';
+}
+// What finished without you since you were last here. See docs/specs/simpler-workspace.md#nothing-needs-you.
+let handledSince=0, wasAway=false;
+function markReturn() {
+  const now=Date.now()/1000, last=Number(localStorage.getItem("last-here")||0);
+  wasAway=last>0 && now-last>1800;
+  if (wasAway || !handledSince) handledSince=wasAway?last:now-86400;
+}
+markReturn();
+function handledList() {
+  const events=lastEvents(), when=t=>events.get(String(t.id))||Number(t.created||0);
+  const done=state.tasks.filter(t=>t.status==="done" && !t.unread && when(t)>=handledSince && inboxScoped(t)).sort((a,b)=>when(b)-when(a));
+  if (!done.length) return "";
+  return '<section class="handled"><h2 class="inbox-heading">'+(wasAway?"Handled while you were away":"Handled in the last day")+'</h2><ul>'+done.slice(0,5).map(t=>
+    '<li>'+icon("check",14)+'<button type="button" class="handled-open" data-action="detail" data-id="'+esc(t.id)+'">'+esc(t.title)+'</button><time title="'+esc(fullDate(when(t)))+'">'+esc(relativeDate(when(t)))+'</time></li>').join("")+'</ul>'+
+    (done.length>5?'<button type="button" class="text-link" data-action="filter" data-filter="completed">'+(done.length-5)+' more</button>':"")+'</section>';
 }
 function inboxRows(shown) {
-  if (!shown.length) return '<div class="inbox-empty">'+icon("done",28)+'<strong>Nothing needs you</strong><p>Agents keep working. A task appears here when its agent needs a decision, finishes, fails or is blocked.</p>'+button("Open the board","go-board","tasks","secondary")+'</div>';
+  if (!shown.length) return '<div class="inbox-empty">'+icon("done",28)+'<strong>Nothing needs you</strong><p>Agents keep working. A task appears here when its agent needs a decision, finishes, fails or is blocked.</p>'+button("Open the board","go-board","board","secondary")+'</div>'+handledList();
   const urgent=shown.filter(t=>t.urgent), rest=shown.filter(t=>!t.urgent);
   return (urgent.length?'<h2 class="inbox-heading urgent">'+icon("flag",15)+'Urgent</h2>'+urgent.map(inboxRow).join("")+(rest.length?'<h2 class="inbox-heading">Needs you</h2>':""):"")+rest.map(inboxRow).join("");
 }
 function inboxHead(all) {
   const later=state.tasks.filter(t=>t.needs_you && snoozed(t) && inboxScoped(t)).length;
   return '<div class="inbox-title"><div><h1>Inbox</h1><p>'+(all.length?all.length+(all.length===1?" task needs":" tasks need")+" you.":"Nothing needs you.")+(later?" "+later+" put off until later.":"")+'</p></div><div class="inbox-tools">'+
-    button("New task","task","add","secondary",'aria-keyshortcuts="N" title="New task (N)"')+button("Board","go-board","tasks","quiet",'aria-keyshortcuts="B" title="Board (B)"')+
+    button("New task","task","add","secondary",'aria-keyshortcuts="N" title="New task (N)"')+button("Board","go-board","board","quiet",'aria-keyshortcuts="B" title="Board (B)"')+
     '<details class="more-menu"><summary class="iconbtn plain" aria-label="More inbox actions">'+icon("more",18)+'</summary><div class="menu">'+
     button("Command palette (⌘K)","palette","search","quiet")+button("Manage ignore list","ignorelist","ignore","quiet")+'<a class="btn quiet" href="#tasks">'+icon("tasks",16)+'All tasks</a></div></details></div></div>'+
-    '<div class="inbox-filters">'+(inboxFilter!=="all"?'<span class="chip" aria-pressed="true">'+esc(inboxKinds[inboxFilter])+' only</span>'+button("Show all","inbox-filter",null,"quiet",'data-filter="all"'):"")+'<label class="sort">Project: '+projectSelect("inbox-project",state.projects.some(p=>p.name===inboxProject)?inboxProject:"")+'</label></div>';
+    '<div class="inbox-filters">'+'<label class="sort">Project: '+projectSelect("inbox-project",state.projects.some(p=>p.name===inboxProject)?inboxProject:"")+'</label></div>';
 }
 function prNumber(t) {
   const m=String(t.url||"").match(/\/(?:pull|issues)\/(\d+)/) || String(t.title||"").match(/#(\d+)\b/);
@@ -1391,7 +1272,7 @@ function ticketLog(t) {
   const logProblems=logProblemsOf===String(t.id), all=logEntries(t), problems=all.filter(e=>e.problem), shown=logProblems?problems:all;
   const a=taskActivity(t);
   if (a.loading && !a.fetched) return '<div class="ticket-log" data-log-of="'+esc(t.id)+'">'+empty("Loading the log…")+'</div>';
-  if (!all.length) return empty("Nothing has happened to this ticket yet.");
+  if (!all.length) return empty("Nothing has happened to this task yet.");
   const rows=shown.map(e=>{
     const head='<time datetime="'+new Date(e.at*1000).toISOString()+'">'+esc(logSeconds.format(new Date(e.at*1000)))+'</time><span class="log-text"><strong>'+esc(e.name)+'</strong><span>'+esc(e.line)+'</span></span>';
     return '<li class="'+(e.problem?"problem":"")+'">'+(e.full && (e.full!==e.line || e.line.length>70)?'<details data-log="'+esc(e.id)+'"'+(openLogEntries.has(e.id)?" open":"")+'><summary>'+head+'</summary><pre>'+esc(e.full)+'</pre>'+instructions(t,e)+'</details>':'<div class="log-row">'+head+'</div>')+'</li>';
@@ -1432,9 +1313,11 @@ function cardSummary(t) {
 }
 function optionList(t) {
   const options=t.options||[];
+  const proven=(state.handoffs||[]).find(h=>h.project===t.project && h.kind===String(t.kind).toLowerCase() && h.operations.includes(t.operation||"reply"));
+  const detail=o=>o.kind==="trust" && proven?proven.delivered+" sent in 30 days, none corrected.":o.detail;
   const items=options.map((o,i)=>'<li><button type="button" class="option'+(o.recommended?" recommended":"")+'" data-action="pick-option" data-id="'+esc(t.id)+'" data-option="'+esc(o.id)+'" data-kind="'+esc(o.kind)+'" data-version="'+esc(t.version)+'"'+
-    (o.kind==="approve" && (!t.draft || t.truncated?.length)?" disabled":"")+' aria-keyshortcuts="'+(i+1)+(o.recommended?" E":"")+'">'+
-    '<kbd>'+(i+1)+'</kbd><span><strong>'+esc(o.label)+'</strong>'+(o.detail?'<small>'+esc(o.detail)+'</small>':"")+'</span>'+(o.recommended?'<em>Recommended · E</em>':"")+'</button></li>').join("");
+    (["approve","trust"].includes(o.kind) && (!t.draft || t.truncated?.length)?" disabled":"")+' aria-keyshortcuts="'+(i+1)+(o.recommended?" E":"")+'">'+
+    '<kbd>'+(i+1)+'</kbd><span><strong>'+esc(o.label)+'</strong>'+(detail(o)?'<small>'+esc(detail(o))+'</small>':"")+'</span>'+(o.recommended?'<em>Recommended · E</em>':"")+'</button></li>').join("");
   const extras=button("Reply","inbox-instruct","reply","quiet",'data-id="'+esc(t.id)+'" aria-keyshortcuts="R" title="Reply in your own words (R)"')+
     button("Later","later","clock","quiet",'data-id="'+esc(t.id)+'" aria-keyshortcuts="L" title="Put off until later (L)"');
   const more=button("Open full details","detail","inspect","quiet",'data-id="'+esc(t.id)+'"')+
@@ -1465,10 +1348,14 @@ function inboxDetail(t) {
   ];
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
   // A proposal is never collapsed: E may approve only what is on screen in full.
-  const proposal=t.status==="review" || present(t.draft) && t.status!=="done" ? proposalPreview(t) : "";
+  const asks=t.status==="review", notes=reviewNotes(t);
+  const passed=lastReview(t)?.verdict==="pass" && t.unreviewed_version!==t.version;
+  const proposal=asks || present(t.draft) && t.status!=="done" ? proposalCard(t) : "";
+  const middle=asks?(passed?"":notes)+proposal+optionList(t)+cardSummary(t)+proposalDetails(t,passed?notes:""):
+    cardSummary(t)+inboxCallout(t)+notes+proposal+optionList(t);
   return top+'<h2 class="detail-title card-ask">'+esc(lineOne(t))+'</h2>'+
     '<div class="detail-status">'+inboxPill(t)+priorityTag(t)+'<span class="muted card-title">'+esc(t.title)+'</span><time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    (t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+cardSummary(t)+inboxCallout(t)+reviewNotes(t)+proposal+optionList(t)+
+    (t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+middle+
     '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
 }
@@ -1488,7 +1375,9 @@ function inboxComposer(t) {
 const inboxSkeleton='<div class="inbox" id="inbox"><section class="inbox-list" aria-label="Tasks that need you"><div id="inbox-head"></div><div id="inbox-rows"></div></section>'+
   '<aside class="inbox-detail" aria-label="Open task"><div id="inbox-detail"></div><div id="inbox-composer"></div></aside><aside class="inbox-diff" id="inbox-diff" aria-label="Code changes" hidden></aside></div>';
 function renderInbox() {
-  const {all,shown}=inboxTasks();
+  const {all,shown}=inboxTasks(), starting=!!startStage();
+  // The first draft takes the start card's place, open.
+  if ($("#inbox").classList.contains("starting") && !starting) selectedTask=null;
   // After you answer a card, the next one is already on screen.
   if (selectedTask===HERMES && !state.orchestrator) selectedTask=null;
   if (selectedTask!==HERMES && (selectedTask==null || !shown.some(t=>String(t.id)===String(selectedTask)))) {
@@ -1507,6 +1396,7 @@ function renderInbox() {
   }
   $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && (!!t || chat));
   $("#inbox").classList.toggle("chat-open",chat);
+  $("#inbox").classList.toggle("starting",starting);
   if (chat) { const last=hermesLast(); if (last) localStorage.setItem("hermes-seen",String(last.at)); }
   setIfChanged($("#inbox-head"),inboxHead(all));
   setIfChanged($("#inbox-rows"),inboxList(shown));
@@ -1578,6 +1468,10 @@ async function pickOption(el) {
   if (kind==="folder") { handleAction({dataset:{action:"folder-access",id:t.id}}); return; }
   if (kind==="checkout") { handleAction({dataset:{action:"pick-checkout",id:t.id,version:t.version}}); return; }
   if (kind==="reconcile") { handleAction({dataset:{action:"reconcile",id:t.id}}); return; }
+  if (kind==="trust") {
+    if (Number(el.dataset.version)!==t.version) { notify("This task changed. Choose from its current options."); return; }
+    openTrust({task:t,project:t.project,kinds:deliveryKinds(t),operations:[t.operation||"reply"]}); return;
+  }
   if (running) return;
   running=true;
   try {
@@ -1618,7 +1512,7 @@ function paletteCommands() {
   const t=activeView==="inbox"&&selectedTask!=null?findTask(selectedTask):null;
   const cmds=[["New task","N",()=>handleAction({dataset:{action:"task"}})],["Inbox","",()=>{location.hash="inbox";}],["Board","B",()=>{location.hash="board";}],
     ["Undo","Z",undoLast],["Search tasks","",()=>{location.hash="tasks"; requestAnimationFrame(()=>$("#task-search")?.focus());}],
-    ...Object.keys(viewNames).filter(k=>!["inbox","board"].includes(k)).map(k=>["Go to "+viewNames[k],"",()=>{location.hash=k;}]),
+    ...Object.values(places).slice(1).flatMap(p=>Object.entries(p.tabs).filter(([k])=>k!=="board").map(([k,name])=>["Go to "+p.label+" · "+name,"",()=>{location.hash=k;}])),
     ["Order projects","",()=>{location.hash="projects";}],
     [state.settings.notifications===false?"Turn notifications on":"Turn notifications off","",()=>mutate({op:"settings",notifications:state.settings.notifications===false},"Notification setting saved.")]];
   if (t) {
@@ -1647,13 +1541,14 @@ function runPalette(i) {
   const item=paletteItems[i]; if (!item) return;
   $("#dialog").close(); void item[2]();
 }
-const pages = {inbox:()=>inboxSkeleton,board:()=>boardSkeleton,setup:setupPage,overview,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,learned:learnedPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
+const pages = {inbox:()=>inboxSkeleton,board:()=>boardSkeleton,setup:setupPage,tasks:tasksPage,activity:activityPage,connections:connectionsPage,projects:projectsPage,context:contextPage,learned:learnedPage,policies:policiesPage,skills:skillsPage,settings:settingsPage};
 function closeMenu() {
   document.body.classList.remove("menu-open"); $("#scrim").hidden=true;
   $(".menu-toggle")?.setAttribute("aria-expanded","false");
 }
 function render() {
-  const [key,params] = location.hash.slice(1).split("?"), view = Object.hasOwn(pages,key)?key:"board";
+  const [key,params] = location.hash.slice(1).split("?"), view = Object.hasOwn(pages,key)?key:"inbox";
+  if (view==="settings" && new URLSearchParams(params).get("tab")==="delivery") { location.replace("#policies"); return; }
   const scoped = view==="activity" ? new URLSearchParams(params).get("connection") || "" : "";
   if (activityConnection!==scoped) {
     activityConnection=scoped; activityProject=""; activityQuery=""; activeView="";
@@ -1666,24 +1561,17 @@ function render() {
     if (view==="activity") { setIfChanged($("#activity-list"),activityList()); return; }
     if (view==="board") { renderBoard(); return; }
     if (view==="inbox") { renderInbox(); return; }
-    if (view==="board") { renderBoard(); return; }
-    if (view==="overview") { renderOverview(); return; }
     if (view==="settings" && document.activeElement.name==="set-slots") return;
     if (view==="setup") { const p=$("#vps-progress"); if (p && !p.contains(document.activeElement)) setIfChanged(p,vpsProgress()); return; }
   }
   if (activeView===view && view==="board") { renderBoard(); return; }
   if (activeView===view && view==="inbox") { renderInbox(); return; }
-  if (activeView===view && view==="board") { renderBoard(); return; }
-  if (activeView===view && view==="overview" && $("#ov-top")) { renderOverview(); return; }
   activeView=view; setIfChanged($("#main"),pages[view]());
   if (view==="board") renderBoard();
   if (view==="inbox") renderInbox();
-  if (view==="board") renderBoard();
-  if (view==="overview") renderOverview();
   if (view==="settings") void loadAgents();
-  if (view==="setup" || view==="overview") void loadSetup();
-  if (view==="overview") void loadReport();
-  document.title=viewNames[view]+" · MeMyselfAI";
+  if (view==="setup" || view==="inbox") void loadSetup();
+  document.title=(view==="inbox"?"Inbox":places[placeOf(view)].tabs[tabOf(view)])+" · MeMyselfAI";
   if (switched) { closeMenu(); $("#main").scrollTop=0; window.scrollTo(0,0); }
 }
 function notify(message) {
@@ -1711,9 +1599,10 @@ async function refresh() {
     if (!Array.isArray(result.tasks)) throw new Error("The local service returned an incomplete workspace.");
     Object.assign(state,result); loaded=true; $("#network").hidden=true; render();
     if (activeView==="activity") void loadActivity();
-    if (activeView==="overview") void loadReport();
+    if (activeView==="inbox" && startStage()) void loadSetup();
+    localStorage.setItem("last-here",String(Math.round(Date.now()/1000)));
     if (notifiedTask && findTask(notifiedTask)) { const id=notifiedTask; notifiedTask=""; openTaskFromChat(id); }
-    if (vpsActive() || !setupOpened) void loadSetup();
+    if (vpsActive() || !setup) void loadSetup();
     refreshLog();
     if (dialogState?.type==="detail" || dialogState?.type==="review_proposal") {
       const fresh=state.tasks.find(t=>String(t.id)===String(dialogState.task.id));
@@ -1883,11 +1772,20 @@ function diffView(rows) {
 }
 const present=v=>v!=null && v!=="" && (!Array.isArray(v)||v.length>0);
 function proposalPreview(t) {
-  const categories = [...new Set([t.kind,...(t.categories||[]),...(present(t.commitments)?["commitment"]:[])].filter(Boolean))];
-  const applicable=categories.map(k=>[titleCase(k),modes[state.rules.find(r=>r.project===t.project&&r.kind===k)?.mode]||"Require review"]);
-  return group("Proposed action",facts([["Operation",t.operation||t.kind||"External write"],["Sending account",t.account||"Unavailable"],["Destination",t.destination||"Unavailable"],["Subject",t.subject],["Version",t.version]])+draftPreview(t)+
-    (present(t.commitments)?group("Commitments",quote(t.commitments)):"")+
-    (applicable.length?'<details><summary>Decision rules</summary>'+facts(applicable)+'</details>':""));
+  return proposalCard(t)+proposalDetails(t);
+}
+// The message first: who gets it, who it is from, and the full content. Never collapsed.
+// See docs/specs/simpler-workspace.md#the-approval-card.
+function proposalCard(t) {
+  const promises=(Array.isArray(t.commitments)?t.commitments:[]).map(c=>typeof c==="object" && c?'<li>'+esc(c.title||plain(c))+(c.due?' · due '+esc(fullDate(c.due)):"")+'</li>':'<li>'+esc(plain(c))+'</li>').join("");
+  return '<section class="proposal" aria-label="Proposed action">'+facts([["To",t.destination||"Unavailable"],["From",t.account||"Unavailable"],["Subject",t.subject]])+draftPreview(t)+
+    (promises?'<div class="promises"><strong>This promises</strong><ul>'+promises+'</ul></div>':"")+
+    '<small class="proposal-foot">'+esc(titleCase(t.operation||"reply"))+' · version '+esc(t.version)+'</small></section>';
+}
+function proposalDetails(t,review="") {
+  const op=t.operation||"reply";
+  return '<details class="proposal-details"><summary>'+(review?"Agent review and rules":"Rules")+'</summary>'+review+
+    group("Rules for this",facts(deliveryKinds(t).map(k=>[titleCase(k),ruleText(ruleFor(t.project,k),op)])))+'</details>';
 }
 function approvalButton(t) {
   const ready=present(t.draft)&&present(t.account)&&present(t.destination)&&t.version!=null;
@@ -2149,7 +2047,6 @@ function handleAction(el, loaded=null) {
     case "task-tab": selectTaskTab(el); return;
     case "inbox-select": selectInboxTask(el.dataset.id); return;
     case "inbox-back": inboxNarrowOpen=false; renderInbox(); document.querySelector('.inbox-row[data-row="'+CSS.escape(String(selectedTask))+'"] .task-open')?.focus(); return;
-    case "inbox-filter": inboxFilter=el.dataset.filter||"all"; selectedTask=null; inboxNarrowOpen=false; renderInbox(); return;
     case "pick-option": void pickOption(el); return;
     case "later": openLater(id); return;
     case "snooze-at": $("#dialog").close(); void taskOp({op:"snooze",id,until:Number(el.dataset.until)},Number(el.dataset.until)?"Put off until "+fullDate(el.dataset.until)+". Z undoes it.":"Back in your inbox."); return;
@@ -2200,8 +2097,6 @@ function handleAction(el, loaded=null) {
     case "check-folder": void checkFolder(el); return;
     case "open-folder-settings":
       void request("/api/action",{op:"open_folder_settings"}).catch(e=>showError(e.message)); return;
-    case "overview-blocker": inboxFilter=el.dataset.filter||"all"; inboxProject=""; localStorage.setItem("inbox-project",""); selectedTask=null; inboxNarrowOpen=false; location.hash="inbox"; return;
-    case "overview-project": filter="all"; projectFilter=el.dataset.project; query=""; location.hash="tasks"; return;
     case "filter": filter=el.dataset.filter; if (activeView!=="tasks") {projectFilter="";query="";location.hash="tasks";} else render(); return;
     case "reload": void getSchemas(); void refresh(); return;
     case "project-details": {
@@ -2249,26 +2144,23 @@ function handleAction(el, loaded=null) {
     case "style": openForm("style","Suggest a writing preference",input("text","Proposed guidance",{type:"textarea",required:true,placeholder:"Describe the style and where it should apply."}),"Submit for review"); return;
     case "rule": {
       const rule=state.rules.find(r=>r.kind===kind && r.project===project);
-      openForm("rule",rule?"Edit decision rule":"Add decision rule",projectField(project||selectedProject,!!rule)+input("kind","Decision type",{value:kind,required:true,readonly:!!rule,placeholder:"e.g. reply, status or commitment"})+selectField("mode","Authority",Object.entries(modes),rule?.mode||"review"),"Save rule",{kind,project});
+      openForm("rule",rule?"Edit rule":"Add rule",projectField(project||selectedProject,!!rule)+input("kind","Decision type",{value:kind,required:true,readonly:!!rule,placeholder:"e.g. reply, status or commitment"})+selectField("mode","When it is ready",Object.entries(modes),rule?.mode||"review"),"Save rule",{kind,project});
       return;
     }
     case "agents": void loadAgents(true); return;
-    case "orchestrator-ask": openForm("orchestrator_prompt","Ask the orchestrator",input("text","Message",{type:"textarea",required:true,placeholder:"What's on my plate this week?"}),"Send",{},"The orchestrator reads your connected accounts through MeMyselfAI and can start tasks. Anything it prepares to send still needs your approval in dry mode."); return;
-    case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); void loadReport(true); return;
-    case "chat-report": void sendChat(reportPrompt()); return;
     case "chat-quick": void sendChat(el.dataset.text); return;
-    case "chat-focus": $("#chat-text")?.focus(); return;
     case "chat-open-task": openTaskFromChat(id); return;
     case "orchestrator-run": void mutate({op:"orchestrator_settings",run_now:true},"Sweep requested."); return;
-    case "orchestrator-toggle": void mutate({op:"orchestrator_settings",enabled:!state.orchestrator.enabled},state.orchestrator.enabled?"Orchestrator paused.":"Orchestrator resumed."); return;
+    case "orchestrator-toggle": void mutate({op:"orchestrator_settings",enabled:!state.orchestrator.enabled},state.orchestrator.enabled?"Your assistant is paused.":"Your assistant is back on."); return;
     case "agent-sign-in": void signInAgent(el.dataset.agent); return;
     case "hermes-install": void hermesAction("hermes_install"); return;
     case "hermes-dashboard": void hermesAction("hermes_dashboard"); return;
     case "setup-jump": document.getElementById("step-"+el.dataset.step)?.scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:"start"}); return;
     case "setup-refresh": setupChecked=0; void loadSetup(true); return;
     case "setup-github": void setupMutate({op:"setup_connect_github"},r=>"Connected GitHub as @"+r.account+"."); return;
+    case "start-dismiss": localStorage.setItem("start-dismissed","1"); renderInbox(); return;
     case "setup-skip": void setupMutate({op:"setup_skip",step:el.dataset.step}); return;
-    case "setup-dismiss": void setupMutate({op:"setup_dismiss"},"Setup hidden. It's still under Setup in the sidebar."); return;
+    case "setup-dismiss": void setupMutate({op:"setup_dismiss"},"Setup hidden. It's still under Settings → Setup."); return;
     case "vps-cancel": void setupMutate({op:"vps_cancel"},"Server setup cancelled."); return;
     case "vps-sign-in": void vpsSignIn(); return;
     case "instance-code": void pairingCode(); return;
@@ -2277,7 +2169,7 @@ function handleAction(el, loaded=null) {
     case "instance-join": openForm("instance_join","Join another instance",input("address","Address of the other instance",{required:true,placeholder:"vps.example.com:8802"})+input("code","Pairing code",{required:true,placeholder:"XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"}),"Pair",{},"Pair only machines you control. Paired instances share your logins."); return;
     case "instance-rename": openForm("instance_rename","Rename this instance",input("name","Name",{required:true,value:state.instances.name}),"Save"); return;
     case "instance-remove": openForm("instance_remove","Remove instance",'<p>'+esc(state.instances.peers.find(p=>p.id===el.dataset.peer)?.name||"This instance")+' stops syncing and the workspace key is rotated. It keeps the logins it already has. Reconnect each account afterwards to revoke them.</p>',"Remove",{peer:el.dataset.peer}); return;
-    case "live-mode": openForm("settings","Turn on live mode",'<input type="hidden" name="dry" value="false"><p>Agents will send replies, posts and repository writes without asking whenever every applicable decision rule allows the full action. Anything a rule does not cover still waits for your approval.</p><p class="form-intro">You can switch back to dry mode at any time.</p>',"Turn on live mode"); return;
+    case "live-mode": openForm("settings","Turn on live mode",'<input type="hidden" name="dry" value="false"><p>What you trust goes out without asking, including matching proposals that are already waiting.'+(state.settings.auto_repository!==false?' Ready pull requests are merged and new issues are filed too. To keep approving those, close this and turn off their switch first.':'')+' Everything else still waits for your approval.</p><p class="form-intro">You can switch back to dry mode at any time.</p>',"Turn on live mode"); return;
     case "connect": {
       const c=state.connections.find(k=>String(k.id)===id), provider=c?.kind||kind, schema=schemas[provider];
       if (!schema) { showError("Connector setup is unavailable. Reload connection details and try again."); return; }
@@ -2351,11 +2243,16 @@ function handleAction(el, loaded=null) {
     case "context_retire": void mutate({op:action,id},"Context retired. Agents will no longer receive it."); return;
     case "context_restore": void mutate({op:action,id},"Context restored."); return;
     case "learning_remove": void mutate({op:action,id},"Removed. Agents will no longer use it."); return;
-    case "handoff": void mutate({op:"rule",project,kind,mode:"auto"},"Autonomous handling allowed. Dry mode still applies while it is on."); return;
+    case "handoff": {
+      const h=(state.handoffs||[]).find(h=>h.project===project && h.kind===kind);
+      if (h) openTrust({project,kinds:[kind],operations:h.operations});
+      return;
+    }
+    case "untrust": void mutate({op:"rule",project,kind,mode:"review"},titleCase(kind)+" in "+project+" asks you first again."); return;
     case "sync": void mutate({op:action},"Source sync requested."); return;
   }
 }
-const messages={compose:"Started. Each task has its own agent.",instance_checkout:"Checkout added.",instance_join:"Paired. The instances now share work.",instance_rename:"Instance renamed.",instance_remove:"Instance removed and workspace key rotated.",orchestrator_prompt:"Message sent to the orchestrator.",close_task:"Task closed.",ignorelist:"Ignore list saved.",app_finding:"Finding tracked.",chat_source_config:"Chat source saved.",suggestion_config:"Activity sources saved.",task:"Task created.",project:"Project saved.",report:"Investigation requested.",style:"Style preference submitted for review.",rule:"Decision rule saved.",settings:"Settings saved.",connect:"Connection saved.",feedback:"Feedback recorded.",answer:"Answer submitted.",reconcile:"Delivery outcome recorded.",dismiss:"Task dismissed.",disconnect:"Account disconnected.",demo:"Sample workspace loaded.",revert_skill:"Revision reverted."};
+const messages={trust:"Trusted. Later ones like it go out without asking.",compose:"Started. Each task has its own agent.",instance_checkout:"Checkout added.",instance_join:"Paired. The instances now share work.",instance_rename:"Instance renamed.",instance_remove:"Instance removed and workspace key rotated.",orchestrator_prompt:"Message sent.",close_task:"Task closed.",ignorelist:"Ignore list saved.",app_finding:"Finding tracked.",chat_source_config:"Chat source saved.",suggestion_config:"Activity sources saved.",task:"Task created.",project:"Project saved.",report:"Investigation requested.",style:"Style preference submitted for review.",rule:"Rule saved.",settings:"Settings saved.",connect:"Connection saved.",feedback:"Feedback recorded.",answer:"Answer submitted.",reconcile:"Delivery outcome recorded.",dismiss:"Task dismissed.",disconnect:"Account disconnected.",demo:"Sample workspace loaded.",revert_skill:"Revision reverted."};
 async function signInAgent(agent) {
   try {
     const result=await request("/api/action",{op:"agent_sign_in",agent});
@@ -2443,7 +2340,8 @@ function settingChanged(el) {
   if (key==="slots") payload.slots=Number(value||0);
   if (key==="notifications") payload.notifications=el.checked;
   if (key==="agent-review") payload.agent_review=el.checked;
-  const said={"agent-review":el.checked?"Agents now review finished work.":"Agent review off. Finished work goes straight on.",notifications:el.checked?"Notifications on.":"Notifications off.",dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved."}[key];
+  if (key==="auto-repository") payload.auto_repository=el.checked;
+  const said={"auto-repository":el.checked?"In live mode, ready pull requests and new issues go out alone.":"Pull requests and issues ask you first.","agent-review":el.checked?"Agents now review finished work.":"Agent review off. Finished work goes straight on.",notifications:el.checked?"Notifications on.":"Notifications off.",dry:"Dry mode on. Every external write waits for your approval.",provider:providerNames[value]+" now prepares tasks.",subscription:"Hermes now uses your "+subscriptionNames[value]+".",preference:"Saved: "+preferenceNames[value]+".",slots:"Agent slots saved."}[key];
   void mutate(payload,said).then(()=>{
     $("#main").rendered=null; render(); // Puts a control back to the saved value if the save failed.
     if (key==="provider"||key==="subscription") { agentsChecked=0; void loadAgents(true); }
@@ -2466,6 +2364,7 @@ document.addEventListener("submit",event=>{
   let payload={op,...fields};
   if (ctx.id!=null) payload.id=ctx.id;
   if (op==="answer") payload.version=ctx.version;
+  if (op==="trust") payload={op,end_dry:ctx.dry,...(ctx.id!=null?{id:ctx.id,version:ctx.version}:{project:ctx.project,kind:ctx.kind})};
   if (op==="task") payload.priority=Number(fields.priority);
   if (op==="set_exclusion") payload={op,scope:ctx.scope,value:ctx.value,ignored:ctx.ignored};
   if (op==="ignorelist") payload={op,projects:new FormData(form).getAll("ignored_project"),repositories:fields.repositories.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)};
@@ -2541,7 +2440,7 @@ document.addEventListener("keydown",e=>{
     const card=$("#inbox-detail"), visible=card && card.getClientRects().length>0 && getComputedStyle(card.closest(".inbox-detail")).display!=="none";
     const press=option=>{
       if (!option || option.disabled) return false;
-      if (option.dataset.kind==="approve" && !card.querySelector(".detail-group")) return false;
+      if (option.dataset.kind==="approve" && !card.querySelector(".proposal")) return false;
       option.click(); return true;
     };
     if (t && visible && /^[1-9]$/.test(e.key)) {
@@ -2584,6 +2483,6 @@ document.addEventListener("keydown",e=>{
 });
 document.addEventListener("input",event=>{ if (event.target.id==="palette-input") {paletteIndex=0; renderPalette(event.target.value);} });
 window.addEventListener("hashchange",()=>{if($("#dialog").open)$("#dialog").close();render();$("#main").focus({preventScroll:true});});
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refresh();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){markReturn();void refresh();}});
 render(); void getSchemas(); void refresh();
 setInterval(()=>{if(!document.hidden)void refresh();},5000);

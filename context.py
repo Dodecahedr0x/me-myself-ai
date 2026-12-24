@@ -473,14 +473,16 @@ class Context:
         for t in self.db.rows("tasks"):
             if t["created"] < since or not t["receipts"] or t.get("sample"):
                 continue
-            g = groups.setdefault((t["project"], t["kind"].lower()), dict(delivered=0, corrected=0))
+            g = groups.setdefault((t["project"], t["kind"].lower()), dict(delivered=0, corrected=0, operations=set()))
+            g["operations"] |= {r.get("operation") or "reply" for r in t["receipts"] if isinstance(r, dict)} or {"reply"}
             g["delivered"] += 1
             g["corrected"] += any("text" in f for f in t["feedback"])
         return [
-            dict(project=p, kind=k, **g)
+            dict(project=p, kind=k, **{**g, "operations": sorted(g["operations"])})
             for (p, k), g in sorted(groups.items())
             if g["delivered"] >= HANDOFF_MIN and not g["corrected"] and p not in missed
             and self.engine.rule(p, k) == "review"
+            and not g["operations"] <= set((self.db.get("rules", self.engine.rule_id(p, k)) or {}).get("operations", []))
         ]
 
     def state(self):

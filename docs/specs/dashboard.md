@@ -1,8 +1,6 @@
 # Desktop workspace
 
-**Status** — Implementation contract. Covers [US-01 through US-16](../user-stories.md) at the dashboard boundary. The draft [inbox, focus card and board](inbox-experience.md) will replace the Home and Tasks layout described here. Until it ships, this spec describes the implemented app.
-
-Home summarizes the task queue, pending suggestions, recent activity, projects and style reviews. Tasks needing attention appear first. The status counts open the corresponding filtered queue. Home offers task creation and shows the current agent provider and delivery mode. Its Connections section contains a single **Manage connections** button that opens the Connections page, where the user can choose providers and inspect accounts. Tasks also offers suggestions and the full searchable queue. Activity contains the full timeline, loaded a page at a time.
+**Status** — Implementation contract. Covers [US-01 through US-16](../user-stories.md) at the dashboard boundary. The [inbox, focus card and board](inbox-experience.md) and [a simpler workspace](simpler-workspace.md) replace its Home page and navigation. Where this spec says Home, read Inbox. Where it says Tasks, read Work → List.
 
 Use neutral white and light grey surfaces, graphite text and green actions throughout the workspace, with a compact sidebar. Task status is written out, with an amber margin marker on rows that need a decision. Keep the task title and preview together. In activity logs, align local event times in a column next to the event description and show the date for earlier days. At narrow widths, filters and actions can wrap. Keyboard focus stays visible on rows, links and controls.
 
@@ -14,71 +12,47 @@ Connections, projects, decision rules, delivery settings and Markdown revisions 
 
 The sidebar links to [Settings](#settings), which lets the user select Claude Code or Codex CLI independently of delivery mode. Both choices are available even if their executable is missing. Settings shows each CLI's status, explains how to sign in using the CLI, and explains that the CLI may send supplied task context to its configured AI service. The user can recheck installation after installing a CLI. A pending style suggestion can be approved or declined. An investigation report links to each recovered task available in the queue.
 
-**Context** shows when Hermes last used its context tools, every schedule with its timing, origin, reason and next run (with **Cancel**), and every context entry with its kind, project and review state (with **Retire** or **Restore**). Stale entries are labeled as withheld from agents. **Decision rules** lists handoff candidates above the rules. [Context and schedules](context-and-schedules.md)
+**Context** shows when Hermes last used its context tools, every schedule with its timing, origin, reason and next run (with **Cancel**), and every context entry with its kind, project and review state (with **Retire** or **Restore**). Stale entries are labeled as withheld from agents. **Settings → Trust** lists handoff candidates above the rules. [Context and schedules](context-and-schedules.md)
 
-## Overview dashboard
+## Assistant chat
 
-**Overview** is a dashboard: numbers first, a report on recent activity, charts of what blocks tasks and where they sit, and a chat with Hermes beside them. It replaces the Home layout's Orchestrator section and **Ask** dialog. Implemented in `ui/app.js` (`overview`, `renderOverview`).
+The Overview dashboard is gone, with its counts, charts and report ([a simpler workspace](simpler-workspace.md#four-places)). Its chat is the pinned row of the [inbox](inbox-experience.md#inbox).
 
-- **Layout.** Two columns: the dashboard on the left, the Hermes chat on the right. The chat is pinned to the window height so its message box stays visible while the left column scrolls. Under 1180 pixels the chat moves below the dashboard. The left column's sections stack when it is narrower than 820 pixels.
-- **Stats.** Need you (opens Inbox), In progress and Done in 7 days (open Tasks with that filter), Hermes started today against the daily safety limit (focuses the chat), and Events today (opens Activity). The setup card, when shown, sits above them.
-- **Activity report.** A period switch (Today, 7 days, 30 days, remembered in the browser) drives:
-  - a bar chart of activity events per hour (Today) or per day, one series in the app's green, with the count on hover and a text alternative listing every bar;
-  - New tasks, Completed, Failed and Waiting for you. Completed and Failed count tasks whose last recorded event falls in the period. Waiting for you is the current Inbox count. Each number opens the matching list;
-  - the five busiest sources (connection), projects and event kinds in the period.
-  The server counts the activity for the report (see [Responsiveness with a large activity log](#responsiveness-with-a-large-activity-log)), and the browser computes the task facts from the tasks it already has. **Ask Hermes for a report** sends Hermes a plain prompt for the same period ("Report on my activity over the last 7 days: what came in, what you dispatched, what finished, what failed and what is waiting for me."). Its answer arrives in the chat.
-- **No task list.** Overview shows no task rows. Every number and bar opens the list it counts, in Inbox or Tasks. Implemented in `ui/app.js` (`blockersPanel`, `waitingPanel`, `projectsPanel`, `housekeeping`).
-- **What's blocking tasks.** Every task waiting on you, by blocker type: Awaiting approval (a proposal to review), Needs an answer (a question), Checkout or folder access (a question that needs a checkout chosen or a folder the agent cannot open), Failed, and Delivery uncertain. The headline counts them, a share bar shows the mix, and one labelled bar per type shows its count. Clicking a type opens the Inbox on its filter (Decision, Blocked or Failed) with the project filter cleared, so the Inbox shows the same tasks. When tasks failed, the three most common failure causes follow, grouped by the same first error line the Inbox's Auto-group uses. With nothing waiting, the panel says so.
-- **How long tasks wait on you.** The same waiting tasks bucketed by time since their last recorded event: under 1 hour, 1–24 hours, 1–7 days, over a week. The two older buckets are red when not empty. The headline is the longest wait.
-- **Tasks by project.** One stacked bar per project, on a shared scale, split into Failed, Needs you, In progress and Done in 7 days, with a legend and the total. Tasks without a project share a "No project" bar. Projects with the most unfinished tasks come first. After eight, the rest fold into one "N more projects" bar. Clicking a named project opens Tasks on All with that project filter.
-- **Small counts.** Suggested tasks (opens Tasks, where suggestions are listed), Style to review (Skills & style), Connections and Projects. Each opens its view.
-- Every chart has a text alternative and every bar its count on hover. Colors are never the only cue: each bar is labelled.
-- **Chat with Hermes.** The header shows Hermes' status (Idle, Answering…, Paused or Needs attention), when it last swept, **Sweep now** and **Pause**/**Resume**. A recorded error shows in a red strip. The thread shows the last 30 messages: yours on the right, Hermes' replies and digests rendered as Markdown with their task links and an action card per linked task ([message format and actions](hermes-orchestrator.md#message-format-and-actions)), and the app's own notices (such as "Hermes is not installed.") in amber. While Hermes is answering, a typing indicator shows and sending is disabled, because the service accepts one prompt at a time. Two quick prompts ("What's on my plate?", "What's stuck?") send a ready-made question. The message box sends with the button or **⌘↵**. Typed text survives the five-second refresh. The thread stays scrolled to the newest message unless you scrolled up to read.
-- Hermes still has no tool to send anything. A request for work in the chat becomes a dispatched task, and its writes go through review in dry mode.
-
-### Acceptance criteria
-
-- Load the sample workspace and open Overview. The stats match the Inbox, Tasks and Activity counts, and each stat opens its view.
-- Switch the report period. The chart, numbers and lists change to that period, and the choice survives a reload. Hovering a bar shows its count.
-- Type in the chat, wait for a refresh, and the text is still there. Send with **⌘↵**. Your message appears, sending is disabled while Hermes answers, and the reply appears in the thread. With Hermes not installed, the reply is the app's notice and sending is available again.
-- **Ask Hermes for a report** sends the prompt for the selected period.
-- Overview lists no task rows. With the sample workspace, the blocker counts add up to the Inbox's All count, and clicking each type opens the Inbox on the filter that shows those tasks.
-- Tasks by project shows a bar per project whose segments match that project's failed, waiting, in-progress and recently done tasks. Clicking a project opens Tasks filtered to it.
-- With no tasks, the blocker and project panels show their empty states and the wait chart shows zero bars.
-- At 900 pixels wide every section is readable and the chat follows the dashboard.
+- The header shows the assistant's status (Idle, Answering…, Paused or Needs attention), when it last swept, **Sweep now** and **Pause**/**Resume**. A recorded error shows in a red strip.
+- The thread shows the last 30 messages: yours on the right, replies and digests rendered as Markdown with their task links and an action card per linked task ([message format and actions](hermes-orchestrator.md#message-format-and-actions)), and the app's own notices in amber. It stays scrolled to the newest message unless you scrolled up to read.
+- While it is answering, a typing indicator shows and sending is disabled, because the service accepts one prompt at a time. Quick prompts ("What's on my plate?", "What's stuck?", "What did you do this week?") send a ready-made question. The box sends with the button or **⌘↵**, and typed text survives the refresh.
+- The assistant has no tool to send anything. A request for work becomes a dispatched task, and its writes go through review in dry mode.
 
 ## Responsiveness with a large activity log
 
-The activity log grows without limit. A busy workspace records tens of thousands of events a day, and one real workspace held 157,000 events (62 MB as JSON) after a month. The browser runs every render on one thread, so the page must never receive or draw the whole log. Implemented in `store.py` (`activity_page`, `activity_report`, `activity_meta`), `engine.py`, `server.py` (`/api/activity`, `/api/activity/report`) and `ui/app.js`.
+The activity log grows without limit. A busy workspace records tens of thousands of events a day, and one real workspace held 157,000 events (62 MB as JSON) after a month. The browser runs every render on one thread, so the page must never receive or draw the whole log. Implemented in `store.py` (`activity_page`, `activity_meta`), `engine.py`, `server.py` (`/api/activity`) and `ui/app.js`.
 
 - **The state poll stays small.** `/api/state` carries only the 50 newest events (`activity`), plus `activity_meta`: the latest event time per task, the project names and the connections that appear in the log. The server keeps `activity_meta` up to date by reading only rows added since the last poll. The poll never sends the full log. Tasks in the poll leave out the fields the page never shows: the file edits (`changes`), discarded attempts (`discarded`) and the delivery payload apart from its commit.
 - **The Activity view reads pages from the server.** `/api/activity` returns up to 200 events, newest first, filtered by search text, connection, project names and task. `before` asks for the events older than a given event. **Show older events** appends the next page. Search waits until typing pauses. While a page loads, the filters stay usable and the previous list stays on screen. Polling refreshes the newest page without dropping older pages the user has already loaded.
-- **The report is counted on the server.** `/api/activity/report?since=` returns the event count per 15-minute slot and the tallies by connection, project and kind since that time. The browser groups slots into its own local hours and days, so time zones and daylight saving work as before. The Overview fetches the report when it opens, when the period changes and at most every 30 seconds after that.
 - **Tasks in the poll carry previews.** Every text field longer than 400 characters is cut to its first 400 characters, and the task lists the cut fields in `truncated`. Rows, counts, grouping and Tasks search use the preview, so search matches only the first 400 characters of long text. Opening a task in the Inbox, its details, an answer or feedback form, a proposal review or a delivery outcome reads it in full from `/api/task?id=` first. A review never shows or approves a preview. The full copy is reused until the task changes in the poll. While the Inbox loads it, the detail pane says so. A branch proposal whose draft was cut keeps its file count and message in `draft_outline`, so its row still reads "Publish N changed files: …", and a proposal preview waits for the full draft instead of showing a cut one.
 - **Task timelines load per task.** A task's Activity tab reads that task's 200 newest events from `/api/activity?task=`, and shows a note when older events exist. **Why it surfaced** uses the task's first Discovery event, which the server returns with the page.
-- **Reads leave the writers alone.** Paged and report reads use their own read-only SQLite connection, so a slow search never holds the lock that agents and sync need to write.
+- **Reads leave the writers alone.** Paged reads use their own read-only SQLite connection, so a slow search never holds the lock that agents and sync need to write.
 
 ### Acceptance criteria
 
-- With a log of 150,000 events, `/api/state` stays under 1 MB and answers in well under a second, and switching to Activity, Overview or Inbox draws at most 200 events.
+- With a log of 150,000 events, `/api/state` stays under 1 MB and answers in well under a second, and switching to Activity or Inbox draws at most 200 events.
 - The Activity filters return the same events as filtering the full log, including child projects of a group, events attributed to a connection through their task, and Unicode text in search.
 - **Show older events** pages through the whole log without repeats or gaps, and disappears after the oldest event.
-- The Overview counts (events today, bars, By source, By project, By kind) match a count over the full log for each period.
 - A task with more than 200 events shows its newest 200 events and says that older events exist.
 - With 900 tasks whose text runs to several megabytes, the tasks in `/api/state` stay under 3 MB. Opening a task with a long body, result or draft shows all of it, and its review shows and approves the full draft at the version on screen. A stale-proposal warning appears only when the task changes, not because the open copy is the full one.
 
 ## Settings
 
-Settings is one page with four tabs. Each control sits on its tab and saves when it changes, so no dialog stands between the user and a setting. The tab is part of the address (`#settings?tab=agents`), so links from Setup, the toolbar and the sidebar footer open the right one. An unknown tab opens Delivery. Implemented in `ui/app.js` (`settingsPage`, `settingChanged`).
+Settings holds Connections, Projects, [Trust](simpler-workspace.md#settings--trust), Agents, Instances, General and Setup as tabs. This section covers Agents, Instances, General and the delivery choice on Trust. Each control sits on its tab and saves when it changes, so no dialog stands between the user and a setting. The tab is part of the address (`#settings?tab=agents`), so links from Setup, the toolbar and the sidebar footer open the right one. An unknown tab opens General, and the old `?tab=delivery` opens Trust. Implemented in `ui/app.js` (`settingsPage`, `settingChanged`).
 
 | Tab | Contents |
 |---|---|
-| **Delivery** (default) | Dry mode and Live mode as two radio cards, each saying what it lets leave without you, and a link to Decision rules. |
+| **Trust** (`#policies`) | Dry mode and Live mode as two radio cards, each saying what it lets leave without you, then what is trusted. |
 | **Agents** | *Task agent*: Claude Code and Codex CLI as a radio list with their state, version and **Sign in** when needed. The chosen one is marked *Prepares tasks*. A note says the CLI may send task context to its AI service. One **Check again** rechecks every agent. **Agent review** turns the [reviewer](ticket-board.md#agent-review) on or off; it is on by default. *Orchestrator*: the Hermes row with its state, a **Uses** subscription picker, **Sign in**, **Open dashboard** and **Retry install**. |
 | **Instances** | This instance and every paired one, with Rename, Add checkout, Add instance, Join and Remove. With a paired instance, *This instance's share* adds **Tasks on this instance** (Run here first, Overflow only, Never run agents) and **Agent slots**. |
-| **Workspace** | A **Notify me** switch for [notifications](#notifications), folder access, the ignore list with its counts, and loading the sample workspace. |
+| **General** | A **Notify me** switch for [notifications](#notifications), folder access, the ignore list with its counts, loading the sample workspace, and app testing. |
 
-- Choosing **Live mode** saves nothing yet. The radio stays on Dry mode and a dialog explains that agents will send without asking whenever every applicable rule allows the full action. **Turn on live mode** saves it. Closing the dialog keeps dry mode. Choosing **Dry mode** saves at once, because it only adds approvals.
+- Choosing **Live mode** saves nothing yet. The radio stays on Dry mode and a dialog explains that trusted work goes out without asking, including matching proposals already waiting, and that ready merges and new issues do too unless their switch is off. **Turn on live mode** saves it. Closing the dialog keeps dry mode. Choosing **Dry mode** saves at once, because it only adds approvals.
 - Every other change saves immediately and confirms in a notice, such as "Codex CLI now prepares tasks.". Changing the task agent or the Hermes subscription rechecks agent status.
 - A failed save shows the server's error and puts the control back to the saved value.
 - Agent slots save when the field loses focus or on Enter. It accepts a whole number from 0 to 64, or empty for the default. Typing in it survives the five-second refresh.
@@ -86,13 +60,13 @@ Settings is one page with four tabs. Each control sits on its tab and saves when
 
 ### Acceptance criteria
 
-- Open Settings from the sidebar. Delivery is selected. Each tab opens its contents, and reloading keeps the tab.
-- Choose Live mode, then close the dialog: dry mode is still saved and selected. Choose it again and confirm: the toolbar and sidebar footer say Live mode. Choose Dry mode: it saves without a dialog.
-- On Agents, choose the other CLI. The *Prepares tasks* mark moves, the toolbar names it, and a reload keeps it. Change the Hermes subscription and reload: it is kept.
+- Open Settings from the sidebar. Connections is selected. Each tab opens its contents, and reloading keeps the tab.
+- Choose Live mode, then close the dialog: dry mode is still saved and selected. Choose it again and confirm: the sidebar footer says Live mode. Choose Dry mode: it saves without a dialog.
+- On Agents, choose the other CLI. The *Prepares tasks* mark moves, the sidebar footer names it, and a reload keeps it. Change the Hermes subscription and reload: it is kept.
 - With a paired instance, change Tasks on this instance and Agent slots, then reload: both are kept. An invalid slot count is refused with a message.
-- Setup's **Change agent** opens Agents and its delivery **Change** opens Delivery.
+- Setup's **Change agent** opens Agents and its delivery **Change** opens Trust.
 - At 390 pixels wide every tab is readable and every control is reachable.
-- On Workspace, turn **Notify me** off and reload: it stays off.
+- On General, turn **Notify me** off and reload: it stays off.
 
 ## Notifications
 
@@ -133,9 +107,9 @@ Verified by `tests/test_notifications.py`. Not yet verified on screen: that macO
 
 ## Inbox view
 
-The [board](ticket-board.md) is the landing view. The Inbox has the sidebar, the list of rows that need the user and the open card, plus the code changes beside the card for a task with a worktree. The [inbox, focus card and board spec](inbox-experience.md) defines rows, options, keys, priority, Later, undo, the board and notifications. The [Overview dashboard](#overview-dashboard) keeps the counts.
+The Inbox is the landing view. It has the sidebar, the list of rows that need the user and the open card, plus the code changes beside the card for a task with a worktree. The [inbox, focus card and board spec](inbox-experience.md) defines rows, options, keys, priority, Later, undo, the board and notifications.
 
-- **Sidebar.** Brand, then Board, Inbox, Overview, Tasks, Activity, Projects and Connections. Inbox carries a badge with the number of rows that need the user. Context, Decision rules, Skills & style, Setup and Settings follow. The footer names the agent provider and the delivery mode and links to Settings → Agents.
+- **Sidebar.** Brand, then the [four places](simpler-workspace.md#four-places). Inbox carries a badge with the number of rows that need the user. The footer names the agent provider and the delivery mode and links to Settings → Trust.
 - **Header.** "Inbox", how many tasks need the user and how many are put off, **New task**, **Board**, and a menu with the command palette, the ignore list and All tasks. **Project** narrows the list to one project, including its child projects. The choice is remembered in the browser. A project that no longer exists falls back to All projects.
 - **Rows** follow the inbox spec, below the pinned Hermes chat. Clicking a row opens its card, and clicking the Hermes row opens the chat in the card's place.
 - **Instruct box.** At the foot of the card, "Reply to the agent…" sends feedback, or the answer when the task is waiting for one, against the version on screen. A reply to a finished task sends it back to its agent. **⌘↵** sends. Typed text survives the five-second refresh and switching between tasks. The box is disabled with a reason when the task cannot take instructions, such as a closed task or an uncertain delivery.

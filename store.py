@@ -226,30 +226,6 @@ class Store:
         ).fetchone()
         return dict(discovery=row[0] if row else None)
 
-    def activity_report(self, since, parents=None):
-        """Event counts per 15-minute slot and tallies by connection, project and kind since `since`."""
-        parents = parents or {}
-        slot = 900
-        with self.reader() as conn:
-            counts = {
-                int(n): c
-                for n, c in conn.execute(
-                    "SELECT CAST((at-?)/? AS INTEGER),count(*) FROM activity WHERE at>=? GROUP BY 1",
-                    (since, slot, since),
-                )
-            }
-            source = self._sources(conn)
-            by = dict(connection={}, project={}, kind={})
-            for task, connection, kind, project, n in conn.execute(
-                "SELECT task,connection,kind,project,count(*) FROM activity WHERE at>=? GROUP BY 1,2,3,4", (since,)
-            ):
-                found = source(connection, task)
-                for key, value in (("connection", parents.get(found, found)), ("project", project), ("kind", kind)):
-                    if key == "project" and not value:
-                        continue
-                    by[key][value or ""] = by[key].get(value or "", 0) + n
-        return dict(since=since, slot=slot, counts=counts, total=sum(counts.values()), **{"by_" + k: v for k, v in by.items()})
-
     def activity_meta(self, parents=None):
         """Latest event per task, projects and connections in the log, read incrementally."""
         parents = parents or {}

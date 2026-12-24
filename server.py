@@ -13,7 +13,6 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import app_mcp
@@ -144,9 +143,9 @@ class Handler(BaseHTTPRequestHandler):
                 if text is None:
                     return self.output(404, b'{"error":"These instructions are not on this instance. They are kept for 30 days where the agent ran."}')
                 return self.output(200, json.dumps({"text": text}, ensure_ascii=False).encode())
-            if path in {"/api/activity", "/api/activity/report"}:
+            if path == "/api/activity":
                 try:
-                    data = self.activity_query(path, parse_qs(urlsplit(self.path).query))
+                    data = self.activity_query(parse_qs(urlsplit(self.path).query))
                 except (ValueError, TypeError):
                     return self.output(400, b'{"error":"The activity filter is not valid."}')
                 return self.output(200, json.dumps(data, ensure_ascii=False).encode())
@@ -162,12 +161,10 @@ class Handler(BaseHTTPRequestHandler):
             data = data.replace(b"__APP_TOKEN__", s.csrf.encode())
         return self.output(200, data, mimetypes.guess_type(name)[0] or "application/octet-stream")
 
-    def activity_query(self, path, query):
-        """Paged and counted reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+    def activity_query(self, query):
+        """Paged reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
         arg = lambda name: query.get(name, [""])[0]
         engine = self.server.engine
-        if path == "/api/activity/report":
-            return engine.activity_report(max(float(arg("since") or 0), time.time() - 40 * 86400))
         projects = json.loads(arg("projects")) if arg("projects") else None
         if projects is not None and not (isinstance(projects, list) and all(isinstance(p, str) for p in projects)):
             raise ValueError

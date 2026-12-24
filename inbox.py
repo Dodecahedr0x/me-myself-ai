@@ -58,7 +58,18 @@ def _approvable(t):
     return all(str(t.get(k) or "").strip() for k in ("draft", "account", "destination")) and t.get("version") is not None
 
 
-def options(t):
+TRUST_VERBS = {"reply": "send replies", "create issue": "file issues", "publish branch": "publish branches",
+               "create pull request": "open pull requests", "submit PR review": "post reviews",
+               "merge pull request": "merge pull requests", "calendar_event": "add calendar events"}
+
+
+def trustable(t):
+    """A proposal whose kind the user may trust from its card. Promises, samples and unreviewed work may not."""
+    return (t["status"] == "review" and _approvable(t) and not t.get("sample") and not t.get("commitments")
+            and t["version"] not in (t.get("unreviewed_version"), t.get("takeover_version")))
+
+
+def options(t, trust=False):
     """Numbered options for a row. Each has an id the app resolves itself, never text it parses."""
     status = t["status"]
     out = []
@@ -66,6 +77,10 @@ def options(t):
         if _approvable(t):
             out.append(dict(id="approve", kind="approve", label="Approve and send this version",
                             detail="Sends exactly what is shown, once.", recommended=True))
+        if trust:
+            verb = TRUST_VERBS.get(t.get("operation") or "reply", "do work")
+            out.append(dict(id="trust", kind="trust", label=f"Always {verb} like this in {t['project']}",
+                            detail="Sends this one, then later ones without asking.", recommended=False))
     elif status == "question" and t.get("checkout_inaccessible"):
         out.append(dict(id="folder", kind="folder", label="Allow folder access",
                         detail="Grant access, then the agent checks again.", recommended=True))
