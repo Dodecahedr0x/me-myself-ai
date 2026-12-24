@@ -22,6 +22,8 @@ class InboxTests(unittest.TestCase):
         self.engine = Engine(self.directory.name, lambda: self.now)
         self.addCleanup(self.engine.close)
         self.db = self.engine.db
+        # Agent review has its own tests in test_board.py.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.engine.add_project("A", "")
         self.engine.add_project("B", "")
         self.conn = dict(id="sourceA", kind="slack", label="A", config={}, status="Connected")

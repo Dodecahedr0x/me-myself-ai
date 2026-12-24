@@ -139,6 +139,11 @@ class Handler(BaseHTTPRequestHandler):
                 if task is None:
                     return self.output(404, b'{"error":"This task no longer exists."}')
                 return self.output(200, json.dumps(task, ensure_ascii=False).encode())
+            if path == "/api/prompt":
+                text = s.engine.db.prompt(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
+                if text is None:
+                    return self.output(404, b'{"error":"These instructions are not on this instance. They are kept for 30 days where the agent ran."}')
+                return self.output(200, json.dumps({"text": text}, ensure_ascii=False).encode())
             if path in {"/api/activity", "/api/activity/report"}:
                 try:
                     data = self.activity_query(path, parse_qs(urlsplit(self.path).query))

@@ -176,6 +176,26 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
             worker.run_agent("style", {}, "codex", self.workdir)
         process.assert_not_called()
 
+    def test_a_failed_cli_keeps_the_end_of_its_output_without_credentials(self):
+        noise = "import os,sys; print('x'*9000); print('Usage limit reached');"
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "plain-looking-secret"}):
+            self.cli_code("claude", noise + "sys.stderr.write('key '+os.environ['ANTHROPIC_API_KEY']+' and ghp_abcdefghijkl'); "
+                                            "sys.exit(3)")
+            with self.assertRaises(worker.WorkerError) as caught:
+                worker.run_agent("style", {}, "claude", self.workdir)
+        self.assertNotIn("Usage limit", str(caught.exception))
+        self.assertIn("Usage limit reached", caught.exception.output)
+        self.assertIn("key [removed] and [removed]", caught.exception.output)
+        self.assertLess(len(caught.exception.output), 4200)
+        self.cli_code("claude", "print('not json')")
+        with self.assertRaises(worker.WorkerError) as caught:
+            worker.run_agent("style", {}, "claude", self.workdir)
+        self.assertEqual(caught.exception.output, "not json")
+        self.cli_code("claude", "import time; print('thinking', flush=True); time.sleep(30)")
+        with self.assertRaises(worker.AgentTimeout) as caught:
+            worker.run_agent("style", {}, "claude", self.workdir, timeout=2)
+        self.assertEqual(caught.exception.output, "thinking")
+
     def test_limits_and_independent_steps(self):
         base = {"outcome": "question", "text": "When is it due?", "kind": "decision", "commitments": []}
         step = {"title": "Review notes", "body": "Summarize supplied notes."}

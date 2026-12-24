@@ -310,7 +310,7 @@ class Sync:
             try:
                 package = self.package_hook(item, to)
             except Exception as exc:
-                self.db.log("Handoff not offered", f"{item}: {exc}")
+                self.db.log("Handoff not offered", f"{item}: {exc}", task=item[5:] if item.startswith("task:") else "")
                 return False
         with self.db.atomic():
             record = self.owner(item)
@@ -375,7 +375,8 @@ class Sync:
                     latest["answer"] = "cancel_ack"
                 elif accepted is None:
                     latest.update(answer="declined", reason=reason[:300])
-                    self.db.log("Handoff declined", f"{offer['item']}: {reason}")
+                    self.db.log("Handoff declined", f"{offer['item']}: {reason}",
+                                task=offer["item"][5:] if offer["item"].startswith("task:") else "")
                 else:
                     self.db.put("owners", dict(id=offer["item"], owner=self.id, epoch=offer["epoch"], at=self.now()))
                     prefix, _, key = offer["item"].partition(":")

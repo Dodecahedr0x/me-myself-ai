@@ -10,6 +10,8 @@ A GitHub comment written by a bot account, whose login ends in `[bot]` such as C
 
 When a task surfaces, the agent chooses a next step and uses the local CLI to prepare the work, even while the dashboard is closed and the app is running. The user may add context, correct the approach, or dismiss the task. If essential information is missing, the agent identifies what it needs and continues with other tasks. Preparation may produce a local result, such as a summary, or one or more proposed external actions. A summary can complete the task locally. In dry mode each proposed external action waits independently for review. The preview includes the operation, sending account, recipients or target, and full content or field changes.
 
+The diagram leaves out the backlog, the priority order and the agent review that each finished proposal or result passes first. The [ticket board](ticket-board.md) spec defines those.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Proposed

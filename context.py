@@ -21,7 +21,7 @@ INTERACTION_KINDS = ("correction", "answer", "dismissed", "closed", "chat")
 INTERACTION_WINDOW = 14 * DAY
 MAX_HISTORY = 500
 SKILL_NAMES = dict(style="Writing style", workflow="Discovery skill")
-OPEN = {"queued", "working", "review", "question", "sending", "uncertain", "scheduled", "failed"}
+OPEN = {"backlog", "queued", "working", "reviewing", "review", "question", "sending", "uncertain", "scheduled", "failed"}
 
 _OBJ = lambda required, **props: {  # noqa: E731 - compact JSON schema helper
     "type": "object",
@@ -440,8 +440,8 @@ class Context:
             )
             for t in self.db.rows("tasks")
             # Recent tasks, plus last week's open tasks the user has since given feedback on.
-            if t["created"] >= since
-            or (t.get("feedback") and t["status"] not in {"dismissed", "skipped"} and t["created"] >= since - 7 * DAY)
+            if not self.engine.unpromoted(t) and (t["created"] >= since
+            or (t.get("feedback") and t["status"] not in {"dismissed", "skipped"} and t["created"] >= since - 7 * DAY))
         ]
         events = [
             dict(

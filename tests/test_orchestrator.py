@@ -216,7 +216,7 @@ class OrchestratorTests(unittest.TestCase):
             self.orch.run("prompt")
         self.assertEqual(self.orch.config()["status"], "waiting")
         self.assertIn("sign in", self.orch.messages()[-1]["text"])
-        self.assertEqual(self.db.rows("tasks"), [])
+        self.assertEqual({t["status"] for t in self.db.rows("tasks")}, {"backlog"})
 
 
 if __name__ == "__main__":

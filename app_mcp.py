@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 
 import context
+from inbox import PRIORITIES
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SESSION_SECONDS = 3600
@@ -122,7 +123,12 @@ TOOLS = {
                       "Start a fresh task agent on one activity item. The agent investigates, does the work "
                       "or skips it if nothing is needed. Types: " + ", ".join(TASK_TYPES) + ".",
                       _schema(["type", "title", "evidence"], type={"type": "string", "enum": list(TASK_TYPES)},
-                              title=_S, body=_S, project=_S, evidence=_S)),
+                              title=_S, body=_S, project=_S, evidence=_S,
+                              priority={"type": "string", "enum": list(PRIORITIES)})),
+    "prioritize_task": ({ORCHESTRATOR}, "Set the priority of a ticket in the backlog or the todo list: urgent, "
+                        "high, medium or low. Free agents take the highest priority first.",
+                        _schema(["id", "priority", "reason"], id=_S,
+                                priority={"type": "string", "enum": list(PRIORITIES)}, reason=_S)),
     "post_update": ({ORCHESTRATOR}, "Post an update for the user in the activity log.", _schema(["text"], text=_S)),
     "record_progress": ({TASK}, "Record a progress note on this task.", _schema(["note"], note=_S)),
     "ask_user": ({TASK}, "Ask the user one specific question. The task waits for the answer.",
@@ -160,7 +166,8 @@ def _limit(args):
 
 
 def _task_summary(t):
-    return {k: t.get(k, "") for k in ("id", "title", "project", "status", "source", "kind", "reason", "created")}
+    return {k: t.get(k, "") for k in ("id", "title", "project", "status", "source", "kind", "reason", "created",
+                                     "priority", "priority_by")}
 
 
 def _item(e, connection, sent_by_app=False):
@@ -315,9 +322,12 @@ class Tools:
         title = _text(args, "title", 300)
         body = _text(args, "body", empty=True)
         project = self._project(args) if args.get("project") else e.get("project") or self.engine.global_project
+        priority = args.get("priority")
+        if priority is not None and priority not in PRIORITIES:
+            raise Refused("Choose urgent, high, medium or low.")
         with self.engine.dispatch_lock, self.db.atomic():
             existing = self.db.get("tasks", e["id"])
-            if existing:
+            if existing and not self.engine.unpromoted(existing):
                 return {"status": "exists", "task": existing["id"], "task_status": existing["status"]}
             if not self.engine.owns("connection:" + c["id"]):
                 # Only the connection's owner creates tasks from its evidence. It picks this up after sync.
@@ -326,21 +336,44 @@ class Tools:
                 self.spend(session)
                 self.db.put("dispatch_requests", dict(
                     id=e["id"], connection=c["id"], type=kind, title=title, body=body, project=project,
-                    role=session.role, done=False))
+                    role=session.role, priority=priority, done=False))
                 return {"status": "forwarded", "task": e["id"],
                         "owner": self.engine.instances.owner_name("connection:" + c["id"])}
             self.spend(session)
-            self._create(e, c, kind, title, body, project, session.role)
+            self._create(e, c, kind, title, body, project, session.role, priority)
         self.engine.wake.set()
         return {"status": "queued", "task": e["id"]}
 
-    def _create(self, e, c, kind, title, body, project, role):
+    def _create(self, e, c, kind, title, body, project, role, priority=None):
+        """Put the item in Todo: promote its backlog ticket, or make one for an item without a ticket."""
         raw = e["raw"]
+        fields = dict(kind=TASK_TYPES[kind]["kind"], task_type=kind, reason="Dispatched by the orchestrator",
+                      origin=role, dispatched=self.engine.now())
+        t = self.db.get("tasks", e["id"])
+        if priority and (t or {}).get("priority_by") != "user":
+            fields.update(priority=priority, priority_by=role)
+        if t:
+            self.engine.promote(t, "Promoted by the orchestrator", title=title, body=body or t["body"],
+                                project=project, **fields)
+            return
         self.engine.new_task(
             title, project, body, id=e["id"], event=e["id"], source=c["kind"],
-            kind=TASK_TYPES[kind]["kind"], task_type=kind, reason="Dispatched by the orchestrator",
-            origin=role, account=raw["account"], destination=raw["destination"], url=raw.get("url", ""),
+            account=raw["account"], destination=raw["destination"], url=raw.get("url", ""), **fields,
         )
+
+    def prioritize_task(self, session, args):
+        t = self.own_task(session, _text(args, "id", 200))
+        if t["status"] not in {"backlog", "queued", "scheduled"}:
+            raise Refused("Only tickets in the backlog or the todo list have an order to change.")
+        if t.get("priority_by") == "user":
+            return {"status": "kept", "priority": t["priority"], "detail": "The user set this priority."}
+        try:
+            with self.engine.dispatch_lock, self.db.atomic():
+                self.engine.prioritize(self.own_task(session, t["id"]), args.get("priority"), session.role,
+                                       _text(args, "reason", 1000))
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        return {"status": "set", "priority": args["priority"]}
 
     def fulfil(self, request_id):
         """On the connection's owner: create the task another instance's orchestrator dispatched."""
@@ -350,10 +383,12 @@ class Tools:
                 return
             e = self.db.get("events", request_id)
             c = self.db.get("connections", request["connection"])
-            if e and c and not self.db.get("tasks", request_id) and not self.engine.previously_sent(e):
+            t = self.db.get("tasks", request_id)
+            if e and c and (not t or self.engine.unpromoted(t)) and not self.engine.previously_sent(e):
                 known = any(p["name"] == request["project"] for p in self.db.rows("projects"))
                 project = request["project"] if known else e.get("project") or self.engine.global_project
-                self._create(e, c, request["type"], request["title"], request["body"], project, request["role"])
+                self._create(e, c, request["type"], request["title"], request["body"], project, request["role"],
+                             request.get("priority"))
             self.db.put("dispatch_requests", {**request, "done": True})
         self.engine.wake.set()
 
@@ -373,7 +408,7 @@ class Tools:
             t = self.own_task(session)
             if t["status"] in {"sending", "uncertain", "done", "dismissed", "skipped"}:
                 raise Refused(f"This task is {t['status']} and cannot change now.")
-            t.update(change)
+            t.update(self.engine.staged(t, change))
             self.engine.save(t, message)
         self.engine.wake.set()
         return t
@@ -431,7 +466,10 @@ class Tools:
                             "detail": "The last send has an unknown outcome. It must be reconciled first."}
                 t = self._update(session, change(t), "Agent proposed " + action)
                 version = t["version"]
-                automatic = self.engine.auto(t)
+                automatic = t["status"] == "review" and self.engine.auto(t)
+            if t["status"] == "reviewing":
+                return {"status": "pending_review", "action_version": version,
+                        "detail": "Another agent checks this exact text, then the user's delivery rules apply."}
             if not automatic:
                 return {"status": "pending_review", "action_version": version,
                         "detail": "The user must approve this exact text before it is sent."}
@@ -534,8 +572,11 @@ def handle(tools, session, message):
     if method == "tools/call":
         name = params.get("name") if isinstance(params, dict) else None
         try:
-            result = tools.call(session, name, params.get("arguments") or {})
+            arguments = params.get("arguments") or {}
+            result = tools.call(session, name, arguments)
             error = False
+            if session.role == TASK and name != "record_progress":  # progress notes make their own entry
+                tools.db.log("Agent tool", f"{name} {json.dumps(arguments, ensure_ascii=False)[:1000]}", task=session.task)
         except Refused as exc:
             tools.db.log("Agent tool refused", f"{name}: {exc}", task=session.task)
             # Hermes counts every error result against the server and stops calling it after three in

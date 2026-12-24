@@ -14,6 +14,8 @@ class EngineTests(unittest.TestCase):
         self.now = 1_800_000_000
         self.engine = Engine(self.directory.name, lambda: self.now)
         self.addCleanup(self.engine.close)
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.db = self.engine.db
         self.conn = self.connection("A")
 
@@ -539,7 +541,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(edited, bot)
             self.engine.discover(bot)
         self.assertEqual(self.db.get("events", bot)["state"], "ignored")
-        self.assertIsNone(self.db.get("tasks", bot))
+        self.assertTrue(self.db.get("tasks", bot)["declined"], "never promoted from the backlog")
         self.assertTrue(any("Automated comment by coderabbitai[bot]" in a["detail"] for a in self.db.history()))
         judged = []
         for key, author in (("comment:org/client:2", "teammate"), ("issue:org/client:8", "dependabot[bot]")):
@@ -623,9 +625,9 @@ class OwnOpenPullRequestTests(unittest.TestCase):
         self.assertEqual(task["destination"], "org/repo#40")
         self.assertIn("still open", task["reason"])
         # Someone else's PR, a comment on the user's PR and a closed PR follow discovery's answer.
-        self.assertIsNone(self.discover(self.pr(41, authored=False)))
-        self.assertIsNone(self.discover(self.pr(40, key="comment:org/repo:9")))
-        self.assertIsNone(self.discover(self.pr(42, state="closed")))
+        for other in (self.pr(41, authored=False), self.pr(40, key="comment:org/repo:9"), self.pr(42, state="closed")):
+            ticket = self.discover(other)
+            self.assertTrue(ticket is None or ticket["declined"])
 
     def test_an_open_task_on_the_pull_request_already_covers_it(self):
         self.engine.new_task("Verify and merge #43", "A", destination="org/repo#43", status="queued")

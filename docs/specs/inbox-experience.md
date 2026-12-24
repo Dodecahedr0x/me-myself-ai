@@ -70,17 +70,7 @@ Approving a write dispatches it immediately, with no delay, through the [connect
 
 ## Board
 
-**B** switches between the inbox and the board. The board has one column per stage. Task states map to columns:
-
-| Column | Task states |
-| --- | --- |
-| Queued | Proposed and accepted, waiting for agent capacity |
-| Working | Preparing, Checking, Sending |
-| Needs you | Review, NeedsInput, Uncertain, failed with a retry decision |
-| Waiting | Scheduled, including automatic retries, and rows put off until later |
-| Done | Done, Closed, Skipped, Dismissed, created in the last 7 days |
-
-Columns sort by the inbox order, and the project filter applies. The only drag target is Done, which closes the task, and Z undoes it. No drag sends anything. *Planned:* dragging a found task to Queued. Each Working card shows its instance and when it started. A card in Needs you opens its focus card in the inbox. Any other card opens the full details.
+**B** switches between the inbox and the board. The [ticket board](ticket-board.md) spec defines its columns, drags and agent review. A card that needs you opens its focus card in the inbox. Any other card opens the full details.
 
 ## Starting work
 
@@ -88,7 +78,7 @@ Columns sort by the inbox order, and the project filter applies. The only drag t
 
 ## Priority
 
-The user tags a task Urgent, High, Medium or Low from the card's menu or the palette. Untagged tasks count as Medium. Agents cannot set or raise a tag, because the result schema has no such field. Under **Projects**, the arrows put top-level projects in order. A child project takes its parent's place, and a project not yet ordered comes after the ordered ones.
+The user tags a task Urgent, High, Medium or Low from the card's menu or the palette. Untagged tasks count as Medium. A task agent cannot set or raise a priority. The inspector and the orchestrator give new tickets a starting priority, which orders the queue within a project, as in the [ticket board](ticket-board.md#priority). Only a tag the user set puts a row under Urgent, and agents cannot change it. Under **Projects**, the arrows put top-level projects in order. A child project takes its parent's place, and a project not yet ordered comes after the ordered ones.
 
 One order serves both the inbox and the queue. Urgent comes first, then the project's place, then the tag, then a task with an answer or instruction from the user ahead of new work, then the oldest. When there are more queued tasks than agent slots, the scheduler starts tasks in this order.
 
@@ -159,6 +149,6 @@ An explicit sample workspace still demonstrates the whole flow without accounts.
 - A project higher in the order comes before a High task in a lower project. Urgent beats both. With one free slot, the task in the top project starts first.
 - A failed agent run is retried after 30 minutes, 2 hours and 8 hours before it reaches the inbox. An unresolved overlap reaches the inbox at once.
 - A row put off until later leaves the inbox and returns when its agent needs the user again. Undo restores a closed question with its choices, and is refused once the task changed.
-- The board places each state in its column. Dragging a row to Done closes it. No drag dispatches a write.
+- The board meets the acceptance criteria of the [ticket board](ticket-board.md#acceptance-criteria).
 - No row asks the user whether discovered work should be done.
 - A narrow window keeps the inbox, card and board usable.

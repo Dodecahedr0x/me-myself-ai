@@ -37,7 +37,7 @@ flowchart LR
 
 - **Sweep** runs soon after new activity settles, and at least every 15 minutes while anything has changed. It covers new requests, unanswered threads, unfulfilled promises, approaching deadlines and stalled tasks. It skips inference when nothing has changed.
 - **Project pass** runs once a day over the last 30 days. It clusters activity by people, topics, repositories and places. A cluster spanning at least two sources or five items that matches no existing project becomes a new project.
-- The existing per-event discovery also runs. Both paths create tasks keyed by the activity item, so they never duplicate each other.
+- The existing per-event discovery also runs, as the inspector of the [backlog](ticket-board.md#backlog-and-inspection). Both paths create tasks keyed by the activity item, so they never duplicate each other.
 
 Each pass is a prompt to the managed [Hermes orchestrator](hermes-orchestrator.md), sent by the app on its schedule to the instance that owns the orchestrator. Hermes reads activity and dispatches tasks only through the [app MCP server](agents-and-app-mcp.md). Its memory lets it carry context between passes. The app enforces deduplication and the safety limit in those tools. When Hermes is unavailable, the existing fresh-CLI discovery continues.
 

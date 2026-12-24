@@ -12,7 +12,7 @@ RETRY_DELAYS = (1800, 7200, 28800)
 SNOOZE_LIMIT = 366 * 86400
 NOTIFY_EVERY = 300
 UNDOABLE = ("status", "unread", "snoozed_until", "draft", "question", "answer_choices",
-            "question_context", "reason", "priority")
+            "question_context", "reason", "priority", "priority_by")
 
 
 def needs_you(t):
@@ -99,7 +99,8 @@ def options(t):
 
 
 def urgent(t, now):
-    if t.get("priority") == "urgent" or t["status"] == "uncertain":
+    # Only the user can put a row under Urgent. An agent's priority orders the queue within a project.
+    if (t.get("priority") == "urgent" and t.get("priority_by", "user") in ("user", None)) or t["status"] == "uncertain":
         return True
     return any(0 <= (c.get("due") or 0) - now <= 86400 for c in t.get("commitments") or []
                if isinstance(c, dict))

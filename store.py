@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import zlib
 from pathlib import Path
 
 
@@ -30,6 +31,8 @@ class Store:
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY, at REAL, kind TEXT, project TEXT, task TEXT, detail TEXT)"
         )
+        self.conn.execute("CREATE TABLE IF NOT EXISTS prompts (id TEXT PRIMARY KEY, task TEXT, at REAL, data BLOB)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS prompts_task ON prompts(task, at)")
 
         with self.atomic():
             columns = {row[1] for row in self.conn.execute("PRAGMA table_info(activity)")}
@@ -93,6 +96,25 @@ class Store:
             )
             if self.observer:
                 self.observer.record_activity(row)
+
+    # What each agent was told, for the ticket log. See docs/specs/ticket-board.md#saved-instructions.
+    # Kept on this instance only: never journalled for sync, and pruned as new ones arrive.
+    PROMPTS_PER_TASK = 20
+    PROMPT_DAYS = 30
+
+    def save_prompt(self, ident, task, text):
+        now = time.time()
+        with self.atomic():
+            self.conn.execute("INSERT OR REPLACE INTO prompts VALUES (?,?,?,?)", (ident, task, now, zlib.compress(text)))
+            self.conn.execute("DELETE FROM prompts WHERE at<?", (now - self.PROMPT_DAYS * 86400,))
+            self.conn.execute(
+                "DELETE FROM prompts WHERE task=? AND id NOT IN (SELECT id FROM prompts WHERE task=? ORDER BY at DESC LIMIT ?)",
+                (task, task, self.PROMPTS_PER_TASK))
+
+    def prompt(self, ident):
+        with self.lock:
+            row = self.conn.execute("SELECT data FROM prompts WHERE id=?", (ident,)).fetchone()
+        return zlib.decompress(row[0]).decode() if row else None
 
     def dashboard_tasks(self, task_id=None):
         """Attach the original source independently of the current delivery target."""

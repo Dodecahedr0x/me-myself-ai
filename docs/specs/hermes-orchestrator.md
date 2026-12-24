@@ -85,7 +85,7 @@ Hermes reaches the workspace only through the [app MCP server](agents-and-app-mc
 
 When Hermes decides that an item needs action, it calls `dispatch_task` with a task type, project, evidence and the account and destination the work is bound to. The app then:
 
-1. creates the task and assigns an owner instance by capacity, as in [dividing work](instances-and-sync.md#dividing-work).
+1. promotes the item's [backlog ticket](ticket-board.md#backlog-and-inspection) to Todo, or creates the task, and assigns an owner instance by capacity, as in [dividing work](instances-and-sync.md#dividing-work).
 2. spawns a fresh task agent on the owner, with a session token scoped to that task's evidence and write capability.
 3. reports the outcome back to Hermes when the task finishes, waits for the user, or fails.
 
@@ -113,7 +113,7 @@ Digests, reports and replies are short, scannable and end in things the user can
 
 ## Discovery passes
 
-The sweep and the daily project pass in [proactive discovery](proactive-discovery.md) run as prompts to Hermes. The app sends them on its own schedule. The safety limit, deduplication and dismissal learning are enforced by the app's tools, not left to Hermes. When Hermes is unavailable, the existing fresh-CLI discovery continues, and the orchestrator section says why Hermes is waiting.
+Each sweep also ranks Todo with `prioritize_task`, as in [priority](ticket-board.md#priority). The sweep and the daily project pass in [proactive discovery](proactive-discovery.md) run as prompts to Hermes. The app sends them on its own schedule. The safety limit, deduplication and dismissal learning are enforced by the app's tools, not left to Hermes. When Hermes is unavailable, the existing fresh-CLI discovery continues, and the orchestrator section says why Hermes is waiting.
 
 ## Acceptance criteria
 
@@ -148,7 +148,7 @@ Implemented in `orchestrator.py` and tested in `tests/test_orchestrator.py`. The
   - Nothing runs when nothing has changed.
 - **Each run** gets a fresh orchestrator session token, written to `<data>/hermes/mcp-token` (mode 0600). The token is revoked and the file deleted afterwards. The MCP bridge reads the file for every call, so a bridge that outlives a run holds no authority. The app stops Hermes' gateway before and after the run. The app rewrites Hermes' config and runs `hermes -z` with the `memory`, `todo`, `session_search` and `memyselfai` toolsets. In one-shot mode, an MCP server's toolset is named after the server itself. Runs time out after 10 minutes. Failures retry after 1, 5, 30 and then 60 minutes.
 - **Autonomy.** The orchestrator never asks the user to decide whether to act. It has no tool to propose or ask. Its prompt tells it to dispatch anything that plausibly needs action and to let the task agent skip what does not.
-- **Safety limit.** `dispatch_task` stops at a daily limit of new tasks (default 50, adjustable up to 500). It counts tasks the orchestrator created since local midnight. Returning an existing task costs nothing.
+- **Safety limit.** `dispatch_task` stops at a daily limit of new tasks (default 50, adjustable up to 500). It counts tasks the orchestrator created or promoted since local midnight. Returning an existing task costs nothing.
 - **Context.** Sweeps also curate the [shared context and schedules](context-and-schedules.md). A cleanup run follows once a day after 07:00 when an entry is stale.
 - **Conversation.** The [Overview dashboard](dashboard.md#overview-dashboard) has a chat with Hermes: status, the latest messages, a message box, quick prompts, a report request, **Sweep now** and **Pause**. The same chat is pinned at the top of the [inbox](inbox-experience.md#inbox). New tasks today against the limit is one of its stats. Sweep summaries go to the activity log. Digests and replies go to the thread.
 - When Hermes is not ready, runs wait and a prompt gets an answer explaining what to fix.
