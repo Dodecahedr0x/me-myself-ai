@@ -125,7 +125,7 @@ The first project for this workflow is MeMyselfAI itself. Tasks can test the app
 - [Reviewing activity and learning from missed work](specs/activity-and-improvement.md) shows how an in-app report triggers recovery and improves future discovery using Markdown skills.
 - [Updating the app from GitHub releases](specs/app-updates.md) keeps a copy installed in Applications current without reinstalling it.
 - [Fixture checks on pull requests](specs/ci-fixture-checks.md) runs the Python and Node fixture suites on every pull request and push to main.
-- [Evaluations](specs/evaluations.md) run full tasks against mock sources, with a mock agent on every pull request and a real agent on releases.
+- [Evaluations](specs/evaluations.md) run full tasks against mock sources, with a mock agent on every pull request, and with your local Claude and Codex subscriptions before a release.
 - [Merging ready pull requests](specs/merge-ready-pull-requests.md) proposes merging open pull requests the user wrote or approved once GitHub reports them ready, with approval in dry mode.
 - [Guided setup and VPS setup over SSH](specs/guided-setup.md) walks a new user through setup and installs and pairs a VPS from one of their SSH hosts.
 - [Shared context and schedules](specs/context-and-schedules.md) shows how the Hermes agent maintains context agents share, cleans stale context and creates or cancels schedules. It also lists planned transcript and collaborator support.

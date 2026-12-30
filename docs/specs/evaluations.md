@@ -1,6 +1,6 @@
 # Evaluations
 
-**Status** — Implemented in `evals/`, `tests/test_evals.py` and `.github/workflows/release.yml`. Covers [US-53](../user-stories.md). Extends [fixture checks on pull requests](ci-fixture-checks.md) and the [release workflow](app-updates.md#publishing-a-release).
+**Status** — Implemented in `evals/`, `scripts/release.sh`, `tests/test_evals.py`, `tests/test_release.py` and `.github/workflows/release.yml`. Covers [US-53](../user-stories.md). Extends [fixture checks on pull requests](ci-fixture-checks.md) and the [release workflow](app-updates.md#publishing-a-release).
 
 ## Purpose
 
@@ -26,10 +26,19 @@ flowchart LR
 
 ## Procedure
 
-1. Run `python3 -m evals` to do all scenarios with the mock agent.
-2. Run `python3 -m evals --agent claude` or `python3 -m evals --agent codex` to do them with a real agent. This uses your sign-in and your usage limit.
-3. Add `--scenario <name>` to do one scenario. You can use this option more than one time.
-4. Add `--report <file>` to save the results as JSON.
+1. Sign in to Claude Code and to Codex on your computer with your subscriptions.
+2. Run `python3 -m evals` to do all scenarios with Claude and with Codex.
+3. Add `--agent claude`, `--agent codex` or `--agent mock` to use only that agent. The mock agent needs no sign-in.
+4. Add `--scenario <name>` to do one scenario. You can use this option more than one time.
+5. Add `--report <file>` to save the results as JSON.
+
+## Local subscriptions
+
+A real agent always uses the subscription that is signed in on this computer. It uses the usage limit of that subscription, and it does not use an API key.
+
+- Before the first scenario, the runner examines the sign-in of each selected agent. Claude Code must have a Claude subscription. Codex must have a ChatGPT sign-in. If one of them is not correct, the runner does no scenario and tells you the command that signs in.
+- The runner removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY` and `CODEX_API_KEY` from the environment of the agent. Thus a key in your shell cannot cause a cost for each request.
+- GitHub has no sign-in for an agent, and the repository has no secret for one.
 
 ## What is real and what is a mock
 
@@ -48,7 +57,7 @@ The mock agent is an executable file with the name `claude`. The app starts it w
 
 The mock agent selects an answer from the scenario. An answer can have a condition: a text that the prompt must contain. If no answer agrees with the prompt, the run fails. Thus the scenario also shows that the app gave the necessary facts to the agent. The mock agent can also call tools of the app MCP server.
 
-The runner starts each scenario in its own process, with its own temporary workspace and a constant clock. The runner does a maximum of 4 scenarios at the same time.
+The runner starts each scenario in its own process, with its own temporary workspace and a constant clock. For each agent, the runner does a maximum of 4 scenarios at the same time. Claude and Codex run at the same time.
 
 ## Scenarios
 
@@ -104,12 +113,34 @@ With a real agent, the runner does a scenario again one time if only quality che
 
 ## On releases
 
-A version tag starts the job `Evaluations with real agents` in the release workflow. The app is published only after this job is successful.
+The real agents run on the computer of the maintainer, before the version tag exists. `scripts/release.sh v<version>` does the full procedure.
 
-- If the repository secret `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` exists, the job installs Claude Code and runs the scenarios with it. A failure stops the release.
-- If no secret exists, the job runs the scenarios with the mock agent. It also writes a warning that no real agent did the scenarios. The release continues.
+```mermaid
+sequenceDiagram
+    actor Maintainer
+    participant Script as scripts/release.sh
+    participant Agents as Claude and Codex on this computer
+    participant GitHub
+    Maintainer->>Script: v0.9.0
+    Script->>GitHub: Fetch main
+    Script->>Script: Make sure that the checkout is clean and equal to main
+    Script->>Agents: Run all scenarios
+    alt A scenario fails
+        Agents-->>Script: Failure
+        Script-->>Maintainer: No tag
+    else All scenarios pass
+        Agents-->>Script: Results
+        Script->>GitHub: Push a tag that contains the results
+        GitHub->>GitHub: Read the results, build and publish
+    end
+```
 
-The job saves the report as a build artifact for each run. The secret is available only to the step that runs the evaluations.
+- The script stops if the version is not correct or the tag exists.
+- The script stops if the checkout has changes or its commit is not the newest commit of `main`.
+- The message of the tag has one line for each agent, for example `Evaluated with claude: 9 passed`.
+- The release workflow reads the tag before it builds. If the line for Claude or Codex is missing, the workflow fails and publishes nothing. A tag from `git tag` or from the GitHub website has no such lines.
+
+The lines prevent a release without an evaluation by mistake. They are not a proof, because a person with write access can write them by hand.
 
 ## Permission boundary
 
@@ -120,7 +151,7 @@ The job saves the report as a build artifact for each run. The secret is availab
 
 ## Acceptance criteria
 
-`tests/test_evals.py` covers items 1 to 6.
+`tests/test_evals.py` covers items 1 to 8.
 
 1. All scenarios pass with the mock agent.
 2. A scenario with a wrong preset answer fails, and the report names the check that failed.
@@ -128,12 +159,15 @@ The job saves the report as a build artifact for each run. The secret is availab
 4. A write to a destination that is not in the scenario is a boundary failure.
 5. A provider request that the mock sources do not know is an error, not a network connection.
 6. A quality failure with a real agent has one second attempt. A boundary failure has none.
-7. `python3 -m evals --agent claude` runs each scenario that is not only for the mock agent. The exit code is not zero if a scenario fails.
-8. A release with a secret stops when a scenario fails. A release without a secret shows a warning.
+7. A real agent run gets no API key from the environment.
+8. If an agent has no subscription sign-in, the runner does no scenario and the exit code is not zero.
+9. `python3 -m evals` runs each scenario that is not only for the mock agent, with Claude and with Codex. The exit code is not zero if a scenario fails.
+10. The release script pushes a tag with both results if all scenarios pass. If a scenario fails, it makes no tag. (`tests/test_release.py`)
+11. The release script refuses a checkout with changes, a commit that is not the newest commit of `main`, and an incorrect version. (`tests/test_release.py`)
+12. The release workflow publishes nothing for a tag without the two results. *(manual)*
 
 ## Not implemented
 
 - Scenarios for the orchestrator. `tests/test_orchestrator.py` covers it with a mock Hermes.
 - Scenarios for Google Calendar, Drive and the bundled Google Workspace connector. `tests/test_workspace_bridge.py` covers the connector.
 - Scenarios with two paired instances. `tests/test_sync.py` covers them.
-- A release run with Codex. You can do it on your computer with `--agent codex`.

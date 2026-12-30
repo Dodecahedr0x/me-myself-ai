@@ -11,7 +11,7 @@ Build with the macOS Command Line Tools, then open the app bundle. The desktop h
 open build/MeMyselfAI.app
 ```
 
-To install it, download the latest `MeMyselfAI-macos-arm64.zip` (or `x86_64` for Intel) from [Releases](https://github.com/Dodecahedr0x/me-myself-ai/releases), or move your own build into `/Applications` or `~/Applications`. An installed copy checks GitHub every six hours, installs newer releases and reopens itself. Builds run from `build/` never update. Maintainers publish a release by pushing a tag such as `v0.2.0`. [App updates spec](docs/specs/app-updates.md)
+To install it, download the latest `MeMyselfAI-macos-arm64.zip` (or `x86_64` for Intel) from [Releases](https://github.com/Dodecahedr0x/me-myself-ai/releases), or move your own build into `/Applications` or `~/Applications`. An installed copy checks GitHub every six hours, installs newer releases and reopens itself. Builds run from `build/` never update. Maintainers publish a release with `./scripts/release.sh v0.9.0`, which runs the evaluations with both agents before it pushes the tag. [App updates spec](docs/specs/app-updates.md)
 
 For the browser interface, run `./scripts/run-local.sh` and open the one-time local URL it prints. Closing the desktop window leaves the agent running. Quit MeMyselfAI to stop it.
 
@@ -67,7 +67,7 @@ To ship a preconfigured build, put an `oauth-clients.json` file at the repositor
 
 Run the fixture suites with `python3 -m unittest discover -s tests -v` and `node --test tests/test_google_identity.cjs`. Pull requests and pushes to `main` run the same commands on macOS and Linux runners. [CI spec](docs/specs/ci-fixture-checks.md) The tests use temporary workspaces and simulated provider deliveries.
 
-Run `python3 -m evals` to do full tasks against mock Slack, mail and GitHub with a mock agent. Add `--agent claude` or `--agent codex` to use the real agent you are signed in to. Releases run the scenarios with a real agent when the repository secret `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` is set. [Evaluations spec](docs/specs/evaluations.md)
+Run `python3 -m evals` to do full tasks against mock Slack, mail and GitHub with the Claude Code and Codex subscriptions you are signed in to on this computer. API keys in your shell are ignored. Add `--agent mock` for a run of a few seconds without an AI provider. [Evaluations spec](docs/specs/evaluations.md)
 
 Use `./scripts/run-local.sh --data /path/to/test-workspace` for a separate workspace.
 

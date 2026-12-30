@@ -38,13 +38,17 @@ def attempts(scenario, agent, run):
     return dict(result, **first, attempts=attempt, seconds=round(time.monotonic() - started, 1))
 
 
+def environment(agent, folder):
+    env = dict(evals.subscription_environment(), MEMYSELFAI_EVAL_FOLDER=folder, PYTHONWARNINGS="ignore::ResourceWarning")
+    if agent == "mock":
+        env["HOME"] = folder  # a real agent needs its sign-in from the home folder
+    return env
+
+
 def run_isolated(scenario, agent):
     """One process for each scenario: the replaced transports and the workspace are never shared."""
     with tempfile.TemporaryDirectory(prefix="memyselfai-eval-") as folder:
-        env = dict(os.environ, MEMYSELFAI_EVAL_FOLDER=folder, PYTHONWARNINGS="ignore::ResourceWarning")
-        if agent == "mock":
-            env["HOME"] = folder  # a real agent needs its sign-in from the home folder
-        process = subprocess.Popen([sys.executable, "-m", "evals.runner"], cwd=ROOT, env=env, text=True,
+        process = subprocess.Popen([sys.executable, "-m", "evals.runner"], cwd=ROOT, env=environment(agent, folder), text=True,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
         try:
