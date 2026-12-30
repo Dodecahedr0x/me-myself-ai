@@ -509,10 +509,13 @@ function parentField(project) {
   const global=state.projects.find(p=>p.global);
   return selectField("parent","Parent project",options,project?.parent||global?.name);
 }
-function projectsPage() {
+// Top-level projects in the user's order, each followed by its children.
+function listedProjects() {
   const order=projectOrder(), root=p=>{let at=p; for (let i=0;i<20&&at?.parent;i++) at=state.projects.find(x=>x.name===at.parent); return at?.name;};
-  const listed=state.projects.map((p,i)=>[p,i]).sort(([a,i],[b,j])=>order.indexOf(root(a))-order.indexOf(root(b))||i-j).map(([p])=>p);
-  return section("Projects",button("Manage ignore list","ignorelist","ignore"),'<p class="section-note">Projects higher up come first in the inbox and get agents first. Use the arrows to reorder.</p>'+listed.map(p=>entry("projects",p.name,[p.global?"Workspace-wide":p.parent?"Under "+p.parent:null,...(p.repos||[])].filter(Boolean).join(" · ")||"No linked repositories",projectControls(p))).join("")||empty("No projects yet."));
+  return state.projects.map((p,i)=>[p,i]).sort(([a,i],[b,j])=>order.indexOf(root(a))-order.indexOf(root(b))||i-j).map(([p])=>p);
+}
+function projectsPage() {
+  return section("Projects",button("Manage ignore list","ignorelist","ignore"),'<p class="section-note">Projects higher up come first in the inbox and get agents first. Use the arrows to reorder.</p>'+listedProjects().map(p=>entry("projects",p.name,[p.global?"Workspace-wide":p.parent?"Under "+p.parent:null,...(p.repos||[])].filter(Boolean).join(" · ")||"No linked repositories",projectControls(p))).join("")||empty("No projects yet."));
 }
 // Project order decides which work comes first, ahead of any task's own tag. Child projects follow their parent.
 function projectOrder() {
@@ -908,7 +911,7 @@ const priorityNames={urgent:"Urgent",high:"High",medium:"Medium",low:"Low"};
 const priorityChoices=Object.entries(priorityNames);
 const priorityOf=t=>priorityNames[t.priority]?t.priority:"medium";
 const BOARD_DAYS=7, BOARD_LIMIT=100;
-let boardColumn=4, boardRow=0, boardQuery="", boardProject=localStorage.getItem("board-project")||"", draggedTask=null;
+let boardColumn=4, boardRow=0, boardQuery="", pickerOpen=false, draggedTask=null;
 const columnOf=t=>boardColumns.find(c=>c.statuses.includes(t.status));
 // How far a ticket has come, as a filling circle.
 function stageMark(id) {
@@ -973,12 +976,12 @@ function boardCard(t,selected) {
 }
 function boardTasks() {
   const term=boardQuery.trim().toLowerCase(), since=Date.now()/1000-BOARD_DAYS*86400, events=lastEvents();
-  const project=state.projects.some(p=>p.name===boardProject)?boardProject:"";
+  const off=offProjects();
   const when=t=>events.get(String(t.id))||Number(t.created||0);
   const found=new Map(boardColumns.map(c=>[c.id,[]]));
   for (const t of state.tasks) {
     const column=columnOf(t);
-    if (!column || !inProject(project,t.project) || instanceFilter && t.owner!==instanceFilter) continue;
+    if (!column || off.has(t.project) || instanceFilter && t.owner!==instanceFilter) continue;
     if (column.id==="done" && when(t)<since) continue;
     if (term && ![t.title,t.body,t.kind,...taskContext(t).map(([,v])=>v)].some(v=>plain(v).toLowerCase().includes(term))) continue;
     found.get(column.id).push(t);
@@ -986,14 +989,15 @@ function boardTasks() {
   for (const [id,list] of found) list.sort(id==="done"?(a,b)=>when(b)-when(a):byImportance);
   return found;
 }
-const boardSkeleton='<div class="board-page"><div id="board-filters"></div><div class="board" id="board">'+boardColumns.map(c=>
+const boardSkeleton='<div class="board-page"><div class="filters board-filters"><div id="board-search-slot"></div><div class="active-projects" id="active-projects"></div><div id="board-instance-slot"></div></div><div class="board" id="board">'+boardColumns.map(c=>
   '<section class="board-column" data-column="'+c.id+'" aria-label="'+c.label+'"><header id="board-head-'+c.id+'"></header><div class="board-cards" id="board-cards-'+c.id+'"></div></section>').join("")+'</div></div>';
 function renderBoard() {
   if (draggedTask!=null) return; // Replacing the card would cancel the drag.
-  const filters=$("#board-filters");
-  if (!filters.contains(document.activeElement)) setIfChanged(filters,'<div class="filters board-filters">'+searchInput("board-search",boardQuery,"Search tasks")+
-    projectSelect("board-project",state.projects.some(p=>p.name===boardProject)?boardProject:"")+instanceSelect().replace("task-instance","board-instance")+'</div>');
-  const declined=state.tasks.filter(t=>t.status==="skipped" && t.declined).length;
+  const search=$("#board-search-slot"), instance=$("#board-instance-slot"), off=offProjects();
+  if (!search.contains(document.activeElement)) setIfChanged(search,searchInput("board-search",boardQuery,"Search tasks"));
+  if (!instance.contains(document.activeElement)) setIfChanged(instance,instanceSelect().replace("task-instance","board-instance"));
+  setIfChanged($("#active-projects"),projectPicker());
+  const declined=state.tasks.filter(t=>t.status==="skipped" && t.declined && !off.has(t.project)).length;
   const cols=boardTasks();
   boardColumn=Math.max(0,Math.min(boardColumns.length-1,boardColumn));
   boardRow=Math.max(0,Math.min(cols.get(boardColumns[boardColumn].id).length-1,boardRow));
@@ -1003,9 +1007,93 @@ function renderBoard() {
       (id==="todo"?'<button type="button" class="iconbtn plain" data-action="task" aria-label="New task" title="New task">'+icon("add",15)+'</button>':""));
     const more=list.length>BOARD_LIMIT?'<p class="board-more">'+(list.length-BOARD_LIMIT)+' more. '+link("Open the list","tasks")+'</p>':"";
     const left=id==="backlog" && declined?'<button type="button" class="board-more" data-action="filter" data-filter="inactive">'+declined+' not promoted</button>':"";
-    const none=id==="backlog" && !state.connections.length?'<p class="board-empty">Connect an account and its activity lands here.<br>'+link("Connect an account","connections")+'</p>':'<p class="board-empty">'+(boardQuery||boardProject||instanceFilter?"No matching tasks.":column.empty)+'</p>';
+    const none=id==="backlog" && !state.connections.length?'<p class="board-empty">Connect an account and its activity lands here.<br>'+link("Connect an account","connections")+'</p>':'<p class="board-empty">'+(boardQuery||instanceFilter?"No matching tasks.":column.empty)+'</p>';
     setIfChanged($("#board-cards-"+id),(list.length?list.slice(0,BOARD_LIMIT).map((t,i)=>boardCard(t,boardColumns[boardColumn].id===id && boardRow===i)).join(""):none)+more+left);
   }
+  renderTicket();
+}
+// Active projects: the ignore list's projects, the other way round. See docs/specs/ticket-board.md#active-projects.
+function offProjects() {
+  const off=state.ignorelist?.projects||[];
+  return new Set(state.projects.filter(p=>!p.global && off.some(name=>inProject(name,p.name))).map(p=>p.name));
+}
+function projectPicker() {
+  const off=offProjects(), direct=state.ignorelist?.projects||[], repos=(state.ignorelist?.repositories||[]).length;
+  const listed=listedProjects().filter(p=>!p.global), on=listed.filter(p=>!off.has(p.name)).map(p=>p.name);
+  const names=!listed.length?"None yet":!on.length?"None":on.length===listed.length?"All":on.slice(0,2).join(", ")+(on.length>2?" +"+(on.length-2):"");
+  const depth=p=>{let n=0; for (let at=p;n<4 && (at=state.projects.find(x=>x.name===at.parent)) && !at.global;) n++; return n;};
+  const rows=listed.map(p=>{
+    const open=state.tasks.filter(t=>t.project===p.name && (t.status==="paused" || columnOf(t) && t.status!=="done"));
+    const count=open.length?open.length+" ticket"+(open.length===1?"":"s"):"No tickets";
+    const paused=open.filter(t=>t.status==="paused").length, needs=open.filter(inboxKind).length;
+    const parent=direct.find(name=>name!==p.name && inProject(name,p.name));
+    const note=[count+(off.has(p.name) && open.length?" paused":""),!off.has(p.name) && paused?paused+" paused":"",!off.has(p.name) && needs?needs+" need"+(needs===1?"s":"")+" you":"",parent?"off with "+parent:""].filter(Boolean).join(" · ");
+    return '<label class="active-project'+(off.has(p.name)?" off":"")+'" style="--depth:'+depth(p)+'"><span><strong>'+esc(p.name)+'</strong><small>'+esc(note)+'</small></span>'+
+      '<input type="checkbox" role="switch" id="active-'+esc(p.name)+'" data-active-project="'+esc(p.name)+'" '+(off.has(p.name)?"":"checked")+(parent?" disabled":"")+'><i aria-hidden="true"></i></label>';
+  }).join("");
+  return '<button type="button" class="active-button" id="active-button" data-action="active-projects" aria-expanded="'+pickerOpen+'" aria-controls="active-panel">'+icon("projects",15)+'<span>Active projects</span><strong>'+esc(names)+'</strong>'+icon("down",14)+'</button>'+
+    (pickerOpen?'<div class="active-panel" id="active-panel" role="group" aria-label="Active projects"><header><strong>Active projects</strong><p>Agents work only on these. The board shows only their tickets.</p></header>'+
+      '<div class="active-list">'+(rows||empty("No projects yet.",button("Add project","project","add","quiet")))+'</div>'+
+      '<div class="active-project fixed"><span><strong>No project yet</strong><small>New items an agent has not sorted</small></span><em>Always on</em></div>'+
+      (repos?'<div class="active-repos">'+button(repos+" ignored "+(repos===1?"repository":"repositories"),"ignorelist","ignore","quiet")+'</div>':"")+'</div>':"");
+}
+function togglePicker(open) {
+  pickerOpen=open; if (activeView==="board") renderBoard();
+}
+async function setProjectActive(el) {
+  const name=el.dataset.activeProject, on=el.checked;
+  await mutate({op:"set_exclusion",scope:"project",value:name,ignored:!on},on?name+" is active. Its agents pick up again.":name+" is off. Its agents stop and its tickets wait.");
+  const box=$("#active-projects"); // A refused change puts the switch back.
+  if (box) { box.rendered=null; renderBoard(); }
+}
+// The ticket window: any card, over the board. See docs/specs/ticket-board.md#the-ticket-window.
+let ticketId=null;
+function openFromBoard(id) {
+  const t=findTask(id), box=$("#ticket"); if (!t || !columnOf(t)) return;
+  ticketId=t.id; detailTab="activity";
+  boardColumn=boardColumns.indexOf(columnOf(t)); boardRow=Math.max(0,ticketPlace(t).at);
+  if (!box.open) box.showModal();
+  renderBoard(); $("#ticket-scroll").scrollTop=0; box.focus({preventScroll:true});
+}
+function closeTicket() { if ($("#ticket").open) $("#ticket").close(); }
+function ticketPlace(t) {
+  const list=boardTasks().get(columnOf(t)?.id)||[];
+  return {list,at:list.findIndex(x=>String(x.id)===String(t.id))};
+}
+function stepTicket(by) {
+  const t=findTask(ticketId); if (!t) return;
+  const {list,at}=ticketPlace(t), next=at<0?null:list[at+by]; if (next) openFromBoard(next.id);
+}
+function renderTicket() {
+  if (ticketId==null) return;
+  const t=cardTask(ticketId), column=t && columnOf(t);
+  if (!column || offProjects().has(t.project)) { closeTicket(); return; }
+  if ($("#ticket-side").contains(document.activeElement) && document.activeElement.tagName==="SELECT") return;
+  const {list,at}=ticketPlace(t), asks=!!inboxKind(t), number=prNumber(t), review=lastReview(t), [tone,note]=cardNote(t);
+  const {name}=taskContext(t).find(([label])=>label==="Source")?.[2]||{name:"Local"};
+  const step=(by,glyph,label)=>'<button type="button" class="iconbtn plain" id="ticket-step'+by+'" data-action="ticket-step" data-step="'+by+'" aria-label="'+label+'" title="'+label+'"'+(at>=0 && list[at+by]?"":" disabled")+'>'+icon(glyph,16)+'</button>';
+  setIfChanged($("#ticket-head"),'<div class="ticket-place">'+sourceMark(name,15)+'<span>'+esc(taskRepository(t)||t.project)+(number?" #"+esc(number):"")+'</span></div><div class="ticket-nav">'+
+    '<span>'+(at<0?"":(at+1)+" of "+list.length+" in ")+esc(column.label)+'</span>'+step(-1,"up","Previous ticket (K)")+step(1,"down","Next ticket (J)")+
+    '<button type="button" class="iconbtn plain" id="ticket-close" data-action="ticket-close" aria-label="Back to the board" title="Back to the board (esc)">'+icon("close",17)+'</button></div>');
+  // Closing sits with the other actions, so it is not one of the numbered answers.
+  const options=t.options||[], close=options.find(o=>o.kind==="close"), offered=new Set(options.map(o=>o.kind));
+  const {middle,tabs}=cardContent(t,optionItems(t,options.filter(o=>o!==close)));
+  const line=asks?lineOne(t):t.title;
+  setIfChanged($("#ticket-main"),'<h2 id="ticket-title">'+esc(line)+'</h2>'+(line!==t.title?'<p class="ticket-sub">'+esc(t.title)+'</p>':"")+
+    (note && !asks?'<p class="card-note '+tone+'">'+(tone==="live"?"<i></i>":"")+'<span>'+esc(note)+'</span></p>':"")+'<div class="ticket-ask">'+middle+'</div>'+tabs);
+  const id='data-id="'+esc(t.id)+'"', fact=(label,html)=>html?'<div><dt>'+label+'</dt><dd>'+html+'</dd></div>':"";
+  const verdicts={pass:"Passed",changes:"Changes requested",unavailable:"Not reviewed"};
+  const covered={review_proposal:1,answer:1,feedback:1,"folder-access":offered.has("folder"),reconcile:offered.has("reconcile"),retry:offered.has("retry"),close_task:!!close};
+  const actions=(asks?button("Later","later","clock","quiet",id+' aria-keyshortcuts="L" title="Put off until later (L)"'):"")+(t.url?sourceReference(t.url,"Open source"):"")+
+    taskActionNames(t).filter(n=>!covered[n]).map(n=>button(taskShortcuts[n][0],n,taskShortcuts[n][1],"quiet",id)).join("")+
+    (close?button("Close task","pick-option","close","quiet",id+' data-option="'+esc(close.id)+'" data-kind="close" data-version="'+esc(t.version)+'"'):"");
+  const more=runOn(t)+taskExclusions(t);
+  setIfChanged($("#ticket-side"),'<dl>'+fact("Status",inboxPill(t))+fact("Priority",priorityPicker(t)||esc(priorityNames[priorityOf(t)]))+fact("Project",esc(t.project))+
+    fact("Repository",esc(taskRepository(t)||""))+fact("Runs on",esc(ownerLabel(t)))+fact("Opened",'<time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time>')+
+    fact("Agent review",review?'<strong class="'+esc(review.verdict)+'">'+esc(verdicts[review.verdict]||review.verdict)+'</strong><br>'+esc(review.summary):"")+'</dl>'+
+    '<div class="ticket-actions">'+actions+(more?'<details><summary>More</summary>'+more+'</details>':"")+'</div>');
+  $("#ticket-foot").hidden=!composerState(t).allowed;
+  drawComposer($("#ticket-foot"),t);
 }
 // What dropping a ticket on a column does. Null means the user cannot move it there; no drop approves or sends.
 function boardMove(t,column) {
@@ -1045,11 +1133,6 @@ document.addEventListener("drop",event=>{
   renderBoard();
 });
 document.addEventListener("dragend",()=>{ if (draggedTask!=null) { endDrag(); if (activeView==="board") renderBoard(); } });
-function openFromBoard(id) {
-  const t=findTask(id); if (!t) return;
-  if (inboxKind(t)) { selectedTask=t.id; detailTab="activity"; inboxNarrowOpen=true; location.hash="inbox"; return; }
-  handleAction({dataset:{action:"detail",id:String(t.id)}});
-}
 // Inbox view, focus card and board. See docs/specs/inbox-experience.md.
 let selectedTask=null, detailTab="activity", inboxNarrowOpen=false, lastOrder=[];
 let inboxProject=localStorage.getItem("inbox-project")||"", summaryHidden=localStorage.getItem("inbox-summary")==="hidden";
@@ -1214,7 +1297,7 @@ async function loadTaskActivity(id) {
   try { page=await request("/api/activity?limit=500&task="+encodeURIComponent(id)); }
   catch { page={...taskEvents.get(id)}; }
   taskEvents.set(id,{...page,loading:false,fetched:Date.now()});
-  if (activeView==="inbox" && String(selectedTask)===id) renderInbox();
+  if (String(ticketId??(activeView==="inbox"?selectedTask:""))===id) drawCard();
   if (dialogState?.type==="detail" && String(dialogState.task.id)===id) refreshLog();
 }
 const olderNote=a=>a.more?'<p class="section-note">Showing the latest '+a.events.length+' events. Older events are in the Activity view.</p>':"";
@@ -1260,7 +1343,7 @@ function instructions(t,e) {
   if (p.error) return '<p class="log-prompt muted">'+esc(p.error)+'</p>';
   return '<div class="log-prompt">'+button("Hide instructions","log-prompt","file","quiet",data)+button("Copy instructions","log-prompt-copy","file","quiet",data)+'</div><pre class="prompt-text" tabindex="0" aria-label="Full instructions">'+esc(p.text)+'</pre>';
 }
-function drawLog() { refreshLog(); if (activeView==="inbox") renderInbox(); }
+function drawLog() { refreshLog(); drawCard(); }
 async function togglePrompt(id) {
   if (prompts.get(id)?.text) { prompts.delete(id); drawLog(); return; }
   prompts.set(id,{loading:true}); drawLog();
@@ -1311,20 +1394,21 @@ function cardSummary(t) {
   if (!present(text)) return "";
   return '<section class="card-summary"'+(summaryHidden?" hidden":"")+'><div class="markdown-body">'+taskMarkdown.render(plain(text))+'</div></section>';
 }
-function optionList(t) {
-  const options=t.options||[];
+function optionItems(t,options=t.options||[]) {
   const proven=(state.handoffs||[]).find(h=>h.project===t.project && h.kind===String(t.kind).toLowerCase() && h.operations.includes(t.operation||"reply"));
   const detail=o=>o.kind==="trust" && proven?proven.delivered+" sent in 30 days, none corrected.":o.detail;
   const items=options.map((o,i)=>'<li><button type="button" class="option'+(o.recommended?" recommended":"")+'" data-action="pick-option" data-id="'+esc(t.id)+'" data-option="'+esc(o.id)+'" data-kind="'+esc(o.kind)+'" data-version="'+esc(t.version)+'"'+
     (["approve","trust"].includes(o.kind) && (!t.draft || t.truncated?.length)?" disabled":"")+' aria-keyshortcuts="'+(i+1)+(o.recommended?" E":"")+'">'+
     '<kbd>'+(i+1)+'</kbd><span><strong>'+esc(o.label)+'</strong>'+(detail(o)?'<small>'+esc(detail(o))+'</small>':"")+'</span>'+(o.recommended?'<em>Recommended · E</em>':"")+'</button></li>').join("");
+  return items?'<ol class="options" aria-label="Options">'+items+'</ol>':"";
+}
+function optionList(t) {
   const extras=button("Reply","inbox-instruct","reply","quiet",'data-id="'+esc(t.id)+'" aria-keyshortcuts="R" title="Reply in your own words (R)"')+
     button("Later","later","clock","quiet",'data-id="'+esc(t.id)+'" aria-keyshortcuts="L" title="Put off until later (L)"');
   const more=button("Open full details","detail","inspect","quiet",'data-id="'+esc(t.id)+'"')+
     Object.entries(priorityNames).map(([k,label])=>button("Priority: "+label,"set-priority",null,"quiet",'data-id="'+esc(t.id)+'" data-priority="'+k+'"')).join("")+
     runOn(t)+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"));
-  return (items?'<ol class="options" aria-label="Options">'+items+'</ol>':"")+
-    '<div class="detail-bar">'+extras+'<details class="more-menu"><summary class="iconbtn" aria-label="More task actions">'+icon("more",18)+'</summary><div class="menu">'+more+'</div></details></div>';
+  return optionItems(t)+'<div class="detail-bar">'+extras+'<details class="more-menu"><summary class="iconbtn" aria-label="More task actions">'+icon("more",18)+'</summary><div class="menu">'+more+'</div></details></div>';
 }
 function inboxDetail(t) {
   if (!t) return '<div class="inbox-empty">'+icon("inbox",28)+'<strong>Nothing to open</strong><p>When an agent needs you, its card opens here.</p></div>';
@@ -1333,7 +1417,14 @@ function inboxDetail(t) {
   const chips='<div class="detail-chips"><span class="tag">'+sourceMark(name,15)+esc(repo||t.project||name)+'</span>'+(number?'<span class="tag">#'+esc(number)+'</span>':"")+(t.owner?'<span class="tag" title="Instance that owns this task">'+icon("stack",15)+'On '+esc(ownerLabel(t))+'</span>':"")+'</div>';
   const top='<div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button>'+chips+
     '<div class="detail-icons">'+(t.worktree?'<button type="button" class="iconbtn plain" data-action="toggle-diff" data-id="'+esc(t.id)+'" aria-label="Show changes" title="Show changes">'+icon("git",17)+'</button>':"")+(t.url?sourceReference(t.url,"Open source"):"")+'<button type="button" class="iconbtn plain" data-action="detail" '+'data-id="'+esc(t.id)+'" aria-label="Open full details" title="Open full details">'+icon("expand",17)+'</button></div></div>';
-  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
+  const {tabs,middle}=cardContent(t,optionList(t));
+  return top+'<h2 class="detail-title card-ask">'+esc(lineOne(t))+'</h2>'+
+    '<div class="detail-status">'+inboxPill(t)+priorityTag(t)+'<span class="muted card-title">'+esc(t.title)+'</span><time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
+    middle+tabs;
+}
+// What a task's card holds, in the inbox and in the board's ticket window: the ask, then the log and details.
+function cardContent(t,options) {
+  const repo=taskRepository(t), reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
   const results=(present(t.result) && t.status!=="failed"?group("Result & evidence",quote(t.result)):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"")+
     (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
@@ -1351,13 +1442,10 @@ function inboxDetail(t) {
   const asks=t.status==="review", notes=reviewNotes(t);
   const passed=lastReview(t)?.verdict==="pass" && t.unreviewed_version!==t.version;
   const proposal=asks || present(t.draft) && t.status!=="done" ? proposalCard(t) : "";
-  const middle=asks?(passed?"":notes)+proposal+optionList(t)+cardSummary(t)+proposalDetails(t,passed?notes:""):
-    cardSummary(t)+inboxCallout(t)+notes+proposal+optionList(t);
-  return top+'<h2 class="detail-title card-ask">'+esc(lineOne(t))+'</h2>'+
-    '<div class="detail-status">'+inboxPill(t)+priorityTag(t)+'<span class="muted card-title">'+esc(t.title)+'</span><time title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div>'+
-    (t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+middle+
-    '<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
-    '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>';
+  const middle=(t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+
+    (asks?(passed?"":notes)+proposal+options+cardSummary(t)+proposalDetails(t,passed?notes:""):cardSummary(t)+inboxCallout(t)+notes+proposal+options);
+  return {middle,tabs:'<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
+    '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>'};
 }
 function composerState(t) {
   if (!t) return {allowed:false,reason:"Select a task to instruct its agent."};
@@ -1374,6 +1462,16 @@ function inboxComposer(t) {
 }
 const inboxSkeleton='<div class="inbox" id="inbox"><section class="inbox-list" aria-label="Tasks that need you"><div id="inbox-head"></div><div id="inbox-rows"></div></section>'+
   '<aside class="inbox-detail" aria-label="Open task"><div id="inbox-detail"></div><div id="inbox-composer"></div></aside><aside class="inbox-diff" id="inbox-diff" aria-label="Code changes" hidden></aside></div>';
+// The full text, loaded on demand, with the row's line one and options from the summary.
+function cardTask(id) {
+  const summary=findTask(id), full=summary && fullTask(summary);
+  if (summary && !full) loadFullTask(summary).then(drawCard,()=>{});
+  return full && full!==summary?{...full,...Object.fromEntries(["ask_line","options","urgent","importance","needs_you"].map(k=>[k,summary[k]]))}:full||summary;
+}
+// Redraws whichever card is open.
+function drawCard() {
+  if (ticketId!=null) renderTicket(); else if (activeView==="inbox") renderInbox();
+}
 function renderInbox() {
   const {all,shown}=inboxTasks(), starting=!!startStage();
   // The first draft takes the start card's place, open.
@@ -1386,14 +1484,7 @@ function renderInbox() {
     if (!keep) selectedTask=(was>=0?shown[Math.min(was,shown.length-1)]:shown[0])?.id ?? (state.orchestrator?HERMES:null);
   }
   lastOrder=shown.map(t=>String(t.id));
-  const chat=selectedTask===HERMES, summary=!chat && selectedTask!=null?findTask(selectedTask):null;
-  // The card shows the full text, loaded on demand, with the row's line one and options from the summary.
-  const full=summary && fullTask(summary);
-  let t=full && full!==summary?{...full,...Object.fromEntries(["ask_line","options","urgent","importance","needs_you"].map(k=>[k,summary[k]]))}:full;
-  if (summary && !t) {
-    t=summary;
-    loadFullTask(summary).then(()=>{ if (String(selectedTask)===String(summary.id)) renderInbox(); },()=>{});
-  }
+  const chat=selectedTask===HERMES, t=!chat && selectedTask!=null?cardTask(selectedTask):null;
   $("#inbox").classList.toggle("detail-open",inboxNarrowOpen && (!!t || chat));
   $("#inbox").classList.toggle("chat-open",chat);
   $("#inbox").classList.toggle("starting",starting);
@@ -1413,7 +1504,11 @@ function renderInbox() {
   }
   setIfChanged($("#inbox-detail"),inboxDetail(t));
   renderDiff(t);
-  const c=composerState(t), signature=[t?.id,t?.version,c.allowed,c.answering].join("|"), box=$("#inbox-composer");
+  drawComposer($("#inbox-composer"),t);
+}
+// Redraws the reply box only when the task changes, so a refresh never interrupts typing.
+function drawComposer(box,t) {
+  const c=composerState(t), signature=[t?.id,t?.version,c.allowed,c.answering].join("|");
   if (box.dataset.signature!==signature) {
     const focused=box.contains(document.activeElement);
     box.innerHTML=inboxComposer(t); box.dataset.signature=signature;
@@ -1440,7 +1535,7 @@ function diffBody(t) {
 async function loadDiff(t,key) {
   try { const r=await request("/api/action",{op:"task_diff",id:t.id}); diffs.set(key,{diff:r.diff,truncated:r.truncated}); }
   catch(e) { diffs.set(key,{error:e.message}); }
-  if (activeView==="inbox") renderInbox();
+  drawCard();
 }
 function selectInboxTask(id,{focusRow=false,open=true}={}) {
   selectedTask=id; detailTab="activity"; if (open) inboxNarrowOpen=true;
@@ -1457,6 +1552,7 @@ async function sendInstruction(form) {
     await request("/api/action",payload);
     inboxDrafts.delete(String(t.id)); area.value=""; area.blur();
     notify(answering?"Answer sent. The agent picks up where it left off.":"Sent back. The agent picks up where it left off.");
+    if (String(ticketId)===String(t.id)) closeTicket();
   } catch(e) { notify(e.message); }
   finally { running=false; send.disabled=false; await refresh(); }
 }
@@ -1478,11 +1574,12 @@ async function pickOption(el) {
     const r=await request("/api/action",{op:"pick",id:t.id,version:Number(el.dataset.version),option:el.dataset.option});
     if (["close","seen"].includes(kind)) undoStack.push(t.id);
     notify({approve:r.relayed_to?"Approved. "+r.relayed_to+" sends it.":"Approved and sent.",close:"Task closed. Z undoes it.",seen:"Marked done. Z undoes it.",retry:"A fresh agent is on it.",answer:"Answer sent. The agent continues."}[kind]||"Sent back to the agent.");
+    if (String(ticketId)===String(t.id)) closeTicket();
   } catch(e) { notify(e.message); }
   finally { running=false; await refresh(); }
 }
 async function taskOp(payload,message,undoable=true) {
-  try { await request("/api/action",payload); if (undoable) undoStack.push(payload.id); notify(message); }
+  try { await request("/api/action",payload); if (undoable) undoStack.push(payload.id); if (payload.op==="snooze" && String(ticketId)===String(payload.id)) closeTicket(); notify(message); }
   catch(e) { notify(e.message); }
   await refresh();
 }
@@ -1509,7 +1606,7 @@ function openLater(id) {
 }
 // Command palette: every action by name.
 function paletteCommands() {
-  const t=activeView==="inbox"&&selectedTask!=null?findTask(selectedTask):null;
+  const open=ticketId??(activeView==="inbox"?selectedTask:null), t=open!=null?findTask(open):null;
   const cmds=[["New task","N",()=>handleAction({dataset:{action:"task"}})],["Inbox","",()=>{location.hash="inbox";}],["Board","B",()=>{location.hash="board";}],
     ["Undo","Z",undoLast],["Search tasks","",()=>{location.hash="tasks"; requestAnimationFrame(()=>$("#task-search")?.focus());}],
     ...Object.values(places).slice(1).flatMap(p=>Object.entries(p.tabs).filter(([k])=>k!=="board").map(([k,name])=>["Go to "+p.label+" · "+name,"",()=>{location.hash=k;}])),
@@ -1575,6 +1672,8 @@ function render() {
   if (switched) { closeMenu(); $("#main").scrollTop=0; window.scrollTo(0,0); }
 }
 function notify(message) {
+  // An open ticket window covers the page, so the message shows inside it.
+  const host=$("#ticket").open?$("#ticket"):document.body; if ($("#notice").parentElement!==host) host.append($("#notice"));
   clearTimeout(noticeTimer); $("#notice").textContent=message; $("#notice").classList.add("visible");
   noticeTimer=setTimeout(()=>$("#notice").classList.remove("visible"),3600);
 }
@@ -2058,13 +2157,17 @@ function handleAction(el, loaded=null) {
     case "set-priority": void taskOp({op:"set_priority",id,priority:el.dataset.priority},"Priority set to "+priorityNames[el.dataset.priority]+". Z undoes it."); return;
     case "go-board": location.hash="board"; return;
     case "board-open": openFromBoard(id); return;
+    case "active-projects": togglePicker(!pickerOpen); return;
+    case "ticket-close": closeTicket(); return;
+    case "ticket-step": stepTicket(Number(el.dataset.step)); return;
     case "palette": openPalette(); return;
     case "palette-run": runPalette(Number(el.dataset.index)); return;
     case "toggle-diff": diffClosed.has(String(id))?diffClosed.delete(String(id)):diffClosed.add(String(id)); renderInbox(); return;
     case "project-move": void moveProject(el.dataset.project,Number(el.dataset.step)); return;
-    case "inbox-tab": detailTab=el.dataset.tab; renderInbox(); document.querySelector('.detail-tabs [data-tab="'+detailTab+'"]')?.focus(); return;
-    case "callout-toggle": collapsedCallouts.has(el.dataset.id)?collapsedCallouts.delete(el.dataset.id):collapsedCallouts.add(el.dataset.id); renderInbox(); return;
+    case "inbox-tab": detailTab=el.dataset.tab; drawCard(); document.querySelector('.detail-tabs [data-tab="'+detailTab+'"]')?.focus(); return;
+    case "callout-toggle": collapsedCallouts.has(el.dataset.id)?collapsedCallouts.delete(el.dataset.id):collapsedCallouts.add(el.dataset.id); drawCard(); return;
     case "inbox-instruct": {
+      if (ticketId!=null) { $("#instruct-text")?.focus(); return; }
       if (activeView!=="inbox" || String(selectedTask)!==String(id)) { if (activeView!=="inbox") location.hash="inbox"; selectInboxTask(id); }
       requestAnimationFrame(()=>$("#instruct-text")?.focus()); return;
     }
@@ -2271,6 +2374,7 @@ async function mutate(payload,message) {
     await request("/api/action",payload);
     if (payload.op==="auth_finish") ctx.flow=null;
     if (d.open) { if (ctx) formDrafts.delete(draftKey(ctx.type,ctx)); d.close(); }
+    if (ticketId!=null && String(payload.id)===String(ticketId) && ["approve","trust","retry","answer","feedback","reconcile","dismiss","close_task"].includes(payload.op)) closeTicket();
     await refresh(); notify(message);
   } catch(e) {
     showError(e.message);
@@ -2292,6 +2396,7 @@ document.addEventListener("click",event=>{
     handleAction(el);
   }
   if (event.target.closest("#sidebar a")) closeMenu();
+  if (pickerOpen && !el && event.target.isConnected && !event.target.closest("#active-projects")) togglePicker(false);
 });
 document.addEventListener("input",event=>{
   if (event.target.name==="refresh_token" && dialogState?.stage==="slack_token") {
@@ -2315,7 +2420,7 @@ document.addEventListener("change",event=>{
     const fields=event.target.form.elements;
     for (const [key,value] of Object.entries({imap_host:imap,imap_port:"993",smtp_host:smtp,smtp_port:port})) fields.namedItem("cfg."+key).value=value;
   }
-  if (event.target.id==="board-project") {boardProject=event.target.value;localStorage.setItem("board-project",boardProject);renderBoard();}
+  if (event.target.dataset.activeProject) {void setProjectActive(event.target);return;}
   if (event.target.id==="board-instance") {instanceFilter=event.target.value;renderBoard();}
   if (event.target.dataset.priorityFor) {void setPriority(event.target.dataset.priorityFor,event.target.value);return;}
   if (event.target.id==="inbox-project") {inboxProject=event.target.value;localStorage.setItem("inbox-project",inboxProject);selectedTask=null;inboxNarrowOpen=false;renderInbox();}
@@ -2400,8 +2505,35 @@ $("#dialog").addEventListener("close",()=>{
   }
   invoker=null;
 });
+// A press that starts inside, such as selecting text, never closes the ticket window.
+let pressedOutside=false;
+$("#ticket").addEventListener("pointerdown",e=>{pressedOutside=e.target===e.currentTarget;});
+$("#ticket").addEventListener("click",e=>{if(pressedOutside && e.target===e.currentTarget)closeTicket();});
+$("#ticket").addEventListener("close",()=>{
+  const id=String(ticketId); ticketId=null; document.body.append($("#notice"));
+  $("#ticket-foot").innerHTML=""; delete $("#ticket-foot").dataset.signature;
+  if (activeView==="board") (document.querySelector('.board-card[data-card="'+CSS.escape(id)+'"] .card-open')||$("#main")).focus({preventScroll:true});
+});
 $("#scrim").addEventListener("click",closeMenu);
 const typing=el=>el.matches?.("input,textarea,select,[contenteditable]");
+// Keys that act on the open card, in the inbox and in the ticket window. True when the key was used.
+function cardKey(e,t,card,visible=true) {
+  const key=e.key.toLowerCase();
+  const press=option=>{
+    if (!option || option.disabled) return false;
+    if (option.dataset.kind==="approve" && !card.querySelector(".proposal")) return false;
+    option.click(); return true;
+  };
+  if (t && visible && /^[1-9]$/.test(e.key)) press(card.querySelectorAll('[data-action="pick-option"]')[Number(e.key)-1]);
+  else if (t && visible && key==="e") { if (!press(card.querySelector(".option.recommended"))) notify("No recommended option here. Pick a number or press R to reply."); }
+  else if (t && key==="r") handleAction({dataset:{action:"inbox-instruct",id:t.id}});
+  else if (t && key==="l") openLater(t.id);
+  else if (key==="s") {
+    summaryHidden=!summaryHidden; localStorage.setItem("inbox-summary",summaryHidden?"hidden":"shown");
+    card.querySelector(".card-summary")?.toggleAttribute("hidden",summaryHidden);
+  } else return false;
+  e.preventDefault(); return true;
+}
 document.addEventListener("keydown",e=>{
   if ((e.target.id==="instruct-text" || e.target.id==="chat-text") && e.key==="Enter" && (e.metaKey||e.ctrlKey)) {e.preventDefault();e.target.form.requestSubmit();return;}
   if (e.target.matches?.("a.task-ref[role=button]") && (e.key==="Enter" || e.key===" ")) {e.preventDefault();e.target.click();return;}
@@ -2416,6 +2548,15 @@ document.addEventListener("keydown",e=>{
   if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k" && !$("#dialog").open) {e.preventDefault(); openPalette(); return;}
   const free=plainKey && !typing(e.target) && !$("#dialog").open;
   const key=e.key.toLowerCase();
+  // Esc closes the ticket window by itself; the page behind it must not move.
+  if (ticketId!=null && !$("#dialog").open) {
+    if (e.key==="Escape" || !free || running) return;
+    if (key==="z") {e.preventDefault(); void undoLast(); return;}
+    if (key==="j" || key==="k") {e.preventDefault(); stepTicket(key==="j"?1:-1); return;}
+    if (cardKey(e,findTask(ticketId),$("#ticket-main"))) return;
+    if (!e.target.closest(".detail-tabs") || !["ArrowLeft","ArrowRight"].includes(e.key)) return;
+  }
+  if (e.key==="Escape" && pickerOpen && !$("#dialog").open) {togglePicker(false); $("#active-button")?.focus(); return;}
   if (e.key==="Escape" && !$("#dialog").open && !document.body.classList.contains("menu-open")) {
     if (e.target.id==="instruct-text") {e.target.blur(); document.querySelector('.inbox-row.selected .task-open')?.focus(); return;}
     if (activeView==="inbox" && inboxNarrowOpen) {handleAction({dataset:{action:"inbox-back"}}); return;}
@@ -2438,27 +2579,11 @@ document.addEventListener("keydown",e=>{
     const t=selectedTask!=null?findTask(selectedTask):null;
     // Option keys act only on a card that is on screen, so E never approves a proposal you cannot see.
     const card=$("#inbox-detail"), visible=card && card.getClientRects().length>0 && getComputedStyle(card.closest(".inbox-detail")).display!=="none";
-    const press=option=>{
-      if (!option || option.disabled) return false;
-      if (option.dataset.kind==="approve" && !card.querySelector(".proposal")) return false;
-      option.click(); return true;
-    };
-    if (t && visible && /^[1-9]$/.test(e.key)) {
-      e.preventDefault(); press(card.querySelectorAll('[data-action="pick-option"]')[Number(e.key)-1]); return;
-    }
-    if (t && visible && key==="e") {
-      e.preventDefault(); if (!press(card.querySelector(".option.recommended"))) notify("No recommended option here. Pick a number or press R to reply."); return;
-    }
     if (selectedTask===HERMES && key==="r") {e.preventDefault(); $("#chat-text")?.focus(); return;}
-    if (t && key==="r") {e.preventDefault(); handleAction({dataset:{action:"inbox-instruct",id:t.id}}); return;}
-    if (t && key==="l") {e.preventDefault(); openLater(t.id); return;}
-    if (key==="s") {
-      e.preventDefault(); summaryHidden=!summaryHidden; localStorage.setItem("inbox-summary",summaryHidden?"hidden":"shown");
-      $("#inbox-detail .card-summary")?.toggleAttribute("hidden",summaryHidden); return;
-    }
+    if (cardKey(e,t,card,visible)) return;
     if (e.key==="Enter" && e.target.closest(".inbox-row") && !e.target.matches("button,a")) {selectInboxTask(e.target.closest(".inbox-row").dataset.row);return;}
   }
-  if (activeView==="board" && free) {
+  if (activeView==="board" && free && ticketId==null) {
     const cols=boardTasks();
     if (["ArrowLeft","ArrowRight"].includes(e.key)) {e.preventDefault(); boardColumn+=e.key==="ArrowRight"?1:-1; boardRow=0; renderBoard(); $("#board .board-card.selected .card-open")?.focus(); return;}
     if (key==="j" || key==="k" || ["ArrowDown","ArrowUp"].includes(e.key)) {e.preventDefault(); boardRow+=key==="j"||e.key==="ArrowDown"?1:-1; renderBoard(); $("#board .board-card.selected .card-open")?.focus(); return;}
@@ -2482,7 +2607,7 @@ document.addEventListener("keydown",e=>{
   if (e.key==="Escape" && document.body.classList.contains("menu-open")) {closeMenu();$(".menu-toggle")?.focus();}
 });
 document.addEventListener("input",event=>{ if (event.target.id==="palette-input") {paletteIndex=0; renderPalette(event.target.value);} });
-window.addEventListener("hashchange",()=>{if($("#dialog").open)$("#dialog").close();render();$("#main").focus({preventScroll:true});});
+window.addEventListener("hashchange",()=>{if($("#dialog").open)$("#dialog").close();closeTicket();pickerOpen=false;render();$("#main").focus({preventScroll:true});});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden){markReturn();void refresh();}});
 render(); void getSchemas(); void refresh();
 setInterval(()=>{if(!document.hidden)void refresh();},5000);

@@ -493,7 +493,7 @@ body[data-view=inbox] #main {padding:0}
 .ticket-log pre {margin:0 6px 10px 134px;padding:10px;max-height:320px;overflow:auto;border-radius:6px;background:var(--soft);font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .ticket-log pre.prompt-text {max-height:60vh}
 @media(max-width:720px) {.ticket-log summary,.log-row {grid-template-columns:minmax(0,1fr) 12px}.ticket-log time {grid-column:1/-1}.ticket-log pre,.log-prompt {margin-left:6px}}
-#inbox-composer {padding:12px 20px 18px;border-top:1px solid var(--line);background:var(--surface)}
+#inbox-composer,#ticket-foot {padding:12px 20px 18px;border-top:1px solid var(--line);background:var(--surface)}
 #instruct-form {border:1px solid #d3d6d0;border-radius:14px;padding:10px 12px;box-shadow:var(--card)}
 #instruct-form:focus-within {border-color:var(--green);box-shadow:0 0 0 3px #24544022}
 #instruct-form textarea {width:100%;min-height:44px;border:0;resize:none;outline:none;background:transparent;font-size:14px}
@@ -761,3 +761,61 @@ dialog.palette {width:min(560px,92vw);padding:0}
 }
 .choices+.switch {margin-bottom:18px}
 .inbox-filters {margin-bottom:10px}
+
+/* Active projects menu and the ticket window. See docs/specs/ticket-board.md. */
+.board-filters {position:relative;z-index:3}
+.board-filters>div:empty {display:none}
+.active-projects {position:relative;min-width:0}
+.active-button {display:flex;align-items:center;gap:7px;max-width:100%;min-height:32px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13px;white-space:nowrap}
+.active-button:hover,.active-button[aria-expanded=true] {border-color:#b9bac0}
+.active-button span {color:var(--muted)}
+.active-button strong {font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.active-panel {position:absolute;left:0;top:calc(100% + 6px);width:340px;max-width:calc(100vw - 20px);padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 14px 40px #1d2b2426}
+.active-panel header {padding:8px 10px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.active-panel header p {margin-top:2px;color:var(--muted);font-size:12.5px;line-height:1.45}
+.active-list {max-height:min(420px,50vh);overflow-y:auto}
+.active-project {position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:6px 10px 6px calc(10px + var(--depth,0)*16px);border-radius:8px;cursor:pointer}
+.active-project>span {min-width:0;overflow-wrap:anywhere}
+.active-project:not(.fixed):hover {background:var(--sidebar)}
+.active-project.fixed {margin-top:4px;border-top:1px solid var(--line);border-radius:0;cursor:default}
+.active-project strong {display:block;font-size:13.5px;font-weight:600}
+.active-project small {display:block;color:var(--muted);font-size:12px}
+.active-project em {flex:none;font-style:normal;font-size:12px;color:var(--muted)}
+.active-project.off strong {color:var(--muted);font-weight:500}
+.active-project input {position:absolute;opacity:0;width:1px;height:1px}
+.active-project i {position:relative;flex:none;width:34px;height:20px;border-radius:99px;background:#c8ccc6;transition:background 160ms}
+.active-project i::after {content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform 160ms}
+.active-project input:checked+i {background:var(--green)}
+.active-project input:checked+i::after {transform:translateX(14px)}
+.active-project:has(input:disabled) {cursor:default}.active-project input:disabled+i {opacity:.5}
+.active-project:has(input:focus-visible) {outline:2px solid var(--green);outline-offset:-2px}
+.active-repos {border-top:1px solid var(--line);padding-top:4px}
+#ticket {width:min(980px,calc(100vw - 48px));height:min(780px,calc(100vh - 64px));max-height:none;border-radius:14px;background:var(--surface);overflow:hidden;outline:0}
+#ticket[open] {display:flex;flex-direction:column}
+#ticket-head {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px 9px 24px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.ticket-place,.ticket-nav {display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}
+.ticket-place span:last-child {overflow:hidden;text-overflow:ellipsis}
+.ticket-nav {flex:none;gap:2px}.ticket-nav>span {margin-right:8px;font-size:12.5px}
+#ticket-close {margin-left:6px}
+#ticket-scroll {flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:minmax(0,1fr) 248px;grid-template-rows:minmax(min-content,1fr)}
+#ticket-main {min-width:0;padding:22px 24px 24px}
+#ticket-title {font-size:21px;line-height:1.3;font-weight:650;letter-spacing:-.018em;overflow-wrap:anywhere;text-wrap:balance}
+.ticket-sub {margin-top:4px;color:var(--muted);font-size:13.5px}
+#ticket-main>.card-note {margin-top:8px;font-size:13.5px}
+.ticket-ask {margin-top:16px}.ticket-ask:empty {display:none}
+#ticket-side {padding:22px 20px;border-left:1px solid var(--line);background:var(--canvas);font-size:13px}
+#ticket-side dl {display:grid;gap:15px}
+#ticket-side dt {margin-bottom:4px;color:var(--muted);font-size:12px}
+#ticket-side dd {margin:0;overflow-wrap:anywhere}
+#ticket-side .pass {color:#237149}#ticket-side .changes,#ticket-side .unavailable {color:var(--amber)}
+.ticket-actions {display:grid;justify-items:start;margin:20px -10px 0;padding-top:12px;border-top:1px solid var(--line)}
+.ticket-actions .text-link,.ticket-actions summary {padding:6px 10px;font-size:13px}
+.ticket-actions summary {color:var(--muted);cursor:pointer}
+#ticket-foot {padding:12px 24px 16px}
+@media (max-width:760px) {
+  #ticket {width:100vw;max-width:none;height:100dvh;margin:0;border:0;border-radius:0}
+  #ticket-scroll {display:block}
+  #ticket-main {padding:18px 16px}
+  #ticket-side {border-left:0;border-top:1px solid var(--line);padding:18px 16px}
+  #ticket-head {padding-left:16px}#ticket-foot {padding:10px 12px}
+}

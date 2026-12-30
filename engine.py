@@ -458,10 +458,31 @@ class Engine:
                 if t["status"] != "paused":
                     self.save(t, "Paused by the workspace ignore list")
             elif t["status"] == "paused":
-                t.update(status="backlog" if t.pop("paused_backlog", False)
-                         else "scheduled" if t.get("due", 0) > self.now() else "queued",
-                         reason="Removed from the ignore list")
-                self.save(t, t["reason"])
+                self.resume(t)
+
+    # What a paused ticket keeps, so its project can be switched back on. See ticket-board.md#active-projects.
+    KEPT = ("status", "reason", "draft", "question", "answer_choices", "question_context")
+
+    def resume(self, t):
+        kept = t.pop("paused_state", None) or {}
+        backlog = t.pop("paused_backlog", False)  # paused by an earlier version of the app
+        t.update(status="backlog" if backlog else "scheduled" if t.get("due", 0) > self.now() else "queued",
+                 reason="Its project is active again")
+        if kept.get("status") in {"backlog", "reviewing", "review", "question", "failed"}:
+            t.update({k: kept[k] for k in self.KEPT if k in kept})
+            for field in kept["user_only"]:
+                t[field] = t["version"] + 1  # save() moves the version to this value
+        self.save(t, "Resumed: its project or repository is active again")
+
+    def retire_paused(self, e):
+        """New activity makes what a paused ticket kept out of date, so it starts again when it resumes."""
+        for row in self.db.rows("tasks"):
+            if row["status"] != "paused" or (row.get("paused_state") or {}).get("status") in {None, "backlog"}:
+                continue
+            source = self.db.get("events", row["event"]) if row.get("event") else None
+            if source and (source["id"] == e["id"] or self.same_thread(e, source)):
+                row["paused_state"] = {}
+                self.save(row, "New activity while paused; the earlier draft was retired")
 
     def repositories(self, project, clone=False):
         projects = self.db.rows("projects")
@@ -589,6 +610,7 @@ class Engine:
         """A task as the page shows it. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
         t.pop("changes", None)
         t.pop("discarded", None)
+        t.pop("paused_state", None)
         if isinstance(t.get("payload"), dict):
             t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
         if preview:
@@ -697,9 +719,12 @@ class Engine:
 
     def save(self, t, message, connection=""):
         if t["status"] not in TERMINAL | BUSY and self.scope.task(t):
-            if t["status"] == "backlog":
-                t["paused_backlog"] = True
+            if t["status"] != "paused":
+                t["paused_state"] = {**{k: t[k] for k in self.KEPT if k in t}, "user_only": [
+                    k for k in ("unreviewed_version", "takeover_version") if t.get(k) == t["version"]]}
             t.update(status="paused", reason="Paused by the workspace ignore list", draft="", question="")
+        if t["status"] != "paused":
+            t.pop("paused_state", None)
         if t["status"] != "question" or t.get("checkout_inaccessible"):
             t.pop("answer_choices", None)
             t.pop("question_context", None)
@@ -1726,16 +1751,23 @@ class Engine:
 
     def ingest(self, conn, raw):
         with self.db.atomic():
-            if self.scope.connection(conn) or self.scope.matches(raw):
+            if self.scope.connection(conn):
                 return
             current = self.db.get("connections", conn["id"])
             if not current or current.get("unavailable") or current.get("revision") != conn.get("revision"):
                 return
             key = digest(conn["id"], raw["key"])
             prev = self.db.get("events", key)
-            if self.scope.matches(prev):
-                return
             if prev and prev["raw"] == raw:
+                return
+            if self.scope.matches(raw) or self.scope.matches(prev):
+                if prev:  # Kept current for when the project is active again; nothing is discovered now.
+                    self.db.put("events", {**prev, "raw": raw})
+                    t = self.db.get("tasks", key)
+                    if t and t["status"] == "paused":
+                        self.db.put("tasks", {**t, "body": raw["body"]})
+                if not raw.get("authored"):
+                    self.retire_paused(dict(id=key, connection=conn["id"], raw=raw))
                 return
             e = dict(
                 id=key,
@@ -1765,6 +1797,7 @@ class Engine:
                               event=key, status="backlog", source=raw.get("context", {}).get("google_service") or conn["kind"],
                               url=raw.get("url", ""), account=raw["account"], destination=raw["destination"])
             if not raw.get("authored"):
+                self.retire_paused(e)
                 for related in self.db.rows("events"):
                     if related["id"] == key or not self.same_thread(e, related):
                         continue

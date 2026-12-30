@@ -71,7 +71,7 @@ Approving a write dispatches it immediately, with no delay, through the [connect
 
 ## Board
 
-**B** switches between the inbox and the board. The [ticket board](ticket-board.md) spec defines its columns, drags and agent review. A card that needs you opens its focus card in the inbox. Any other card opens the full details.
+**B** switches between the inbox and the board. The [ticket board](ticket-board.md) spec defines its columns, drags and agent review. Any card opens in a [window over the board](ticket-board.md#the-ticket-window), which holds the focus card. Only [active projects](ticket-board.md#active-projects) show.
 
 ## Starting work
 
@@ -99,10 +99,10 @@ A run whose agent process fails, for example when the CLI exits with an error or
 
 | Key | Where | Action |
 | --- | --- | --- |
-| J / ↓, K / ↑ | Inbox | Move between rows |
+| J / ↓, K / ↑ | Inbox | Move between rows. In the board's ticket window, **J** and **K** open the next and previous ticket. |
 | ← → | Board | Move between columns |
 | ↵ | Inbox, board | Open the selected row |
-| esc | Anywhere | Go back one level: diff, card, list |
+| esc | Anywhere | Go back one level: diff, card, list. On the board, close the ticket window first. |
 | 1–9 | Card | Pick that option, when the card is on screen |
 | E | Card | Pick the recommended option, when the card is on screen. When it is an approval, the proposal must be on screen. |
 | R | Card | Reply in your own words. On a finished task, the reply sends it back to its agent. |
