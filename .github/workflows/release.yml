@@ -68,14 +68,49 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: MeMyselfAI-macos-*
 
+  evaluate:
+    # Preset scenarios against mock sources. No connector credentials. See docs/specs/evaluations.md.
+    name: Evaluations with real agents
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code
+      - name: Run the scenarios
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          agent=claude
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY" ]; then
+            agent=mock
+            echo "::warning::No real agent did the evaluations. Add the secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY."
+          fi
+          python3 -m evals --agent "$agent" --report evaluations.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluations
+          path: evaluations.json
+
   publish:
-    needs: build
+    needs: [build, evaluate]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: macos-*
           merge-multiple: true
       - name: Create release
         env:

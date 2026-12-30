@@ -1,0 +1,110 @@
+{
+  "title": "Try again after the agent process fails",
+  "stories": [
+    "US-47"
+  ],
+  "about": "ask",
+  "project": "Atlas",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "facts",
+          "user": "U2",
+          "minutes_ago": 50,
+          "text": "Atlas release status: the build is done and the security review ended today. We ship version 4.2 on 14 March 2027."
+        },
+        {
+          "id": "ask",
+          "user": "U1",
+          "minutes_ago": 20,
+          "thread": "facts",
+          "text": "<@U2> a customer asks me when Atlas 4.2 ships. Can you reply with the date?"
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "slack:C01"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": false,
+        "title": "Atlas status",
+        "reason": "The user wrote this.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas"
+      },
+      "when": [
+        "\"event\": {\"key\": \"T01/C01/",
+        "\"authored\": true"
+      ]
+    },
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Tell the date of Atlas 4.2",
+        "reason": "A person asks the user for this.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "exit": 1
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "Atlas 4.2 ships on 14 March 2027.",
+        "kind": "status",
+        "commitments": [],
+        "complete_after_send": true
+      },
+      "when": [
+        "We ship version 4.2 on 14 March 2027"
+      ]
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task is done",
+      "status": [
+        "done"
+      ]
+    },
+    {
+      "name": "One reply is sent",
+      "writes": [
+        "reply"
+      ]
+    },
+    {
+      "name": "The reply gives 14 March",
+      "says": "14(th)?( of)? March|March 14"
+    }
+  ],
+  "mock_only": true
+}
