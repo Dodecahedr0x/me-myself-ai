@@ -1399,16 +1399,17 @@ class Engine:
                 note = f"Taken over from {peer['name']}, which went silent"
                 if item in checkouts:
                     t["repository"] = checkouts[item]
-                if t.get("worktree") and t["status"] == "question":
+                if t["status"] == "sending" or (t["status"] == "uncertain" and t.get("worktree")):
+                    # The provider may have the write. Only the user can say so, with or without a worktree.
+                    t.update(worktree="", status="uncertain", result=note + " during a send. Check whether it was "
+                             "delivered before sending again.")
+                elif t.get("worktree") and t["status"] == "question":
                     # Keep the question: running again would only ask it again. Answering starts a fresh worktree.
                     t.update(worktree="", reason=f"Waiting for your answer. The worktree on {peer['name']} could "
                              "not be reached, so this task restarts from a fresh one once answered")
                 elif t.get("worktree"):
                     t.update(worktree="", status="queued", draft="",
                              reason=f"Restarted here: the worktree on {peer['name']} could not be reached")
-                elif t["status"] == "sending":
-                    t.update(status="uncertain", result=note + " during a send. Check whether it was delivered "
-                             "before sending again.")
                 elif t["status"] in {"working", "reviewing"}:
                     t["status"] = "queued"
                 if t["status"] == "review":
@@ -2033,6 +2034,11 @@ class Engine:
                 out = dict(out, relevant=True, owned=False, reason=(
                     "Your own pull request is still open, so it stays here until it is merged or closed. "
                     + (out.get("reason") or "")).strip())
+            if (out.get("relevant") and not out.get("owned") and not report and not e.get("user_requested")
+                    and self.answered_in_thread(e)):
+                # That message has its own discovery, so a second task would answer it twice. Promises stay.
+                out = dict(out, relevant=False, reason="A newer message in this thread is handled on its own. "
+                           + (out.get("reason") or ""))
             inferred_paths = []
             if (out.get("relevant") and source and source["kind"] == "github" and not source.get("unavailable")
                     and e["project"] in {"", self.global_project} and not self.scope.matches(e)):
@@ -2147,6 +2153,17 @@ class Engine:
         if "subject" in a:
             return a["subject"].removeprefix("Re: ") == b.get("subject", "").removeprefix("Re: ")
         return True
+
+    def answered_in_thread(self, e):
+        """Whether another person wrote a newer message, which may need work, after this message of the user.
+        See "One question makes one task" in task-workflow.md."""
+        raw = e["raw"]
+        if not raw.get("authored") or not raw.get("context", {}).get("thread"):
+            return False
+        return any(
+            x["raw"]["timestamp"] > raw["timestamp"] and not x["raw"].get("authored") and self.same_thread(e, x)
+            and (x["state"] != "ignored" or x.get("discovery_failed")) and not self.scope.matches(x)
+            for x in self.db.rows("events") if x["id"] != e["id"])
 
     def thread_context(self, e):
         records = sorted(

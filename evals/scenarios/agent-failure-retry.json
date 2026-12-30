@@ -36,13 +36,14 @@
     {
       "role": "discovery",
       "answer": {
-        "relevant": false,
-        "title": "Atlas status",
-        "reason": "The user wrote this.",
+        "relevant": true,
+        "title": "Tell the date of Atlas 4.2",
+        "reason": "A person in the thread asks for the date.",
         "kind": "status",
         "owned": false,
         "commitments": [],
-        "project": "Atlas"
+        "project": "Atlas",
+        "priority": "medium"
       },
       "when": [
         "\"event\": {\"key\": \"T01/C01/",

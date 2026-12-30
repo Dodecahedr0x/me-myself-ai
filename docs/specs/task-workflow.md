@@ -102,6 +102,26 @@ flowchart TD
 
 In a replay of 10 days of real use, this rule skips 1,572 of 7,711 agent runs (20%). No skipped judgement had found work.
 
+### One question makes one task
+
+Discovery judges each message of a conversation, and its agent sees the full thread. Thus the agent that judges an older message of the user can also see a newer question from another person. That question has its own discovery.
+
+```mermaid
+flowchart TD
+    Mine["Discovery finds work in a message of the user"] --> Newer{"Did another person write a newer message in the thread?"}
+    Newer -- No --> Task["Make a task"]
+    Newer -- Yes --> Need{"Did discovery decide that the newer message needs nothing?"}
+    Need -- Yes --> Task
+    Need -- "No, or not judged yet" --> Leave["Make no task, but keep the promises"]
+```
+
+- The rule applies to conversations: Slack threads and email threads. It does not apply to GitHub issues and pull requests.
+- A promise in the message of the user still makes its follow-up task.
+- The rule does not apply to a missed-work report or to an item that the user selected.
+- If the app makes no task, it can judge the message again after 4 hours. The usual rule for an item that needs nothing applies.
+
+Two messages from other people in one thread can still make two tasks.
+
 ## Excluding work and closing tasks
 
 ### The ignore list
@@ -215,16 +235,18 @@ Repeated activity:
 15. **CodeRabbit posts its review summary on an open pull request of the user, then edits it.** No discovery agent runs for the comment or its edits, and no task comes from it. The activity of the pull request still produces a maximum of one task. Discovery judges a Dependabot pull request for the user in the usual way. (`tests/test_engine.py`)
 16. **Discovery found nothing to do on a merged pull request, and 4 hours go by without new activity.** No discovery agent runs for it again. A new comment causes one new judgement, and so does a person who opens the pull request again. An open item with the same result gets a new judgement after 4 hours. (`tests/test_engine.py`)
 
+17. **The user writes a message, and a teammate asks a question in the same thread.** The app makes one task, for the question. A promise in the message of the user still makes a follow-up task. (`tests/test_engine.py`, evaluation `slack-status-reply`)
+
 Your own pull requests. The tests are `OwnOpenPullRequestTests` in `tests/test_engine.py`, and `tests/test_github_account.py`:
 
-17. **The user has nine open pull requests in a connected repository, and opened one before the connection.** Each of the nine has an open task within one account refresh. If discovery decides that one needs nothing, that pull request still has a task.
-18. Discovery that answers "nothing needed" for an open pull request of the user still creates a queued task. The answer of discovery applies to the pull request of a different person, a comment on the user's pull request, and a closed pull request.
-19. A pull request with a different open task gets no second task. This includes a merge proposal with its web address.
-20. **The task for the user's open pull request finished, was skipped, or was closed by the cleanup of an earlier build.** On the next account refresh, the task asks the user to merge or close the pull request on GitHub, or to say what is left. The earlier result is the context. When the user merges or closes it on GitHub, the task closes.
-21. A task that the user closed stays closed, and the task of a merged pull request stays done. A pull request with no task goes back to discovery. A second refresh does not change the question that waits.
-22. An account refresh records each open pull request of the account one time.
+18. **The user has nine open pull requests in a connected repository, and opened one before the connection.** Each of the nine has an open task within one account refresh. If discovery decides that one needs nothing, that pull request still has a task.
+19. Discovery that answers "nothing needed" for an open pull request of the user still creates a queued task. The answer of discovery applies to the pull request of a different person, a comment on the user's pull request, and a closed pull request.
+20. A pull request with a different open task gets no second task. This includes a merge proposal with its web address.
+21. **The task for the user's open pull request finished, was skipped, or was closed by the cleanup of an earlier build.** On the next account refresh, the task asks the user to merge or close the pull request on GitHub, or to say what is left. The earlier result is the context. When the user merges or closes it on GitHub, the task closes.
+22. A task that the user closed stays closed, and the task of a merged pull request stays done. A pull request with no task goes back to discovery. A second refresh does not change the question that waits.
+23. An account refresh records each open pull request of the account one time.
 
 Excluded work:
 
-23. An exclusion stops the reads, the discovery and an old approval in its scope. It applies to child projects. (`tests/test_task_controls.py`)
-24. A task that the user closes while an agent works stays closed after source updates. An uncertain delivery stays available for reconciliation. (`tests/test_task_controls.py`)
+24. An exclusion stops the reads, the discovery and an old approval in its scope. It applies to child projects. (`tests/test_task_controls.py`)
+25. A task that the user closes while an agent works stays closed after source updates. An uncertain delivery stays available for reconciliation. (`tests/test_task_controls.py`)

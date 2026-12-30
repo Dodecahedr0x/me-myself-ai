@@ -131,10 +131,6 @@ The job saves the report as a build artifact for each run. The secret is availab
 7. `python3 -m evals --agent claude` runs each scenario that is not only for the mock agent. The exit code is not zero if a scenario fails.
 8. A release with a secret stops when a scenario fails. A release without a secret shows a warning.
 
-## Known failures
-
-With a real agent, `slack-status-reply` fails because the app has an error. The user writes a message, and a teammate asks a question in the same thread. Discovery then makes one task from each message, and the two tasks prepare a reply to the same question. In dry mode the user sees two proposals. When dry mode is off, the app can send two replies. The release job stops at this scenario until the app is corrected.
-
 ## Not implemented
 
 - Scenarios for the orchestrator. `tests/test_orchestrator.py` covers it with a mock Hermes.

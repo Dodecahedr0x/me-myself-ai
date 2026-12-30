@@ -68,6 +68,51 @@ class EngineTests(unittest.TestCase):
         )
         return task
 
+    def thread_message(self, key, minutes_ago, authored, **extra):
+        raw = dict(self.raw(key, self.now - minutes_ago * 60), authored=authored, context={"thread": "1.0"}, **extra)
+        self.engine.ingest(self.conn, raw)
+        return digest(self.conn["id"], key)
+
+    def discover_as(self, key, **answer):
+        found = dict(relevant=True, owned=False, kind="status", title="Reply with the date", reason="Asked", project="A",
+                     commitments=[], **answer)
+        with patch("engine.worker.run_agent", return_value=found):
+            self.engine.discover(key)
+
+    def test_one_question_in_a_thread_makes_one_task(self):
+        # The agent that reads the user's own message also sees the newer question in the thread.
+        mine, question = self.thread_message("1", 50, True), self.thread_message("2", 20, False)
+        self.discover_as(mine)
+        self.discover_as(question)
+        self.assertEqual([t["id"] for t in self.db.rows("tasks")], [question])
+        self.assertIn("newer message", next(r["detail"] for r in self.db.history()
+                                            if r["kind"] == "Discovery" and r["task"] == mine))
+
+    def test_a_promise_in_the_users_message_is_kept_when_someone_answers(self):
+        mine, _ = self.thread_message("1", 50, True), self.thread_message("2", 20, False)
+        self.discover_as(mine)
+        with patch("engine.worker.run_agent", return_value=dict(
+                relevant=True, owned=False, kind="status", title="Figures", reason="Promised", project="A",
+                commitments=[dict(title="Send the figures", due=self.now + 86400)])):
+            event = self.db.get("events", mine)
+            self.db.put("events", {**event, "state": "new"})
+            self.engine.discover(mine)
+        self.assertEqual([t["title"] for t in self.db.rows("tasks") if t["kind"] == "commitment"], ["Send the figures"])
+        self.assertIsNone(self.db.get("tasks", mine))
+
+    def test_the_users_message_can_make_a_task_when_no_other_message_needs_one(self):
+        mine = self.thread_message("1", 50, True)
+        self.discover_as(mine)
+        self.assertEqual(self.db.get("tasks", mine)["status"], "queued", "nobody answered")
+        thanks_thread = dict(context={"thread": "2.0"})
+        other = digest(self.conn["id"], "3")
+        self.engine.ingest(self.conn, dict(self.raw("3", self.now - 3000), authored=True, **thanks_thread))
+        self.engine.ingest(self.conn, dict(self.raw("4", self.now - 60), **thanks_thread))
+        thanks = self.db.get("events", digest(self.conn["id"], "4"))
+        self.db.put("events", {**thanks, "state": "ignored"})
+        self.discover_as(other)
+        self.assertIsNotNone(self.db.get("tasks", other), "the newer message needed nothing")
+
     def test_connection_history_groups_child_sources_and_keeps_accounts_separate(self):
         a = self.conn
         b = self.connection("B")

@@ -629,9 +629,9 @@ flowchart TD
     Serve -->|No| Stay[The item stays with the silent owner]
     Serve -->|Yes| Take[Write an owner record at epoch + 2]
     Take --> Kind{"What was the state of the task?"}
+    Kind -->|"Sending, or uncertain"| Unc[Mark it uncertain and keep the draft]
     Kind -->|"With a worktree, question"| Ask[Keep the question and run no agent]
     Kind -->|"With a worktree, other state"| Fresh[Queue it for a new worktree]
-    Kind -->|"No worktree, sending"| Unc[Mark it uncertain]
     Kind -->|"No worktree, working or reviewing"| Queue[Queue it again]
     Kind -->|"No worktree, review"| Hold[Keep the draft for approval by the user]
 ```
@@ -647,9 +647,10 @@ flowchart TD
 
 The state of a task after takeover depends on its worktree. The app cannot get a worktree that stayed on the silent instance.
 
+- **Task with an open send.** A `sending` or `uncertain` task is `uncertain` after takeover, with or without a worktree. It keeps its draft. The app does not send again until the user reconciles the task.
 - **Task with a worktree.** It starts again from a new worktree. The app queues the task and removes its draft. The reason on the task tells the user this.
 - **Task with a worktree that waits for an answer.** It keeps its question and does not run at takeover. It gets its new worktree after the user answers. An earlier version queued it again, and its agent asked the same question again. In 10 days of real use, this caused 355 of 721 repeated questions.
-- **Task without a worktree.** A `sending` task becomes `uncertain`. A task that an agent worked on or reviewed goes back to the queue. A task that waits for approval keeps its draft, but the user must approve the version before the app sends it.
+- **Task without a worktree.** A task that an agent worked on or reviewed goes back to the queue. A task that waits for approval keeps its draft, but the user must approve the version before the app sends it.
 
 The checkout of the new owner stays the checkout of the task, even when no project registers that folder. Thus the preparation does not ask where the checkout is.
 
@@ -659,7 +660,6 @@ A laptop that was offline also sees its VPS as silent, and it can take over the 
 
 - **Two active instances.** During a takeover, two instances can both reach the internet but not each other. Both can then work on the same item.
 - **Token refresh.** An instance that is not the owner can refresh an expired token during a send. If the provider rotates the refresh token, the login of the owner can become invalid until the new one syncs.
-- **A send with a worktree.** At takeover, a task in the `sending` state that also has a worktree goes back to the queue. It does not become `uncertain`. Its next proposal can repeat a write that the provider already got.
 
 ## Phase 2 status
 
@@ -792,7 +792,7 @@ Phase 3:
 17. Before the laptop sleeps, it hands its tasks and connections to the VPS (`CapacityTests`). A real sleep of a Mac is *(manual)*.
 18. A coding task that moves keeps its worktree edits (`WorktreeHandoffTests`).
 19. After an automatic takeover, the old instance stops when it connects again (`TakeoverTests`).
-20. After an automatic takeover, a `sending` task without a worktree is `uncertain`. The app sends nothing again before a reconciliation (`TakeoverTests`).
+20. After an automatic takeover, a task with an open send is `uncertain`, with or without a worktree. The app sends nothing again before a reconciliation (`TakeoverTests`, `WorktreeHandoffTests`).
 
 ## Not implemented
 

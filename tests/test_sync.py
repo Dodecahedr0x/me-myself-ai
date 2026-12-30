@@ -889,6 +889,25 @@ class WorktreeHandoffTests(GitBase):
         taken = self.vps.db.get("tasks", t["id"])
         self.assertEqual((taken["status"], taken["worktree"]), ("queued", ""))
 
+    def test_takeover_never_repeats_an_open_send_of_a_worktree_task(self):
+        # The provider may already have the write. Queueing the task again could publish it twice.
+        self.vps.action(dict(op="instance_checkout", path=str(self.vps_checkout)))
+        for status in ("sending", "uncertain"):
+            t, _ = self.coding_task()
+            with self.laptop.db.atomic():
+                self.laptop.db.put("tasks", {**self.laptop.db.get("tasks", t["id"]), "status": status, "question": "",
+                                             "operation": "publish branch", "draft": "The branch"})
+            with self.subTest(status):
+                self.laptop.record_origins()
+                self.link()
+                self.clock.advance(engine.TAKEOVER_SECONDS + 1)
+                self.assertGreaterEqual(self.vps.auto_takeover(), 1)
+                taken = self.vps.db.get("tasks", t["id"])
+                self.assertEqual((taken["status"], taken["draft"], taken["worktree"]), ("uncertain", "The branch", ""))
+                self.vps.action(dict(op="reconcile", id=t["id"], version=taken["version"], delivered=False))
+                self.assertEqual(self.vps.db.get("tasks", t["id"])["status"], "review", "only the user can send it again")
+            self.link()
+
     def test_coding_task_without_repository_stays(self):
         self.busy(self.laptop)
         t = self.queued(self.laptop, kind="coding")
