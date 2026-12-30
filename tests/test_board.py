@@ -130,6 +130,72 @@ class BacklogTests(Board):
         self.engine.action(dict(op="set_exclusion", scope="project", value="A", ignored=False))
         self.assertEqual(self.task(key)["status"], "backlog")
 
+    def switch(self, on):
+        self.engine.action(dict(op="set_exclusion", scope="project", value="A", ignored=not on))
+
+    def test_switching_a_project_off_and_on_returns_each_ticket_as_it_was(self):
+        choices = [dict(label="Friday", detail="")]
+        made = {
+            "review": dict(draft="It ships Friday.", account="me", destination="C1/1"),
+            "reviewing": dict(draft="It ships Friday.", review_outcome="review"),
+            "question": dict(question="Which day?", answer_choices=choices, question_context="Two dates."),
+            "failed": dict(result="The CLI exited."),
+        }
+        tasks = {s: self.engine.new_task(s, "A", status=s, reason="Because", **f) for s, f in made.items()}
+        busy = self.engine.new_task("busy", "A", status="working")
+        self.switch(False)
+        for t in [*tasks.values(), busy]:
+            paused = self.task(t["id"])
+            self.assertEqual((paused["status"], paused["draft"], paused["question"]), ("paused", "", ""))
+            self.assertNotIn("paused_state", self.engine.task_view(t["id"]))
+        with self.agents():
+            self.engine.process(busy["id"])
+            self.engine.check_work(tasks["reviewing"]["id"])
+        self.assertEqual(self.calls, [])
+        self.engine.action(dict(op="set_priority", id=tasks["question"]["id"], priority="high"))
+        self.switch(True)
+        for status, fields in made.items():
+            t = self.task(tasks[status]["id"])
+            self.assertEqual({k: t.get(k) for k in ("status", "reason", *fields)},
+                             dict(status=status, reason="Because", **fields))
+            self.assertGreater(t["version"], tasks[status]["version"])
+            self.assertNotIn("paused_state", t)
+        self.assertEqual(self.task(busy["id"])["status"], "queued")
+        with self.assertRaises(ValueError):
+            self.engine.action(dict(op="approve", id=tasks["review"]["id"], version=tasks["review"]["version"]))
+
+    def test_a_proposal_only_the_user_may_send_stays_that_way_after_a_pause(self):
+        t = self.engine.new_task("Reply", "A", status="review", kind="reply", draft="Friday.", account="me",
+                                 destination="C1/1", unreviewed_version=1)
+        self.assertEqual(t["version"], 1)
+        self.engine.action(dict(op="settings", dry=False))
+        self.engine.action(dict(op="rule", project="A", kind="reply", mode="auto"))
+        self.assertFalse(self.engine.auto(self.task(t["id"])))
+        self.switch(False)
+        self.engine.action(dict(op="set_priority", id=t["id"], priority="high"))
+        self.switch(True)
+        t = self.task(t["id"])
+        self.assertEqual((t["status"], t["unreviewed_version"]), ("review", t["version"]))
+        self.assertFalse(self.engine.auto(t))
+
+    def test_activity_during_a_pause_retires_the_kept_draft(self):
+        def ready(key):
+            ident = self.ingest(key, context={"thread": key})
+            t = self.task(ident)
+            t.update(project="A", status="review", draft="It ships Friday.")
+            self.engine.save(t, "")
+            event = self.db.get("events", ident)
+            self.db.put("events", {**event, "project": "A", "state": "handled"})
+            return ident
+        edited, answered, quiet = ready("1"), ready("2"), ready("3")
+        self.switch(False)
+        self.ingest("1", "Is it Monday now?", context={"thread": "1"})
+        self.ingest("2b", "We moved it to Monday.", context={"thread": "2"}, destination="C1/1.2")
+        self.switch(True)
+        self.assertEqual([(self.task(k)["status"], self.task(k)["draft"]) for k in (edited, answered, quiet)],
+                         [("queued", ""), ("queued", ""), ("review", "It ships Friday.")])
+        self.assertEqual(self.task(edited)["body"], "Is it Monday now?")
+
     def test_disconnecting_an_account_clears_its_backlog(self):
         key = self.ingest()
         with patch("engine.connectors.delete_secret"):

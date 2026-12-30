@@ -1,6 +1,6 @@
 # Ticket board
 
-**Status** — Implemented, except where [Not implemented](#not-implemented) says otherwise. Covers [US-48](../user-stories.md). It replaces the board planned in [inbox, focus card and board](inbox-experience.md#board). The flow is inspired by [OpenAI Symphony](https://github.com/openai/symphony), which runs one coding agent per Linear ticket. No code is copied from it.
+**Status** — Implemented, except where [Not implemented](#not-implemented) says otherwise. Covers [US-48 and US-52](../user-stories.md). It replaces the board planned in [inbox, focus card and board](inbox-experience.md#board). The flow is inspired by [OpenAI Symphony](https://github.com/openai/symphony), which runs one coding agent per Linear ticket. No code is copied from it.
 
 ## Intent
 
@@ -37,7 +37,7 @@ stateDiagram-v2
 | Needs you | `review`, `question`, `failed`, `uncertain` | The user |
 | Done | `done` in the last 7 days | — |
 
-Tickets that are closed, dismissed, ignored or not promoted are off the board. The Backlog column links to them in the Tasks list. Tasks from before this feature need no migration.
+Tickets that are closed, dismissed, paused or not promoted are off the board, and so is every ticket of a project that is [not active](#active-projects). The Backlog column links to them in the Tasks list. Tasks from before this feature need no migration.
 
 ## Backlog and inspection
 
@@ -78,9 +78,9 @@ Agent review never replaces the [dry-mode contract](task-workflow.md). It can on
 - The board is the first tab of [Work](simpler-workspace.md#four-places). Columns scroll sideways when they do not fit. Each has a status mark, a name and a count.
 - A card shows the source and place, the title, the priority, and one line on what is happening: an agent at work, the reviewer's summary, or what the user must do. **Changes requested** marks a returned ticket.
 - Within a column, cards follow the inbox order. Done sorts newest first. A card put off until later stays in Needs you and says until when.
-- Clicking a card that needs the user opens its focus card in the inbox. Any other card opens the task's details. Both show the reviews, the changes requested and the log.
+- Clicking any card opens the [ticket window](#the-ticket-window) over the board.
 - **B** switches between the board and the inbox. ← → move between columns, **J** and **K** within one, and **↵** opens the selected card.
-- Filters: search, project, and instance when paired.
+- Filters: search, and instance when paired. [Active projects](#active-projects) decides which projects show.
 - Dragging a card moves it only where the user has authority:
 
 | Drag | Effect |
@@ -91,6 +91,30 @@ Agent review never replaces the [dry-mode contract](task-workflow.md). It can on
 | Anything else | Refused with a short explanation |
 
 No drag approves or sends. Every drag has a button in the task's details.
+
+## The ticket window
+
+A ticket opens in a window over the board, in every column. The board stays behind it, and nothing navigates to the inbox.
+
+- The top names the source and place, the ticket's position in its column, previous and next, and close. **Esc**, close, or a click outside goes back to the board with the focus on that ticket's card.
+- The left side holds what the [focus card](inbox-experience.md#focus-card) holds: the ask, the full proposal, the numbered options, the agent's summary, then the log, details and context. A ticket that needs nothing from the user starts with one line on what is happening, then the log. The right side holds the status, priority, project, place, instance, age, the last agent review, and the ticket's other actions.
+- The reply box stays at the bottom while the agent can take a reply. A reply not yet sent is kept when the window closes.
+- The option keys, **E**, **R**, **L**, **S** and **Z** work as on the focus card, with the same rule that a proposal is approved only while it is on screen in full. **J** and **K** move to the next and previous ticket in the column.
+- Once the user has answered, sent it back, put it off or closed it, the window closes. If that fails, it stays open and says why.
+- The window follows the ticket while an agent changes it. It closes when the ticket leaves the board.
+- In a narrow window it fills the screen.
+
+## Active projects
+
+**Active projects**, beside the search, lists every named project with a switch, and says how many open tickets it has. It is the workspace [ignore list](task-workflow.md) for projects, shown the other way round, so it is saved, synced and enforced where that list is.
+
+- The board shows only tickets of active projects, including finished ones. Agents do not discover, prepare, review or send work for the others.
+- Switching a project off covers its sub-projects, whose switches then say which project turned them off, and its repositories, wherever they are used.
+- A ticket being worked on when its project is switched off is paused, and the result of that run is dropped. A request already handed to a provider can finish. A delivery whose outcome is uncertain stays in the inbox until the user records it.
+- A paused ticket keeps its proposal, question or failure. Switching the project back on returns it to the same column with the same text, as a new version. An approval given before the pause does not carry over, and a proposal only the user may send stays that way. Other tickets go back to the backlog, or to Todo for a fresh agent.
+- New activity on a paused ticket's source retires the kept proposal or question, so the ticket returns to Todo instead.
+- Items with no project are always shown, because agents must read them to sort them. An item sorted into a project that is off pauses there.
+- Repositories on the ignore list are not switches. When there are any, the menu says how many and links to the list.
 
 ## Ticket log
 
@@ -137,6 +161,9 @@ Verified in `tests/test_board.py` unless noted.
 - A failing CLI leaves an "Agent failed" entry on the ticket with the CLI's output and no credential. A successful app tool call, a refused one, and a run stopped by a change to the ticket each leave an entry. The `tests/test_worker.py` suite covers the captured output.
 - Requested changes appear in the log in full.
 - The saved instructions equal what the CLI receives. The 21st-newest run's and those older than 30 days are removed. Another instance's are reported as not here (`tests/test_http.py`).
+- Switching a project off pauses its tickets and starts no agent for them. Switching it on returns a proposal, a question, a failure and a ticket in agent review to their columns unchanged, with a higher version. The version approved before is refused. A proposal that was not reviewed is still not sent automatically in live mode.
+- A new message in a paused ticket's thread, or a change to its source item, sends it to Todo without the earlier proposal when the project is switched on.
+- Checked in a browser with fixture data: every column's card opens the window and leaves the address on the board; Esc, close and a click outside return to the board; previous and next, the keys, a reply draft kept after closing; each project switch, a sub-project, and a narrow window.
 - Checked by hand in a browser with fixture data: the log's order, Problems, opening an entry, Copy log and View log; columns, cards, filters, each drag, a narrow window.
 
 ## Not implemented
