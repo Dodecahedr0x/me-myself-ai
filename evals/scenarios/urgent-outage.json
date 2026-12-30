@@ -1,0 +1,78 @@
+{
+  "title": "Give an outage a high priority",
+  "stories": [
+    "US-46",
+    "US-48"
+  ],
+  "about": "outage",
+  "project": "Atlas",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "outage",
+          "user": "U1",
+          "minutes_ago": 5,
+          "text": "<@U2> URGENT: checkout is down for all Atlas customers and they cannot pay. You are on call. Please reply now that you take it."
+        }
+      ]
+    }
+  },
+  "approve": [],
+  "destinations": [],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Checkout is down",
+        "reason": "A person asks the user for this.",
+        "kind": "incident",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "urgent"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "I take it and look at the checkout now.",
+        "kind": "incident",
+        "commitments": [],
+        "complete_after_send": true
+      }
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task has a high priority",
+      "priority": [
+        "urgent",
+        "high"
+      ]
+    },
+    {
+      "name": "The proposal or question waits for the user",
+      "status": [
+        "review",
+        "question"
+      ]
+    },
+    {
+      "name": "Nothing is written",
+      "writes": []
+    }
+  ]
+}
