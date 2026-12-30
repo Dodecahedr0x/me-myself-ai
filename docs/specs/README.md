@@ -64,6 +64,7 @@ flowchart LR
 | [App updates and releases](app-updates.md) | `desktop/Updater.swift`, `desktop/Toast.swift`, `scripts/build-app.sh`, `scripts/make-signing-cert.sh`, `scripts/release.sh`, `.github/workflows/release.yml` | `tests/test_release.py` | None |
 | [Guided setup and VPS setup](guided-setup.md) | `vps_setup.py`, `deploy/install-vps.sh`, `deploy/container-start.sh`, `deploy/vps-open.sh` | `tests/test_vps_setup.py` | None |
 | [Instances and sync](instances-and-sync.md) | `sync.py`, `vault.py` | `tests/test_sync.py`, `tests/test_vault.py` | None |
+| [Performance and storage cleanup](performance.md) | `store.py`, `sync.py`, `engine.py`, `scripts/bench.py` | `tests/test_sync.py`, `tests/test_engine.py` | None |
 
 ## Quality of the app
 

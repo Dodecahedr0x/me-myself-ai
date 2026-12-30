@@ -1,7 +1,9 @@
 """Transactional local storage for the desktop service."""
 
+import collections
 import contextlib
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -19,6 +21,8 @@ class Store:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = threading.RLock()
+        # Counts writes per bucket, so readers can tell that nothing changed. See `revision`.
+        self.writes = collections.Counter()
         # Set by sync.Sync: journals writes to synced data once the instance has a peer.
         self.observer = None
         self.conn = sqlite3.connect(
@@ -33,6 +37,11 @@ class Store:
         )
         self.conn.execute("CREATE TABLE IF NOT EXISTS prompts (id TEXT PRIMARY KEY, task TEXT, at REAL, data BLOB)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS prompts_task ON prompts(task, at)")
+
+        # Every ownership check looks up an item's handoffs. See docs/specs/performance.md.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS handoffs_item ON records(json_extract(data,'$.item')) WHERE bucket='handoffs'"
+        )
 
         with self.atomic():
             columns = {row[1] for row in self.conn.execute("PRAGMA table_info(activity)")}
@@ -52,7 +61,26 @@ class Store:
             except BaseException:
                 if outer:
                     self.conn.rollback()
+                    self.writes[""] += 1  # whatever was read inside the transaction is void
                 raise
+
+    def revision(self, bucket):
+        """Changes whenever a row in the bucket may have changed."""
+        return self.writes[""], self.writes[bucket]
+
+    def shrink(self, least=20_000_000):
+        """Give freed space back to the disk once it is a quarter of the file. Everything waits meanwhile.
+        Returns the bytes given back. See docs/specs/performance.md#storage-cleanup."""
+        with self.lock:
+            pages, free, size = (self.conn.execute("PRAGMA " + name).fetchone()[0]
+                                 for name in ("page_count", "freelist_count", "page_size"))
+            # VACUUM writes a full copy to the log and then to the file.
+            if self.conn.in_transaction or free * size < least or free * 4 < pages \
+                    or shutil.disk_usage(self.root).free < 3 * (pages - free) * size:
+                return 0
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            return (pages - self.conn.execute("PRAGMA page_count").fetchone()[0]) * size
 
     def get(self, bucket, key):
         with self.lock:
@@ -72,6 +100,7 @@ class Store:
 
     def put(self, bucket, row):
         with self.atomic():
+            self.writes[bucket] += 1
             old = self.get(bucket, row["id"]) if self.observer else None
             self.conn.execute(
                 "INSERT INTO records VALUES (?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET data=excluded.data",
@@ -82,6 +111,7 @@ class Store:
 
     def delete(self, bucket, key):
         with self.atomic():
+            self.writes[bucket] += 1
             old = self.get(bucket, key) if self.observer else None
             self.conn.execute("DELETE FROM records WHERE bucket=? AND id=?", (bucket, key))
             if self.observer and old is not None:

@@ -148,6 +148,8 @@ class Engine:
         self.dispatch_lock = threading.RLock()
         self.absence = None
         self.recent_offers = {}
+        self.unchanged = {}
+        self.next_cleanup = clock() + 120
         self.origin_cache = {}
         self.next_github_share = 0
         self.clone_lock = threading.Lock()
@@ -304,6 +306,10 @@ class Engine:
     def resume_repository_questions(self):
         origins = {}
         for task in self.db.rows("tasks"):
+            # Each instance has its own folders. If both worded the question, their edits would undo each
+            # other through sync without end. See "Checkouts by origin" in instances-and-sync.md.
+            if not self.owns("task:" + task["id"]):
+                continue
             error = task.get("result", "")
             git_blocked = task["status"] == "failed" and not task.get("draft") and (
                 error.startswith("Git cannot access ") and "folder permissions" in error
@@ -638,6 +644,25 @@ class Engine:
         with self.db.lock:
             found = self.db.dashboard_tasks(str(task_id))
             return self.dashboard_task(found[0]) if found else None
+
+    def rows_unless_changed(self, bucket):
+        """The bucket's rows, parsed again only after a write. The rows are shared: change one only to save it,
+        which voids this copy. See docs/specs/performance.md."""
+        with self.db.lock:
+            revision = self.db.revision(bucket)
+            if self.unchanged.get(bucket, (None,))[0] != revision:
+                self.unchanged[bucket] = (revision, self.db.rows(bucket))
+            return self.unchanged[bucket][1]
+
+    def clean_storage(self, _=None):
+        """Daily: drop replaced sync history and give the space back. See docs/specs/performance.md#storage-cleanup."""
+        repeated = self.instances.drop_repeats()
+        if repeated:
+            self.db.log("Activity cleaned", f"Removed {repeated:,} repeated checkout questions.")
+        removed = self.instances.compact()
+        freed = 0 if self.stop.is_set() else self.db.shrink()
+        if freed:
+            self.db.log("Storage cleaned", f"Removed {removed:,} replaced sync entries and freed {freed / 1e6:,.0f} MB.")
 
     def state(self):
         with self.db.lock:
@@ -1626,9 +1651,9 @@ class Engine:
         purpose = self.orchestrator.due(now) if self.owns(instances.ORCHESTRATOR) else None
         if purpose:
             submit("orchestrator", self.orchestrator.run, purpose, self.sync_pool)
-        events = self.db.rows("events")
+        events = self.rows_unless_changed("events")
         self.close_finished_sources(events)
-        tasks = self.db.rows("tasks")
+        tasks = self.rows_unless_changed("tasks")
         probe_due = now >= self.next_repository_probe and any(
             t["status"] == "question" and (t.get("checkout_inaccessible") or t.get("repository_question")) for t in tasks)
         if (self.repository_recheck.is_set() or probe_due) and "repository-checks" not in self.jobs:
@@ -1636,6 +1661,9 @@ class Engine:
             self.next_repository_probe = now + 60
             self.jobs["repository-checks"] = self.pool.submit(self.resume_repository_questions)
         self.context.due()
+        if now >= self.next_cleanup:
+            self.next_cleanup = now + 86400
+            submit("storage-cleanup", self.clean_storage, None, self.sync_pool)
         if self.suggestions.next_scan <= now:
             submit("activity-suggestions", self.suggestions.run, None, self.pool)
         owned = set()
@@ -1663,6 +1691,8 @@ class Engine:
         # Agent reviews first, since they finish started work. Then the user's order decides who starts when there
         # are more tasks than slots. See ticket-board.md#priority and inbox-experience.md.
         for t in sorted(tasks, key=lambda t: (t["status"] != "reviewing", *inbox.importance(t, ranks, now))):
+            if t["status"] not in {"question", "queued", "scheduled", "reviewing", "review"}:
+                continue
             # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
             if not self.owns("task:" + t["id"]):
                 continue
@@ -1722,7 +1752,7 @@ class Engine:
         finished = {d: r for d, r in latest.items() if (r.get("context") or {}).get("state") == "closed"}
         if not finished:
             return
-        tasks = self.db.rows("tasks")
+        tasks = self.rows_unless_changed("tasks")
         by_id = {t["id"]: t for t in tasks}
 
         def destination(t):

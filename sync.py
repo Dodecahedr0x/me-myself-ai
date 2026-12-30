@@ -180,7 +180,7 @@ class Sync:
                 db.put("local", me)
         self.id = me["instance"]
         self.clock = Clock(self.id, now)
-        last = c.execute("SELECT max(hlc) FROM changes").fetchone()[0]
+        last = max((hlc for _, hlc in self.last_entries()), default=None)
         if last:
             self.clock.observe(last)
         self.key_path = self.cert_path = None
@@ -193,6 +193,19 @@ class Sync:
             for p in db.rows("peers"):
                 if not p.get("trusted") and not p.get("removed"):
                     db.put("peers", {**p, "trusted": True, "state": "paired"})
+
+    def last_entries(self):
+        """(seq, clock) of each origin's last log entry. An origin's clock only rises, so these hold the highest
+        clock in the log. Steps from origin to origin through the unique index, not over the whole log."""
+        found, origin = [], ""
+        while True:
+            row = self.db.conn.execute(
+                "SELECT origin,seq,hlc FROM changes WHERE origin=(SELECT min(origin) FROM changes WHERE origin>?)"
+                " ORDER BY origin_seq DESC LIMIT 1", (origin,)).fetchone()
+            if not row:
+                return found
+            origin = row[0]
+            found.append(row[1:])
 
     # Local identity and peers
 
@@ -516,6 +529,70 @@ class Sync:
         cols = ("seq", "origin", "origin_seq", "hlc", "bucket", "id", "field", "value", "epoch")
         return [dict(zip(cols, r)) for r in rows]
 
+    # A log entry that can no longer change any instance's data. `clocks` names the entry that won each field.
+    # Activity, logins and owners never match: applying one of those a second time is not harmless. A record's
+    # first entry ("*") stays while the record exists, so a new peer never sees it half built.
+    SUPERSEDED = """substr(bucket,1,1)!='@' AND bucket!='owners' AND (
+        (field!='*' AND EXISTS (SELECT 1 FROM clocks c WHERE c.bucket=changes.bucket AND c.id=changes.id
+                                AND c.field=changes.field AND c.hlc>changes.hlc))
+        OR (EXISTS (SELECT 1 FROM clocks c WHERE c.bucket=changes.bucket AND c.id=changes.id
+                    AND c.field='' AND c.hlc>changes.hlc)
+            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.bucket=changes.bucket AND r.id=changes.id)))"""
+
+    def compact(self, step=5000, pause=0.005):
+        """Drop log entries that a later one replaced, and worktree bundles of answered handoffs. Works in short
+        steps so other work continues. Returns the number of entries. See docs/specs/performance.md#storage-cleanup."""
+        with self.db.atomic():
+            for (key,) in self.db.conn.execute(
+                "SELECT b.id FROM records b JOIN records h ON h.bucket='handoffs' AND h.id=b.id"
+                " WHERE b.bucket='bundles' AND coalesce(json_extract(h.data,'$.answer'),'')!=''").fetchall():
+                self.db.delete("bundles", key)
+            # New entries take the number after the last one, per instance and per origin, so the last ones stay.
+            keep = [seq for seq, _ in self.last_entries()]
+            head = self.head()
+        removed = 0
+        for low in range(0, head, step):
+            if self.stop.is_set():
+                break
+            with self.db.atomic():
+                removed += self.db.conn.execute(
+                    f"DELETE FROM changes WHERE seq>? AND seq<=? AND seq<? AND seq NOT IN ({','.join('?' * len(keep))})"
+                    f" AND {self.SUPERSEDED}", (low, low + step, head, *keep)).rowcount
+            time.sleep(pause)
+        return removed
+
+    # What two instances logged each minute while they reworded each other's checkout question.
+    LOOP = ("question", "Waiting for a checkout")
+
+    def drop_repeats(self, step=5000, pause=0.005):
+        """Remove the activity that the checkout question loop left: an entry that says the same as the entry
+        before it for its task. Returns the number of activity rows. See docs/specs/performance.md#repeated-questions."""
+        def repeats(rows):
+            last, found, seq = {}, [], 0
+            for seq, task, *text in rows:
+                if tuple(text) == self.LOOP and last.get(task) == self.LOOP:
+                    found.append(seq)
+                last[task] = tuple(text)
+            # The next row takes the number after the last one, so the last one stays.
+            return [(n,) for n in found if n != seq]
+
+        with self.db.reader() as conn:  # long reads, so not under the writers' lock
+            shown = repeats(conn.execute("SELECT seq,task,kind,detail FROM activity ORDER BY seq"))
+            logged = repeats(conn.execute(
+                "SELECT seq,json_extract(value,'$.task'),json_extract(value,'$.kind'),json_extract(value,'$.detail')"
+                " FROM changes WHERE bucket='@activity' ORDER BY seq")) if shown else []
+        # A log entry becomes an empty one that every version ignores. Its number stays, so a peer that still
+        # has the original cannot deliver it again.
+        for sql, rows in (("UPDATE changes SET bucket='local',id='',value='null' WHERE seq=?", logged),
+                          ("DELETE FROM activity WHERE seq=?", shown)):
+            for at in range(0, len(rows), step):
+                if self.stop.is_set():
+                    return 0
+                with self.db.atomic():
+                    self.db.conn.executemany(sql, rows[at:at + step])
+                time.sleep(pause)
+        return len(shown)
+
     def head(self):
         return self.db.conn.execute("SELECT coalesce(max(seq),0) FROM changes").fetchone()[0]
 
@@ -579,6 +656,8 @@ class Sync:
         if field == "*":
             fields = {name: v for name, v in value.items()
                       if name != "id" and self._newer(bucket, key, name, ch["hlc"])}
+            if not fields and set(value) - {"id"}:
+                return  # all older than what is here, or than the record's deletion
             row = dict(self.db.get(bucket, key) or {"id": key})
             row.update(fields)
             self.db.put(bucket, row)
@@ -600,10 +679,11 @@ class Sync:
         self.db.put(bucket, row)
 
     def _newer(self, bucket, key, field, hlc):
-        """Last writer wins per field. Records the clock when the change wins."""
-        clock = self.db.conn.execute("SELECT hlc FROM clocks WHERE bucket=? AND id=? AND field=?",
-                                     (bucket, key, field)).fetchone()
-        if clock and clock[0] >= hlc:
+        """Last writer wins per field, and a deletion wins over everything before it. Records the clock when
+        the change wins."""
+        clock = self.db.conn.execute("SELECT max(hlc) FROM clocks WHERE bucket=? AND id=? AND field IN (?,'')",
+                                     (bucket, key, field)).fetchone()[0]
+        if clock and clock >= hlc:
             return False
         self.db.conn.execute("INSERT INTO clocks VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET hlc=excluded.hlc",
                              (bucket, key, field, hlc))

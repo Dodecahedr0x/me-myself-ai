@@ -134,7 +134,7 @@ A removed instance keeps the logins that it already had. The app cannot erase th
 | Identity, peers and added checkouts of the instance | No | They stay on their instance. |
 | Settings for the AI CLI, the orchestrator subscription, the slots and the preference | No | Each instance has its own values. |
 
-Sync uses an append-only log of changes on each instance. Hybrid logical clocks give the order of the changes. The instances exchange their logs through the paired channel, and each instance applies the changes that it did not see before.
+Sync uses an append-only log of changes on each instance. Hybrid logical clocks give the order of the changes. The instances exchange their logs through the paired channel, and each instance applies the changes that it did not see before. A daily [storage cleanup](performance.md#storage-cleanup) deletes the entries that a later entry replaced.
 
 The data stays in the data directory of each instance. Put that directory on an encrypted disk. The [VPS guide](../vps.md) also tells the user this.
 
@@ -568,6 +568,7 @@ The instance that registers a project folder records three values in the synced 
 All other instances treat that path as a name on another machine:
 
 - They never run Git on the path, and they never ask for access to it.
+- Only the owner of a task looks for its checkout and asks the user for one. See [checkout questions](performance.md#checkout-questions).
 - When they prepare a task, they use their own checkout of the same origin. If they have none, they clone the remote into `checkouts/` in their data directory.
 - A simple lookup never clones.
 - If a clone fails, the app logs it and ignores the folder for that task.

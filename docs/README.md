@@ -123,6 +123,7 @@ The first project for this workflow is MeMyselfAI itself. Tasks can test the app
 - [Task agents and completion](specs/task-execution.md) defines isolation, follow-ups, and the evidence needed to close bugs and emails.
 - [Decision rules, writing style, and trust](specs/delegation-and-style.md) defines when agents may act, how they learn the user's voice, and how the user decides to leave dry mode.
 - [Reviewing activity and learning from missed work](specs/activity-and-improvement.md) shows how an in-app report triggers recovery and improves future discovery using Markdown skills.
+- [Performance and storage cleanup](specs/performance.md) keeps an idle app cheap and its database small, and gives the benchmark that measures it.
 - [Updating the app from GitHub releases](specs/app-updates.md) keeps a copy installed in Applications current without reinstalling it.
 - [Fixture checks on pull requests](specs/ci-fixture-checks.md) runs the Python and Node fixture suites on every pull request and push to main.
 - [Evaluations](specs/evaluations.md) run full tasks against mock sources, with a mock agent on every pull request, and with your local Claude and Codex subscriptions before a release.

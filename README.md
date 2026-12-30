@@ -67,6 +67,8 @@ To ship a preconfigured build, put an `oauth-clients.json` file at the repositor
 
 Run the fixture suites with `python3 -m unittest discover -s tests -v` and `node --test tests/test_google_identity.cjs`. Pull requests and pushes to `main` run the same commands on macOS and Linux runners. [CI spec](docs/specs/ci-fixture-checks.md) The tests use temporary workspaces and simulated provider deliveries.
 
+Run `python3 scripts/bench.py` to measure the service on a large synthetic workspace. It takes less than one minute. [Performance spec](docs/specs/performance.md)
+
 Run `python3 -m evals` to do full tasks against mock Slack, mail and GitHub with the Claude Code and Codex subscriptions you are signed in to on this computer. API keys in your shell are ignored. Add `--agent mock` for a run of a few seconds without an AI provider. [Evaluations spec](docs/specs/evaluations.md)
 
 Use `./scripts/run-local.sh --data /path/to/test-workspace` for a separate workspace.
