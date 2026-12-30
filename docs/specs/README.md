@@ -61,7 +61,7 @@ flowchart LR
 | Feature | Code | Tests | Evaluations |
 | --- | --- | --- | --- |
 | [Desktop runtime](desktop-runtime.md) | `server.py`, `desktop/main.swift`, `desktop/launch_service.py`, `scripts/build-app.sh`, `scripts/bundle-google-runtime.sh`, `scripts/run-local.sh` | `tests/test_launch_service.py`, `tests/test_worker_stop.py`, `tests/test_http.py` | None |
-| [App updates and releases](app-updates.md) | `desktop/Updater.swift`, `desktop/Toast.swift`, `scripts/build-app.sh`, `scripts/make-signing-cert.sh`, `.github/workflows/release.yml` | None | None |
+| [App updates and releases](app-updates.md) | `desktop/Updater.swift`, `desktop/Toast.swift`, `scripts/build-app.sh`, `scripts/make-signing-cert.sh`, `scripts/release.sh`, `.github/workflows/release.yml` | `tests/test_release.py` | None |
 | [Guided setup and VPS setup](guided-setup.md) | `vps_setup.py`, `deploy/install-vps.sh`, `deploy/container-start.sh`, `deploy/vps-open.sh` | `tests/test_vps_setup.py` | None |
 | [Instances and sync](instances-and-sync.md) | `sync.py`, `vault.py` | `tests/test_sync.py`, `tests/test_vault.py` | None |
 
@@ -71,6 +71,6 @@ flowchart LR
 | --- | --- | --- | --- |
 | [Tests and improvement of the app](self-improvement.md) | `selfcheck.py` | `tests/test_bug_integration.py` | None |
 | [Fixture checks](ci-fixture-checks.md) | `.github/workflows/tests.yml`, `scripts/check_specs.py` | `tests/test_specs.py` | None |
-| [Evaluations](evaluations.md) | `evals/__init__.py`, `evals/__main__.py`, `evals/runner.py`, `evals/sources.py`, `evals/mock_agent.py` | `tests/test_evals.py` | All scenarios |
+| [Evaluations](evaluations.md) | `evals/__init__.py`, `evals/__main__.py`, `evals/runner.py`, `evals/sources.py`, `evals/mock_agent.py`, `scripts/release.sh` | `tests/test_evals.py`, `tests/test_release.py` | All scenarios |
 
-App updates have no automatic test. The [acceptance criteria](app-updates.md#acceptance-criteria) tell you which items need a check by hand.
+The updater of the installed app has no automatic test. The [acceptance criteria](app-updates.md#acceptance-criteria) tell you which items need a check by hand.

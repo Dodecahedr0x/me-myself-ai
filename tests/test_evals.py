@@ -1,7 +1,9 @@
 """The evaluation suite with the mock agent. See docs/specs/evaluations.md."""
 
 import copy
+import os
 import unittest
+from unittest.mock import patch
 
 import evals
 from evals import runner
@@ -69,6 +71,32 @@ class Grading(unittest.TestCase):
                 result = runner.attempts(dict(name="x"), agent, lambda s, a: calls.append(a) or outcome(kind))
                 self.assertEqual((len(calls), result["attempts"]), (expected, expected))
                 self.assertEqual(result.get("first_failure"), "quality: c" if expected == 2 else None)
+
+    def test_a_real_agent_gets_no_api_key(self):
+        keys = dict.fromkeys(("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"), "secret")
+        with patch.dict(os.environ, {**keys, "HOME": "/home/me"}):
+            env = runner.environment("claude", "/tmp/eval")
+        self.assertEqual(set(keys) & set(env), set())
+        self.assertEqual(env["HOME"], "/home/me", "the subscription sign-in is in the home folder")
+
+    def test_only_a_subscription_sign_in_is_accepted(self):
+        claude, codex = '{"loggedIn": true, "subscriptionType": %s}', "Logged in using %s"
+        cases = [("claude", claude % '"max"', True), ("claude", claude % "null", False), ("claude", '{"loggedIn": false}', False),
+                 ("claude", "broken", False), ("codex", codex % "ChatGPT", True), ("codex", codex % "an API key", False)]
+        for agent, output, expected in cases:
+            with self.subTest(agent=agent, output=output), patch("evals.agents.executable", return_value="/bin/" + agent), \
+                    patch("evals.agents._run", return_value=(0, output, "")):
+                self.assertEqual(not evals.sign_in_problem(agent), expected)
+        with patch("evals.agents.executable", return_value=None):
+            self.assertIn("not installed", evals.sign_in_problem("codex"))
+
+    def test_no_scenario_runs_without_the_sign_in(self):
+        from evals.__main__ import main
+
+        with patch("evals.sign_in_problem", side_effect=lambda agent: "Sign in." if agent == "codex" else ""), \
+                patch("evals.run_all") as run, patch("builtins.print"):
+            self.assertEqual(main([]), 1)
+        run.assert_not_called()
 
     def test_mock_only_scenarios_are_skipped_with_a_real_agent(self):
         scenario = named("uncertain-delivery")

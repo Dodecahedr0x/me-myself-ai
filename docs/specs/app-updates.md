@@ -10,7 +10,8 @@ The new versions are GitHub releases of this repository. The installed app finds
 
 ```mermaid
 flowchart TD
-    Tag["Push a version tag"] --> Build["The release workflow builds and signs two apps"]
+    Release["The maintainer runs scripts/release.sh"] --> Tag["Push a version tag with the evaluation results"]
+    Tag --> Build["The release workflow builds and signs two apps"]
     Build --> Release["GitHub release with zips and hashes"]
     Release --> Check["An installed copy reads the latest release"]
     Check --> Newer{"Newer version, with an asset for this Mac?"}
@@ -26,12 +27,12 @@ flowchart TD
 
 ## Publishing a release
 
-A push of a tag with the name `v<major>.<minor>[.<patch>]` starts `.github/workflows/release.yml`.
+A push of a tag with the name `v<major>.<minor>[.<patch>]` starts `.github/workflows/release.yml`. The maintainer makes the tag with `scripts/release.sh v<version>`, which first runs the [evaluations](evaluations.md#on-releases) with Claude and Codex. The workflow refuses a tag without their results.
 
 1. The workflow builds the app on an Apple silicon macOS runner and on an Intel macOS runner. `MEMYSELFAI_VERSION` contains the tag without its `v`.
 2. The build script writes that version into `CFBundleShortVersionString` and `CFBundleVersion`.
 3. The workflow uses `ditto` to put each build into a zip file, `MeMyselfAI-macos-arm64.zip` or `MeMyselfAI-macos-x86_64.zip`. It makes a `.sha256` file for each zip.
-4. After the builds and the [evaluations](evaluations.md) are successful, one job makes the GitHub release for the tag, with all four files.
+4. After the builds are successful, one job makes the GitHub release for the tag, with all four files.
 
 If the repository secret `OAUTH_CLIENTS_JSON` contains a value, the workflow writes it to `oauth-clients.json` before the build. Thus the release is a preconfigured build. Without the secret, the release has no bundled sign-in clients.
 
