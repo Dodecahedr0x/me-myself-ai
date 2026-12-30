@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import app_mcp
 import connectors
@@ -133,7 +133,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, json.dumps(s.engine.setup_state(refresh), ensure_ascii=False).encode())
             if path not in {"/api/state", "/api/connectors"}:
                 return self.output(404)
-            data = s.engine.state() if path == "/api/state" else SCHEMAS
+            if path == "/api/state":
+                query = parse_qs(urlsplit(self.path).query)
+                since = query.get("since", ["0"])[0]
+                if not since.isascii() or not since.isdigit() or len(since) > 15:
+                    return self.output(400, b'{"error":"Invalid activity position."}')
+                data = s.engine.state(int(since), query.get("tasks", [""])[0])
+            else:
+                data = SCHEMAS
             return self.output(200, json.dumps(data, ensure_ascii=False).encode())
         name = path.lstrip("/") or "index.html"
         if "/" in name or name.startswith(".") or not (UI / name).is_file():

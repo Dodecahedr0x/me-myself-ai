@@ -164,7 +164,7 @@ class Sync:
                 db.put("local", me)
         self.id = me["instance"]
         self.clock = Clock(self.id, now)
-        last = c.execute("SELECT max(hlc) FROM changes").fetchone()[0]
+        last = self.newest_hlc()
         if last:
             self.clock.observe(last)
         self.key_path = self.cert_path = None
@@ -177,6 +177,18 @@ class Sync:
             for p in db.rows("peers"):
                 if not p.get("trusted") and not p.get("removed"):
                     db.put("peers", {**p, "trusted": True, "state": "paired"})
+
+    def newest_hlc(self):
+        """The highest clock in the log. An origin's clock only rises, so its last entry holds its highest, and
+        stepping from origin to origin through the unique index reads one entry each instead of the whole log."""
+        best, origin = None, ""
+        while True:
+            row = self.db.conn.execute(
+                "SELECT origin,hlc FROM changes WHERE origin=(SELECT min(origin) FROM changes WHERE origin>?)"
+                " ORDER BY origin_seq DESC LIMIT 1", (origin,)).fetchone()
+            if not row:
+                return best
+            origin, best = row[0], max(best or "", row[1])
 
     # Local identity and peers
 

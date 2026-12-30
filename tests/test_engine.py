@@ -87,6 +87,37 @@ class EngineTests(unittest.TestCase):
         self.assertCountEqual(kinds(b["id"]), ["Activity read", "Connection"])
         self.assertIn("General", kinds(""))
 
+    def test_refresh_sends_only_new_activity_and_changed_tasks(self):
+        task = self.engine.new_task("Reply", "A")
+        first = self.engine.state()
+        newest, revision = first["activity"][0]["id"], first["tasks_revision"]
+        same = self.engine.state(newest, revision)
+        self.assertEqual(same["activity"], [])
+        self.assertNotIn("tasks", same)
+        self.assertEqual({k for k in first if k != "tasks"}, set(same))
+        # New rows arrive resolved to their connection, exactly as a full read shows them.
+        self.event()
+        later = self.engine.state(newest, revision)
+        self.assertEqual(later["activity"], self.engine.state()["activity"][:len(later["activity"])])
+        self.assertEqual(later["activity"][-1]["id"], newest + 1)
+        # Anything a task row shows brings the tasks back: the task, its source or the source's name.
+        for change in (lambda: self.engine.save(self.db.get("tasks", task["id"]), "Edited"),
+                       lambda: self.db.put("connections", dict(self.conn, label="Renamed")),
+                       lambda: self.db.delete("tasks", task["id"])):
+            revision = self.engine.state()["tasks_revision"]
+            change()
+            self.assertIn("tasks", self.engine.state(0, revision))
+
+    def test_unchanged_rows_are_reread_after_a_write_or_a_rollback(self):
+        task = self.engine.new_task("Reply", "A")
+        rows = self.engine.rows_unless_changed("tasks")
+        self.assertIs(self.engine.rows_unless_changed("tasks"), rows)
+        with self.assertRaises(RuntimeError), self.db.atomic():
+            self.db.put("tasks", dict(task, title="Never saved"))
+            self.assertEqual(self.engine.rows_unless_changed("tasks")[0]["title"], "Never saved")
+            raise RuntimeError
+        self.assertEqual(self.engine.rows_unless_changed("tasks")[0]["title"], "Reply")
+
     def test_dashboard_uses_triggering_event_for_task_origin(self):
         github = dict(self.conn, id="repo", kind="github", config={"repository": "org/client"})
         slack = dict(self.conn, id="channel", label="#release", slack_parent=self.conn["id"])

@@ -1,5 +1,6 @@
 """Transactional local storage for the desktop service."""
 
+import collections
 import contextlib
 import json
 import sqlite3
@@ -18,6 +19,9 @@ class Store:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = threading.RLock()
+        # Counts writes per bucket, so readers can tell that nothing changed. See `revision`.
+        self.writes = collections.Counter()
+        self.run = uid()[:8]
         # Set by sync.Sync: journals writes to synced data once the instance has a peer.
         self.observer = None
         self.conn = sqlite3.connect(
@@ -29,6 +33,11 @@ class Store:
         )
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY, at REAL, kind TEXT, project TEXT, task TEXT, detail TEXT)"
+        )
+
+        # Every ownership check looks up an item's handoffs. See docs/specs/performance.md.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS handoffs_item ON records(json_extract(data,'$.item')) WHERE bucket='handoffs'"
         )
 
         with self.atomic():
@@ -49,7 +58,13 @@ class Store:
             except BaseException:
                 if outer:
                     self.conn.rollback()
+                    self.writes[""] += 1  # whatever was read inside the transaction is void
                 raise
+
+    def revision(self, *buckets):
+        """Changes whenever a row in these buckets may have changed, and at every start."""
+        with self.lock:
+            return ".".join(map(str, (self.run, self.writes[""], *(self.writes[b] for b in buckets))))
 
     def get(self, bucket, key):
         with self.lock:
@@ -69,6 +84,7 @@ class Store:
 
     def put(self, bucket, row):
         with self.atomic():
+            self.writes[bucket] += 1
             old = self.get(bucket, row["id"]) if self.observer else None
             self.conn.execute(
                 "INSERT INTO records VALUES (?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET data=excluded.data",
@@ -79,6 +95,7 @@ class Store:
 
     def delete(self, bucket, key):
         with self.atomic():
+            self.writes[bucket] += 1
             old = self.get(bucket, key) if self.observer else None
             self.conn.execute("DELETE FROM records WHERE bucket=? AND id=?", (bucket, key))
             if self.observer and old is not None:
@@ -125,18 +142,27 @@ class Store:
                 tasks.append(task)
             return tasks
 
-    def history(self):
+    def task_connection(self, key):
+        """The connection a task or event came from, for activity logged without one."""
+        t = self.get("tasks", key) or {}
+        e = self.get("events", t.get("event") or key) or {}
+        return e.get("connection") or t.get("source_connection") or ""
+
+    def history(self, since=0):
+        """Activity newest first, after the row id `since`. Rows are only ever added, so a caller that keeps
+        what it has needs only the newer ones."""
         with self.lock:
             cols = ("id", "at", "kind", "project", "task", "detail", "connection")
-            return [
-                dict(zip(cols, row))
-                for row in self.conn.execute(
-                    """SELECT a.seq,a.at,a.kind,a.project,a.task,a.detail,
-                              coalesce(nullif(a.connection,''),json_extract(e.data,'$.connection'),json_extract(t.data,'$.source_connection'),'')
-                         FROM activity AS a
-                    LEFT JOIN records AS t ON t.bucket='tasks' AND t.id=a.task
-                    LEFT JOIN records AS e ON e.bucket='events'
-                          AND e.id=coalesce(nullif(json_extract(t.data,'$.event'),''),a.task)
-                     ORDER BY a.seq DESC"""
-                )
-            ]
+            found = {}
+            rows = []
+            for values in self.conn.execute(
+                "SELECT seq,at,kind,project,task,detail,connection FROM activity WHERE seq>? ORDER BY seq DESC", (since,)
+            ):
+                row = dict(zip(cols, values))
+                if not row["connection"]:
+                    key = row["task"]
+                    if key not in found:
+                        found[key] = self.task_connection(key) if key else ""
+                    row["connection"] = found[key]
+                rows.append(row)
+            return rows

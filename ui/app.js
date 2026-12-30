@@ -68,7 +68,8 @@ function relativeDate(stamp) {
 const state = {tasks:[],activity:[],connections:[],rules:[],skills:[],projects:[],settings:{dry:true}};
 let schemas = {}, loaded = false, refreshing = false, running = false, dialogState = null, invoker = null, noticeTimer;
 let filter = "open", projectFilter = "", instanceFilter = "", query = "", activeView = "";
-let activityProject = "", activityQuery = "", activityConnection = "";
+const activityPageSize = 200;
+let activityProject = "", activityQuery = "", activityConnection = "", activityShown = activityPageSize;
 const providerNames = {claude:"Claude Code", codex:"Codex CLI"};
 let providers = null, providersPending = false, providersChecked = 0;
 let agentSetup = null, agentsPending = false, agentsChecked = 0;
@@ -251,7 +252,13 @@ function activityReport() {
   // Hourly bars for today, daily bars otherwise.
   const buckets=days===1?Array.from({length:24},(_,h)=>[since+h*3600,since+(h+1)*3600,String(h).padStart(2,"0")+":00"]):
     Array.from({length:days},(_,i)=>{const from=dayStart(days-1-i);return [from,dayStart(days-2-i),compactDate(from)];});
-  const counts=buckets.map(([from,to])=>inPeriod.filter(a=>Number(a.at)>=from && Number(a.at)<to).length);
+  const counts=buckets.map(()=>0);
+  let slot=0;
+  for (const a of inPeriod) {
+    const at=Number(a.at);
+    if (!(at>=buckets[slot][0] && at<buckets[slot][1])) slot=buckets.findIndex(([from,to])=>at>=from && at<to);
+    if (slot<0) slot=0; else counts[slot]++;
+  }
   const peak=Math.max(1,...counts);
   const bars=buckets.map(([,,name],i)=>'<li style="--h:'+(counts[i]/peak*100).toFixed(1)+'%" data-tip="'+esc(name+": "+counts[i]+(counts[i]===1?" event":" events"))+'" title="'+esc(name+": "+counts[i])+'"><i></i></li>').join("");
   const axis=[buckets[0][2],buckets[Math.floor(buckets.length/2)][2],buckets[buckets.length-1][2]];
@@ -265,9 +272,11 @@ function activityReport() {
     ["Failed",state.tasks.filter(t=>t.status==="failed" && touched(t)).length,"attention"],
     ["Waiting for you",state.tasks.filter(t=>inboxKind(t)).length,null],
   ].map(([name,n,f])=>'<div><dt>'+esc(name)+'</dt><dd>'+(f?'<button type="button" class="fact-link" data-action="filter" data-filter="'+f+'">'+n+'</button>':'<a class="fact-link" href="#inbox">'+n+'</a>')+'</dd></div>').join("");
-  const top=(key,name)=>{
+  const top=(field,key,name)=>{
     const tally=new Map();
-    for (const a of inPeriod) { const k=key(a); if (k!=null) tally.set(k,(tally.get(k)||0)+1); }
+    const raw=new Map();
+    for (const a of inPeriod) raw.set(a[field],(raw.get(a[field])||0)+1);
+    for (const [value,n] of raw) { const k=key(value); if (k!=null) tally.set(k,(tally.get(k)||0)+n); }
     const rows=[...tally].sort((a,b)=>b[1]-a[1]).slice(0,5);
     return '<div class="report-list"><h3>'+esc(name)+'</h3>'+(rows.length?'<ol>'+rows.map(([k,n])=>'<li><span>'+esc(k)+'</span><b>'+n+'</b></li>').join("")+'</ol>':'<p class="empty">Nothing yet.</p>')+'</div>';
   };
@@ -276,14 +285,14 @@ function activityReport() {
   const ask=button("Ask Hermes for a report","chat-report","review","secondary",state.orchestrator?.pending||chatSending?"disabled":"");
   return '<section class="block report"><div class="section-title"><h2>Activity report</h2><div class="entry-actions">'+periods+ask+'</div></div>'+
     '<div class="report-body">'+chart+'<dl class="report-facts">'+facts+'</dl></div>'+
-    '<div class="report-lists">'+top(a=>connectionName(a.connection),"By source")+top(a=>a.project||null,"By project")+top(a=>titleCase(a.kind),"By kind")+'</div></section>';
+    '<div class="report-lists">'+top("connection",connectionName,"By source")+top("project",v=>v||null,"By project")+top("kind",titleCase,"By kind")+'</div></section>';
 }
 function dashboardStats() {
-  const events=lastEvents(), week=dayStart(6), o=state.orchestrator;
+  const events=lastEvents(), week=dayStart(6), midnight=dayStart(), o=state.orchestrator;
   const attention=state.tasks.filter(t=>inboxKind(t)).length;
   const progress=state.tasks.filter(t=>groups.progress.includes(t.status)).length;
   const done=state.tasks.filter(t=>t.status==="done" && (events.get(String(t.id))||Number(t.created||0))>=week).length;
-  const today=state.activity.filter(a=>Number(a.at)>=dayStart()).length;
+  const today=state.activity.filter(a=>Number(a.at)>=midnight).length;
   const card=(cls,glyph,n,label,attrs)=>'<'+(attrs.startsWith("href")?'a':'button type="button"')+' class="stat '+cls+'" '+attrs+'><span class="stat-top">'+icon(glyph,22)+'<strong>'+n+'</strong></span><span>'+esc(label)+'</span></'+(attrs.startsWith("href")?'a':'button')+'>';
   return '<div class="stats dash-stats">'+card(attention?"attention":"","user",attention,"Need you",'href="#inbox"')+
     card("progress","working",progress,"In progress",'data-action="filter" data-filter="progress"')+
@@ -434,7 +443,8 @@ function tasksPage() {
 function activityList() {
   const term = activityQuery.trim().toLowerCase();
   const items = recent(state.activity.filter(a=>(!activityConnection || a.connection===activityConnection)&&inProject(activityProject,a.project)&&[a.kind,a.detail,a.project].some(v=>plain(v).toLowerCase().includes(term))),"at");
-  return items.length?timeline(items):empty(activityConnection && !state.activity.some(a=>a.connection===activityConnection)?"No activity recorded for this connection.":state.activity.length?"No matching events.":"No activity yet.");
+  const older=items.length-activityShown;
+  return items.length?timeline(items.slice(0,activityShown))+(older>0?'<div class="entry-actions">'+button("Show older","activity-older",null,"secondary")+'<span class="section-note">'+older.toLocaleString()+' older</span></div>':""):empty(activityConnection && !state.activity.some(a=>a.connection===activityConnection)?"No activity recorded for this connection.":state.activity.length?"No matching events.":"No activity yet.");
 }
 function activityPage() {
   const choices = state.connections.map(c=>[c.id,c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label]);
@@ -885,14 +895,21 @@ function inboxPill(t) {
   return '<span class="pill '+(kind||(groups.progress.includes(t.status)?"progress":t.status==="done"?"done":"neutral"))+'">'+esc(label)+'</span>';
 }
 const kindGlyph={failed:"alert",decision:"question",blocked:"pause"};
-function lastEvents() {
-  const seen=new Map();
+let grouped={}, groupedFor=null;
+// Activity rows and the latest event time per task, built once for each activity list. A refresh with new rows makes a new list.
+function activityIndex() {
+  if (groupedFor===state.activity) return grouped;
+  const rows=new Map(), latest=new Map();
   for (const a of state.activity) if (a.task!=null) {
-    const key=String(a.task);
-    if (!seen.has(key) || Number(a.at)>seen.get(key)) seen.set(key,Number(a.at));
+    const key=String(a.task), at=Number(a.at), list=rows.get(key);
+    if (list) list.push(a); else rows.set(key,[a]);
+    if (!latest.has(key) || at>latest.get(key)) latest.set(key,at);
   }
-  return seen;
+  groupedFor=state.activity;
+  return grouped={rows,latest};
 }
+const lastEvents = () => activityIndex().latest;
+const taskEvents = t => recent(activityIndex().rows.get(String(t.id))||[],"at");
 function errorLine(t) {
   return plain(t.result||t.reason||"The agent stopped without a message.").split("\n").map(s=>s.trim()).find(Boolean)||"Unknown error";
 }
@@ -999,7 +1016,7 @@ function eventGlyph(kind) {
   return ["settings","neutral"];
 }
 function taskTimeline(t) {
-  const events=recent(state.activity.filter(a=>a.task!=null && String(a.task)===String(t.id)),"at").reverse();
+  const events=taskEvents(t).reverse();
   const steps=events.map(a=>{
     const [glyph,tone]=eventGlyph(a.kind);
     return '<li><span class="step-icon '+tone+'">'+icon(glyph,15)+'</span><div><strong>'+esc(titleCase(a.kind))+'</strong><p>'+esc(plain(a.detail))+'</p></div><time title="'+esc(fullDate(a.at))+'">'+esc(relativeDate(a.at))+'</time></li>';
@@ -1046,7 +1063,7 @@ function inboxDetail(t) {
   const chips='<div class="detail-chips"><span class="tag">'+sourceMark(name,15)+esc(repo||t.project||name)+'</span>'+(number?'<span class="tag">#'+esc(number)+'</span>':"")+(t.owner?'<span class="tag" title="Instance that owns this task">'+icon("stack",15)+'On '+esc(ownerLabel(t))+'</span>':"")+'</div>';
   const top='<div class="detail-top"><button type="button" class="btn quiet back" data-action="inbox-back">'+icon("back",16)+'Back to inbox</button>'+chips+
     '<div class="detail-icons">'+(t.url?sourceReference(t.url,"Open source"):"")+'<button type="button" class="iconbtn plain" data-action="detail" '+'data-id="'+esc(t.id)+'" aria-label="Open full details" title="Open full details">'+icon("expand",17)+'</button></div></div>';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
+  const activity=taskEvents(t);
   const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
   const results=(present(t.result) && t.status!=="failed"?group("Result & evidence",quote(t.result)):"")+
     (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"")+
@@ -1130,7 +1147,7 @@ function render() {
   const [key,params] = location.hash.slice(1).split("?"), view = Object.hasOwn(pages,key)?key:"inbox";
   const scoped = view==="activity" ? new URLSearchParams(params).get("connection") || "" : "";
   if (activityConnection!==scoped) {
-    activityConnection=scoped; activityProject=""; activityQuery=""; activeView="";
+    activityConnection=scoped; activityProject=""; activityQuery=""; activityShown=activityPageSize; activeView="";
   }
   const switched = activeView!==view;
   shell(view);
@@ -1174,8 +1191,13 @@ async function refresh() {
   if (refreshing) { pendingRefresh=true; return; }
   refreshing=true;
   try {
-    const result=await request("/api/state");
+    // Activity is only ever added, so later refreshes fetch just the new rows. See docs/specs/performance.md.
+    const known=state.activity;
+    const result=await request("/api/state"+(known.length?"?since="+known[0].id+"&tasks="+encodeURIComponent(state.tasks_revision||""):""));
+    // Tasks are left out while none changed.
+    if (known.length && !result.tasks) result.tasks=state.tasks;
     if (!Array.isArray(result.tasks)) throw new Error("The local service returned an incomplete workspace.");
+    if (known.length) result.activity=result.activity.length?result.activity.concat(known):known;
     Object.assign(state,result); loaded=true; $("#network").hidden=true; render();
     if (vpsActive() || !setupOpened) void loadSetup();
     if (dialogState?.type==="detail" || dialogState?.type==="review_proposal") {
@@ -1343,7 +1365,7 @@ function staleWarning(t,action) {
 }
 function detailTask(t) {
   const id='data-id="'+esc(t.id)+'"';
-  const activity=recent(state.activity.filter(a=>a.task!=null&&String(a.task)===String(t.id)),"at");
+  const activity=taskEvents(t);
   const reason=t.surfaced_reason || activity.findLast(a=>a.kind==="Discovery")?.detail || t.reason;
   const context = (present(reason)?group("Why this surfaced",quote(reason)):"")+
     facts([...taskContext(t),["Local checkout",(t.origin?.repository || t.github_repository) && t.repository],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Worktree",t.worktree]])+
@@ -1653,6 +1675,7 @@ function handleAction(el) {
     }
     case "agents": void loadAgents(true); return;
     case "orchestrator-ask": openForm("orchestrator_prompt","Ask the orchestrator",input("text","Message",{type:"textarea",required:true,placeholder:"What's on my plate this week?"}),"Send",{},"The orchestrator reads your connected accounts through MeMyselfAI and can start tasks. Anything it prepares to send still needs your approval in dry mode."); return;
+    case "activity-older": activityShown+=activityPageSize; setIfChanged($("#activity-list"),activityList()); return;
     case "report-period": reportPeriod=el.dataset.period; localStorage.setItem("report-period",reportPeriod); renderOverview(); return;
     case "chat-report": void sendChat(reportPrompt()); return;
     case "chat-quick": void sendChat(el.dataset.text); return;
@@ -1804,7 +1827,7 @@ document.addEventListener("input",event=>{
   if (el.id==="chat-text") chatDraft=el.value;
   if (el.id==="instruct-text") inboxDrafts.set(el.form.dataset.id,el.value);
   if (el.id==="task-search") {query=el.value;setIfChanged($("#task-list"),taskList());}
-  if (el.id==="activity-search") {activityQuery=el.value;setIfChanged($("#activity-list"),activityList());}
+  if (el.id==="activity-search") {activityQuery=el.value;activityShown=activityPageSize;setIfChanged($("#activity-list"),activityList());}
   if (el.closest("#editor")) rememberForm();
 });
 document.addEventListener("change",event=>{
@@ -1820,7 +1843,7 @@ document.addEventListener("change",event=>{
   if (event.target.id==="task-project") {projectFilter=event.target.value;setIfChanged($("#task-list"),taskList());}
   if (event.target.id==="task-instance") {instanceFilter=event.target.value;setIfChanged($("#task-list"),taskList());}
   if (event.target.id==="activity-connection") location.hash = event.target.value?"activity?connection="+encodeURIComponent(event.target.value):"activity";
-  if (event.target.id==="activity-project") {activityProject=event.target.value;setIfChanged($("#activity-list"),activityList());}
+  if (event.target.id==="activity-project") {activityProject=event.target.value;activityShown=activityPageSize;setIfChanged($("#activity-list"),activityList());}
   if (event.target.closest("#editor")) rememberForm();
   if (event.target.name?.startsWith("set-")) settingChanged(event.target);
 });

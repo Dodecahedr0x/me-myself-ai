@@ -42,6 +42,18 @@ class DesktopHTTPTests(TestCase):
         req.do_GET()
         self.assertEqual(req.output.call_args.args[0], 403)
 
+    def test_refresh_passes_what_the_dashboard_already_has(self):
+        for query, status, args in (("", 200, (0, "")), ("?since=41&tasks=ab.1", 200, (41, "ab.1")), ("?since=-1", 400, None),
+                                    ("?since=x", 400, None)):
+            req = self.request("/api/state" + query, Cookie="memyself_session=session")
+            req.server.engine.state.return_value = {}
+            req.do_GET()
+            self.assertEqual(req.output.call_args.args[0], status)
+            if args:
+                req.server.engine.state.assert_called_once_with(*args)
+            else:
+                req.server.engine.state.assert_not_called()
+
     def test_valid_mutation_is_handled_once(self):
         body = b'{"op":"sync"}'
         req = self.request(

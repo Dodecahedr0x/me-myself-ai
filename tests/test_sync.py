@@ -136,6 +136,19 @@ class LogTests(Base):
         exchange(c, b)
         self.assertEqual(c.sync.head(), before)
 
+    def test_restart_resumes_from_the_highest_clock_of_any_origin(self):
+        a, b, c = self.node("a"), self.node("b"), self.node("c")
+        self.assertIsNone(a.sync.newest_hlc())
+        trust(a, b, c)
+        for n in (a, b, c, a):
+            self.clock.advance(5)
+            with n.db.atomic():
+                n.db.put("tasks", dict(id=n.name, title=str(self.clock())))
+        settle([a, b, c])
+        for n in (a, b, c):
+            highest = n.db.conn.execute("SELECT max(hlc) FROM changes").fetchone()[0]
+            self.assertEqual(n.sync.newest_hlc(), highest)
+
     def test_edits_while_cut_off_converge_to_the_later_one(self):
         a, b = self.node("a"), self.node("b")
         trust(a, b)
@@ -473,6 +486,27 @@ class EngineBase(unittest.TestCase):
 
 
 class EngineTests(EngineBase):
+    def test_a_checkout_question_is_worded_only_by_its_owner(self):
+        folders = [str(Path(self.tmp.name) / name) for name in ("one", "two")]
+        for folder in folders:
+            os.mkdir(folder)
+        with self.laptop.db.atomic():
+            self.laptop.db.put("projects", dict(id="p", name="Reporting", repos=folders, origins={
+                f: dict(origin="example.com/o/" + f[-3:], remote="", instance=self.laptop.instances.id) for f in folders}))
+            t = self.laptop.new_task("Fix it", "Reporting", kind="coding", status="question", repository_question=True)
+        self.link()
+
+        def probe():
+            for e in (self.laptop, self.vps):
+                e.resume_repository_questions()
+                self.link()
+            return self.vps.db.get("tasks", t["id"])
+
+        asked = probe()
+        self.assertEqual(asked["repository_options"], folders)
+        for _ in range(3):
+            self.assertEqual(probe()["version"], asked["version"])
+
     def test_task_appears_on_the_peer_and_runs_only_on_its_owner(self):
         t = self.laptop.new_task("Draft the reply", self.laptop.global_project, "Body")
         self.link()

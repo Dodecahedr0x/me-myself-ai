@@ -111,6 +111,7 @@ class Engine:
         self.dispatch_lock = threading.RLock()
         self.absence = None
         self.recent_offers = {}
+        self.unchanged = {}
         self.origin_cache = {}
         self.next_github_share = 0
         self.clone_lock = threading.Lock()
@@ -255,6 +256,10 @@ class Engine:
     def resume_repository_questions(self):
         origins = {}
         for task in self.db.rows("tasks"):
+            # Each instance has its own folders. If both worded the question, their edits would undo each
+            # other through sync forever. See "Checkouts by origin" in instances-and-sync.md.
+            if not self.owns("task:" + task["id"]):
+                continue
             error = task.get("result", "")
             git_blocked = task["status"] == "failed" and not task.get("draft") and (
                 error.startswith("Git cannot access ") and "folder permissions" in error
@@ -495,9 +500,25 @@ class Engine:
     def settings(self):
         return self.db.get("config", "settings")
 
-    def state(self):
+    def rows_unless_changed(self, bucket):
+        """The bucket's rows, parsed again only after a write. Shared between scheduler passes: re-read a row
+        before changing it, or save it, which voids this copy."""
+        with self.db.lock:
+            revision = self.db.revision(bucket)
+            if self.unchanged.get(bucket, ("",))[0] != revision:
+                self.unchanged[bucket] = (revision, self.db.rows(bucket))
+            return self.unchanged[bucket][1]
+
+    def state(self, since=0, tasks_revision=""):
+        """The dashboard's data. `since` is the newest activity row it already has and `tasks_revision` the
+        tasks it already has: when neither changed, both are left out. See docs/specs/performance.md."""
         with self.db.lock:
             connections = self.db.rows("connections")
+            peers = self.instances.peers()
+            # Tasks are shown with their source event, connection and owner's name.
+            names = {p["id"]: p["name"] for p in self.db.rows("peers")}
+            names[self.instances.id] = self.instances.me()["name"]
+            revision = self.db.revision("tasks", "events", "connections", "owners") + "." + digest(names, bool(peers))[:12]
             inventories = {}
             for source in connections:
                 if self.scope.connection(source):
@@ -512,20 +533,22 @@ class Engine:
             parents = {
                 c["id"]: c.get("github_parent") or c.get("slack_parent") or c["id"] for c in connections
             }
-            activity = self.db.history()
+            activity = self.db.history(since)
             for row in activity:
                 row["connection"] = parents.get(row["connection"], row["connection"])
-            tasks = self.db.dashboard_tasks()
-            if self.instances.peers():
-                for t in tasks:
-                    record = self.instances.owner("task:" + t["id"])
-                    t["owner_here"] = bool(record and record["owner"] == self.instances.id)
-                    t["owner"] = self.instances.owner_name("task:" + t["id"])
+            tasks = None if tasks_revision == revision else self.db.dashboard_tasks()
+            if peers:
+                owners = {r["id"]: r["owner"] for r in self.db.rows("owners")} if tasks else {}
+                for t in tasks or []:
+                    owner = owners.get("task:" + t["id"], "")
+                    t["owner_here"] = owner == self.instances.id
+                    t["owner"] = names.get(owner, owner[:8])
                 for c in connections:
                     if not self.owns("connection:" + c["id"]):
                         c["owner"] = self.instances.owner_name("connection:" + c["id"])
             return dict(
-                tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
+                **({} if tasks is None else dict(tasks=sorted(tasks, key=lambda t: t["created"], reverse=True))),
+                tasks_revision=revision,
                 app_repository=selfcheck.REPOSITORY,
                 activity=activity,
                 connections=[
@@ -1254,9 +1277,9 @@ class Engine:
         purpose = self.orchestrator.due(now) if self.owns(instances.ORCHESTRATOR) else None
         if purpose:
             submit("orchestrator", self.orchestrator.run, purpose, self.sync_pool)
-        events = self.db.rows("events")
+        events = self.rows_unless_changed("events")
         self.close_finished_sources(events)
-        tasks = self.db.rows("tasks")
+        tasks = self.rows_unless_changed("tasks")
         probe_due = now >= self.next_repository_probe and any(
             t["status"] == "question" and (t.get("checkout_inaccessible") or t.get("repository_question")) for t in tasks)
         if (self.repository_recheck.is_set() or probe_due) and "repository-checks" not in self.jobs:
@@ -1288,6 +1311,8 @@ class Engine:
             if row.get("depth"):
                 steps.setdefault((row["project"], row["parent"]), []).append(row)
         for t in sorted(tasks, key=lambda t: t.get("created", 0)):
+            if t["status"] not in {"question", "queued", "scheduled", "review"}:
+                continue
             # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
             if not self.owns("task:" + t["id"]):
                 continue
@@ -1332,7 +1357,7 @@ class Engine:
         finished = {d: r for d, r in latest.items() if (r.get("context") or {}).get("state") == "closed"}
         if not finished:
             return
-        tasks = self.db.rows("tasks")
+        tasks = self.rows_unless_changed("tasks")
         by_id = {t["id"]: t for t in tasks}
 
         def destination(t):

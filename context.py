@@ -343,10 +343,10 @@ class Context:
         now = self.engine.now()
         since = now - HANDOFF_WINDOW
         missed = {
-            t["project"] for t in self.db.rows("tasks") if t.get("special") == "report" and t["created"] >= since
+            t["project"] for t in self.engine.rows_unless_changed("tasks") if t.get("special") == "report" and t["created"] >= since
         }
         groups = {}
-        for t in self.db.rows("tasks"):
+        for t in self.engine.rows_unless_changed("tasks"):
             if t["created"] < since or not t["receipts"] or t.get("sample"):
                 continue
             g = groups.setdefault((t["project"], t["kind"].lower()), dict(delivered=0, corrected=0))

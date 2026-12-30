@@ -142,7 +142,7 @@ class Orchestrator:
 
     def used_today(self):
         start = self.today_start()
-        return sum(1 for t in self.db.rows("tasks") if t.get("origin") == "orchestrator" and t["created"] >= start)
+        return sum(1 for t in self.engine.rows_unless_changed("tasks") if t.get("origin") == "orchestrator" and t["created"] >= start)
 
     def remaining(self):
         return max(0, int(self.config().get("budget", DEFAULT_BUDGET)) - self.used_today())
@@ -158,8 +158,8 @@ class Orchestrator:
     # Scheduling
 
     def signature(self):
-        events = sorted((e["id"], e.get("generation", 0)) for e in self.db.rows("events"))
-        tasks = sorted((t["id"], t["status"]) for t in self.db.rows("tasks"))
+        events = sorted((e["id"], e.get("generation", 0)) for e in self.engine.rows_unless_changed("events"))
+        tasks = sorted((t["id"], t["status"]) for t in self.engine.rows_unless_changed("tasks"))
         return hashlib.sha256(json.dumps([events, tasks]).encode()).hexdigest()
 
     def due(self, now):
