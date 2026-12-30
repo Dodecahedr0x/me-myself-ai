@@ -32,6 +32,8 @@ DEFAULT_DATA = default_data()
 
 
 _folder_picker_lock = threading.Lock()
+# Serializes the lines the desktop host reads from standard output.
+STDOUT = threading.RLock()
 
 
 def choose_repository():
@@ -131,16 +133,25 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/setup":
                 refresh = urlsplit(self.path).query == "refresh=1"
                 return self.output(200, json.dumps(s.engine.setup_state(refresh), ensure_ascii=False).encode())
+            if path == "/api/task":
+                task = s.engine.task_view(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
+                if task is None:
+                    return self.output(404, b'{"error":"This task no longer exists."}')
+                return self.output(200, json.dumps(task, ensure_ascii=False).encode())
+            if path == "/api/prompt":
+                text = s.engine.db.prompt(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
+                if text is None:
+                    return self.output(404, b'{"error":"These instructions are not on this instance. They are kept for 30 days where the agent ran."}')
+                return self.output(200, json.dumps({"text": text}, ensure_ascii=False).encode())
+            if path == "/api/activity":
+                try:
+                    data = self.activity_query(parse_qs(urlsplit(self.path).query))
+                except (ValueError, TypeError):
+                    return self.output(400, b'{"error":"The activity filter is not valid."}')
+                return self.output(200, json.dumps(data, ensure_ascii=False).encode())
             if path not in {"/api/state", "/api/connectors"}:
                 return self.output(404)
-            if path == "/api/state":
-                query = parse_qs(urlsplit(self.path).query)
-                since = query.get("since", ["0"])[0]
-                if not since.isascii() or not since.isdigit() or len(since) > 15:
-                    return self.output(400, b'{"error":"Invalid activity position."}')
-                data = s.engine.state(int(since), query.get("tasks", [""])[0])
-            else:
-                data = SCHEMAS
+            data = s.engine.state() if path == "/api/state" else SCHEMAS
             return self.output(200, json.dumps(data, ensure_ascii=False).encode())
         name = path.lstrip("/") or "index.html"
         if "/" in name or name.startswith(".") or not (UI / name).is_file():
@@ -149,6 +160,22 @@ class Handler(BaseHTTPRequestHandler):
         if name == "index.html":
             data = data.replace(b"__APP_TOKEN__", s.csrf.encode())
         return self.output(200, data, mimetypes.guess_type(name)[0] or "application/octet-stream")
+
+    def activity_query(self, query):
+        """Paged reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+        arg = lambda name: query.get(name, [""])[0]
+        engine = self.server.engine
+        projects = json.loads(arg("projects")) if arg("projects") else None
+        if projects is not None and not (isinstance(projects, list) and all(isinstance(p, str) for p in projects)):
+            raise ValueError
+        return engine.activity_page(
+            query=arg("q"),
+            connection=arg("connection"),
+            projects=projects,
+            task=arg("task"),
+            before=int(arg("before")) if arg("before") else None,
+            limit=min(max(int(arg("limit") or 200), 1), 500),
+        )
 
     def mcp(self):
         """MCP JSON-RPC for agent sessions. Only a session token authorizes, never a browser cookie."""
@@ -256,11 +283,21 @@ def main():
             # With a link file, keep the one-time link out of service logs.
             if args.launch_file:
                 write_private(args.launch_file, server.launch_url + "\n")
-                print(f"Dashboard link written to {args.launch_file}", flush=True)
+                with STDOUT:
+                    print(f"Dashboard link written to {args.launch_file}", flush=True)
             else:
-                print(server.launch_url, flush=True)
+                with STDOUT:
+                    print(server.launch_url, flush=True)
 
         announce()
+        if os.environ.get("MEMYSELFAI_HOST_PID", "").isdigit():
+            # After the launch link, the desktop host reads these lines and posts each one. See dashboard.md#notifications.
+            def post(item):
+                with STDOUT:  # One whole line at a time, never interleaved with a launch link.
+                    sys.stdout.write("notify " + json.dumps(item) + "\n")
+                    sys.stdout.flush()
+
+            engine.notifier.sink = post
 
         def new_link(*_):
             # SIGUSR1 replaces the one-time link, for example to open the dashboard in another browser.

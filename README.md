@@ -11,7 +11,7 @@ Build with the macOS Command Line Tools, then open the app bundle. The desktop h
 open build/MeMyselfAI.app
 ```
 
-To install it, download the latest `MeMyselfAI-macos-arm64.zip` (or `x86_64` for Intel) from [Releases](https://github.com/Dodecahedr0x/me-myself-ai/releases), or move your own build into `/Applications` or `~/Applications`. An installed copy checks GitHub every six hours, installs newer releases and reopens itself. Builds run from `build/` never update. Maintainers publish a release by pushing a tag such as `v0.2.0`. [App updates spec](docs/specs/app-updates.md)
+To install it, download the latest `MeMyselfAI-macos-arm64.zip` (or `x86_64` for Intel) from [Releases](https://github.com/Dodecahedr0x/me-myself-ai/releases), or move your own build into `/Applications` or `~/Applications`. An installed copy checks GitHub every six hours, installs newer releases and reopens itself. Builds run from `build/` never update. Maintainers publish a release with `./scripts/release.sh v0.9.0`, which runs the evaluations with both agents before it pushes the tag. [App updates spec](docs/specs/app-updates.md)
 
 For the browser interface, run `./scripts/run-local.sh` and open the one-time local URL it prints. Closing the desktop window leaves the agent running. Quit MeMyselfAI to stop it.
 
@@ -29,7 +29,7 @@ Choose **Connect app repository** to use your signed-in GitHub CLI for this repo
 2. Install and sign in to Claude Code or Codex CLI on your Mac. Choose it under **Settings → Agent provider**. The CLI runs locally and sends the supplied task context to its AI provider for inference. You can switch CLIs between runs.
 3. General tasks start in **Global**. Under **Projects**, group related work into projects and subprojects, and link their local Git repositories. Each coding task gets a private clone under app storage. It can run tests there while you keep working in your own checkout.
 4. Open **Connections**, choose a provider and sign in once for the workspace. GitHub connects your CLI account, discovers its repositories automatically, and tracks issue and pull request activity across them. Use **Browse work** to see open assignments, issues, PRs and review requests. Slack monitors the workspace’s accessible channels. Google lists the services authorized for each account. Other email hosts and manual credentials are available under manual setup.
-5. Leave dry mode on while assessing coverage, results and writing style. Set authority by project and decision type under **Decision rules**. When you report a miss, the recovery agent scans all connected sources for the three hours ending at the report time.
+5. Leave dry mode on while assessing coverage, results and writing style. Then trust one kind of action at a time with **Always send … like this** on an approval, or under **Settings → Trust**. When you report a miss, the recovery agent scans all connected sources for the three hours ending at the report time.
 
 **Tasks → Suggested tasks** combines recent activity across connected sources. Under **Connections → Local activity → Choose activity**, select work folders and optionally sample the frontmost app name. The agent considers filenames, modification times, your Git commit subjects and connected messages from the last three hours. The selected CLI can send that evidence to its AI provider. Inspect supporting activity, then start or dismiss a suggestion.
 
@@ -65,7 +65,12 @@ Optional Slack browser sign-in requires a registered MeMyselfAI desktop client. 
 
 To ship a preconfigured build, put an `oauth-clients.json` file at the repository root before running the build script. Use an `email` object with the Google Desktop app's `client_id` and `client_secret`, and a `slack` object with the Slack app's `client_id`. Either provider can be supplied independently. Use desktop app registration values intended for distribution. The build copies these into the app bundle. User account grants are stored separately in Keychain. See the [browser sign-in spec](docs/specs/browser-signin.md) for provider configuration and permissions.
 
-Run the fixture suite with `python3 -m unittest discover -s tests -v`. The tests use temporary workspaces and simulated provider deliveries. `python3 scripts/bench.py` measures the service and dashboard on a large synthetic workspace. [Performance spec](docs/specs/performance.md)  
+Run the fixture suites with `python3 -m unittest discover -s tests -v` and `node --test tests/test_google_identity.cjs`. Pull requests and pushes to `main` run the same commands on macOS and Linux runners. [CI spec](docs/specs/ci-fixture-checks.md) The tests use temporary workspaces and simulated provider deliveries.
+
+Run `python3 scripts/bench.py` to measure the service on a large synthetic workspace. It takes less than one minute. [Performance spec](docs/specs/performance.md)
+
+Run `python3 -m evals` to do full tasks against mock Slack, mail and GitHub with the Claude Code and Codex subscriptions you are signed in to on this computer. API keys in your shell are ignored. Add `--agent mock` for a run of a few seconds without an AI provider. [Evaluations spec](docs/specs/evaluations.md)
+
 Use `./scripts/run-local.sh --data /path/to/test-workspace` for a separate workspace.
 
-See the [product overview](docs/README.md), [runtime spec](docs/specs/desktop-runtime.md), and [repository rules](AGENTS.md).
+See the [product overview](docs/README.md), [specifications](docs/specs/README.md), [runtime spec](docs/specs/desktop-runtime.md), and [repository rules](AGENTS.md).

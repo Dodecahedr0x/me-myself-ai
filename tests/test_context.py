@@ -126,7 +126,7 @@ class ContextTests(unittest.TestCase):
 
     def test_handoff_candidates_need_five_uncorrected_deliveries(self):
         tasks = [self.engine.new_task(f"Status {i}", "A", kind="status", receipts=["sent"], status="done") for i in range(5)]
-        self.assertEqual(self.ctx.handoffs(), [dict(project="A", kind="status", delivered=5, corrected=0)])
+        self.assertEqual(self.ctx.handoffs(), [dict(project="A", kind="status", delivered=5, corrected=0, operations=["reply"])])
         tasks[0]["feedback"].append({"text": "Shorter please"})
         self.db.put("tasks", tasks[0])
         self.assertEqual(self.ctx.handoffs(), [])

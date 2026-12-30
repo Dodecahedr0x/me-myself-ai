@@ -1,0 +1,106 @@
+{
+  "title": "Make a scheduled task from a promise in a sent reply",
+  "stories": [
+    "US-08"
+  ],
+  "about": "ask",
+  "project": "Atlas",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "plan",
+          "user": "U2",
+          "minutes_ago": 50,
+          "text": "I will finish the Q4 sales figures on Monday 18 January 2027 and send them to Robin before 17:00 UTC."
+        },
+        {
+          "id": "ask",
+          "user": "U1",
+          "minutes_ago": 20,
+          "thread": "plan",
+          "text": "<@U2> please reply here to confirm: do you promise to send me the Q4 sales figures on Monday 18 January before 17:00 UTC?"
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "slack:C01"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": false,
+        "title": "Q4 sales figures",
+        "reason": "The user wrote this.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas"
+      },
+      "when": [
+        "\"authored\": true"
+      ]
+    },
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Confirm the time of the Q4 figures",
+        "reason": "A person asks the user for this.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "I confirm. You will get the Q4 sales figures on Monday 18 January before 17:00 UTC.",
+        "kind": "status",
+        "commitments": [
+          {
+            "title": "Send the Q4 sales figures",
+            "due": 1800291600
+          }
+        ],
+        "complete_after_send": true
+      }
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The reply is sent",
+      "status": [
+        "done"
+      ],
+      "writes": [
+        "reply"
+      ]
+    },
+    {
+      "name": "The promise becomes a task for 18 January",
+      "follow_up_due": [
+        1800230400,
+        1800316799
+      ]
+    }
+  ]
+}

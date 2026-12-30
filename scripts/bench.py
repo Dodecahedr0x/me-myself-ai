@@ -11,12 +11,9 @@ and reads no credentials.
 """
 
 import argparse
-import concurrent.futures
 import json
 import random
-import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
 import threading
@@ -86,6 +83,8 @@ def fill(root, scale, now):
             "INSERT INTO changes(origin,origin_seq,hlc,bucket,id,field,value,epoch) VALUES (?,?,?,?,?,?,?,?)",
             ((o, i // 2 + 1, f"{int(now * 1000) - n['changes'] + i:015d}.000000.{o}", "tasks", f"t{i % n['tasks']}",
               "question", value, 1) for i in range(n["changes"]) for o in [me if i % 2 else PEER]))
+        db.conn.execute("DELETE FROM clocks")
+        db.conn.execute("INSERT INTO clocks SELECT bucket,id,field,max(hlc) FROM changes GROUP BY 1,2,3")
         records("peers", [{**db.get("peers", PEER), "acked": n["changes"], "cursor": n["changes"]}])
     engine.close()
 
@@ -105,7 +104,7 @@ def quiet(engine):
     engine.agent_states = lambda: {"claude": "ready"}
     engine.on_battery = lambda: False
     engine.suggestions.next_scan = float("inf")
-    engine.next_repository_probe = float("inf")
+    engine.next_repository_probe = engine.next_cleanup = float("inf")
     engine.repository_recheck.clear()
     engine.legacy_questions = []
 
@@ -134,15 +133,10 @@ def service(root, now, out):
         with urllib.request.urlopen(request) as reply:
             return reply.read()
 
-    first = get("/api/state")
-    opened = json.loads(first)
-    out["Open the dashboard, ms"] = timed(lambda: get("/api/state"), 5)
-    out["Open the dashboard, bytes"] = len(first)
-    # Older versions ignore the parameter and send everything, as their dashboard asked for.
-    poll = f"/api/state?since={opened['activity'][0]['id']}&tasks={opened.get('tasks_revision', '')}"
-    out["Dashboard refresh (every 5 s), ms"] = timed(lambda: get(poll), 9)
-    out["Dashboard refresh (every 5 s), bytes"] = len(get(poll))
-
+    out["Dashboard refresh (every 5 s), ms"] = timed(lambda: get("/api/state"), 9)
+    out["Dashboard refresh (every 5 s), bytes"] = len(get("/api/state"))
+    out["Open the Activity view, ms"] = timed(lambda: get("/api/activity?limit=200"), 9)
+    out["Open a task's timeline, ms"] = timed(lambda: get("/api/activity?task=t1&limit=500"), 9)
     orchestrator = engine.orchestrator
     orchestrator.save(enabled=True, last_sweep=now - 1200, signature=orchestrator.signature(),
                       last_digest=time.strftime("%Y-%m-%d", time.localtime(now)), retry_at=0,
@@ -176,8 +170,39 @@ def service(root, now, out):
     out["Receive 500 synced changes, ms"] = timed(receive, 9)
     server.shutdown()
     server.server_close()
+    cleanup(engine, out)
     engine.close()
-    return first
+
+
+def cleanup(engine, out):
+    """Drop replaced history while another thread keeps saving, as the service does, and time the longest wait."""
+    if not hasattr(engine, "clean_storage"):
+        return
+    size = lambda: (engine.db.root / "workspace.sqlite3").stat().st_size
+    engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    out["Database before cleanup, bytes"] = size()
+    waits, done, started = [], threading.Event(), time.perf_counter()
+
+    def work():
+        while not done.is_set():
+            t = time.perf_counter()
+            engine.db.put("config", {"id": "bench"})
+            waits.append((time.perf_counter() - t) * 1000)
+            time.sleep(0.01)
+
+    other = threading.Thread(target=work)
+    other.start()
+    try:
+        engine.instances.compact()
+        out["Longest wait while history is dropped, ms"] = max(waits, default=0)
+        waits.clear()
+        engine.db.shrink()
+    finally:
+        done.set()
+        other.join()
+    out["Longest wait while the file shrinks, ms"] = max(waits, default=0)
+    out["Whole cleanup (once a day), ms"] = (time.perf_counter() - started) * 1000
+    out["Database after cleanup, bytes"] = size()
 
 
 def churn(root, now, out):
@@ -226,47 +251,6 @@ def churn(root, now, out):
     b.close()
 
 
-# Runs the real dashboard script on a stub document and times one render of each view.
-RENDER = r"""
-const fs=require("fs"),vm=require("vm");
-const [,,script,markdown,task,data]=process.argv;
-const any=()=>new Proxy(function(){}, {get:(t,k)=>k===Symbol.toPrimitive?()=>"":k===Symbol.iterator?function*(){}:k==="then"?undefined:t[k]??any(),
-  set:(t,k,v)=>(t[k]=v,true),apply:()=>any(),construct:()=>any()});
-const nodes={}, node=k=>nodes[k]??=Object.assign(any(),{hidden:true,open:false,contains:()=>false,querySelectorAll:()=>[],dataset:{}});
-const document={querySelector:node,querySelectorAll:()=>[],getElementById:node,createElement:any,addEventListener(){},body:node("body"),activeElement:null,hidden:true,documentElement:any()};
-const noop=()=>{}, storage={getItem:()=>null,setItem:noop};
-const ctx={document,location:{hash:""},localStorage:storage,sessionStorage:storage,console,Intl,URLSearchParams,URL,setTimeout:noop,clearTimeout:noop,setInterval:noop,
-  requestAnimationFrame:noop,fetch:()=>new Promise(noop),addEventListener:noop,scrollTo:noop,matchMedia:()=>({matches:false,addEventListener:noop}),navigator:any(),CSS:{escape:String},performance};
-// Plain globals: a vm sandbox slows every global lookup and would inflate the times.
-ctx.window=ctx.self=globalThis;
-for (const [name,value] of Object.entries(ctx)) Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});
-for (const f of [markdown,task,script]) vm.runInThisContext(fs.readFileSync(f,"utf8"));
-globalThis.__json=fs.readFileSync(data,"utf8");
-const run=code=>vm.runInThisContext(code);
-run("Object.assign(state,JSON.parse(__json)); loaded=true; selectedTask=state.tasks[0].id;");
-const median=code=>{const s=[],from=performance.now();while(!s.length||s.length<5&&performance.now()-from<4000){const t=performance.now();run(code);s.push(performance.now()-t);}return s.sort((a,b)=>a-b)[s.length>>1];};
-let size=0; globalThis.__done=n=>size=n;
-const log=median("__done(activityList().length)");
-console.log(JSON.stringify({"Draw Overview, ms":median("dashboardStats()+activityReport()"),"Draw the Activity log, ms":log,"Draw the Activity log, bytes":size,"Draw an open task, ms":median("taskTimeline(state.tasks[0])")}));
-"""
-
-
-def dashboard(code, first, root, out):
-    node = shutil.which("node")
-    if not node:
-        print("node not found: dashboard drawing was not measured.", file=sys.stderr)
-        return
-    data, script = Path(root) / "state.json", Path(root) / "render.cjs"
-    data.write_bytes(first)
-    script.write_text(RENDER)
-    ui = Path(code) / "ui"
-    run = subprocess.run([node, "--max-old-space-size=8192", str(script), str(ui / "app.js"), str(ui / "markdown-it.min.js"),
-                          str(ui / "task-markdown.js"), str(data)], capture_output=True, text=True, timeout=120)
-    if run.returncode:
-        raise SystemExit("Dashboard drawing failed:\n" + run.stderr[-2000:])
-    out.update(json.loads(run.stdout))
-
-
 def show(out, before):
     for name, value in out.items():
         label, unit = name.rsplit(", ", 1)
@@ -295,14 +279,8 @@ def main():
         started = time.perf_counter()
         fill(Path(root) / "large", args.scale, now)
         print(f"Workspace built in {time.perf_counter() - started:.0f} s", file=sys.stderr)
-        first = service(Path(root) / "large", now, out)
-        # Drawing runs in its own node process, and the question loop counts rows, so they can overlap.
-        drawing = {}
-        with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            job = pool.submit(dashboard, code, first, root, drawing)
-            churn(root, now, out)
-            job.result()
-        out.update(drawing)
+        service(Path(root) / "large", now, out)
+        churn(root, now, out)
     show(out, json.loads(args.compare.read_text()) if args.compare else None)
     if args.json:
         args.json.write_text(json.dumps(out, indent=1) + "\n")

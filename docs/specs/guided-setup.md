@@ -1,84 +1,206 @@
 # Guided setup and VPS setup over SSH
 
-**Status** — Implemented in the desktop app, except where marked *planned*. Covers [US-32 and US-33](../user-stories.md). Builds on the [local agent](local-agent.md), [agents and the app MCP server](agents-and-app-mcp.md) and [instances and sync](instances-and-sync.md) specs, and on the [VPS guide](../vps.md).
+**Status** — Implemented in the desktop app. Covers [US-32 and US-33](../user-stories.md). This specification uses the [local agent](local-agent.md), [agents and the app MCP server](agents-and-app-mcp.md) and [instances and sync](instances-and-sync.md) specifications, and the [VPS guide](../vps.md).
 
-## Intent
+## Purpose
 
-A new user should reach a working agent without reading the README. The app works out what is already done, does what it can on its own, and asks only for what needs the user: a sign-in in a browser or terminal, a choice of account, or a password it is not allowed to keep.
+A new user gets an agent that operates, and does not have to read the README. The app finds what is already done and does what it can without help. It asks only for the things that need the user:
+
+- A sign-in in a browser or a terminal.
+- A selection of an account.
+- A password that the app must not keep.
 
 ## Setup guide
 
-**Setup** is a page in the sidebar. While setup is incomplete, Home opens with a short card that names the next step and links to the page. A workspace with no connections, projects or tasks opens on Setup the first time. Dismissing the card hides it until a required step stops being ready again.
+**Setup** is a tab in Settings. If a workspace has no connections, projects or tasks, the app opens on the Inbox with a [one-account start card](simpler-workspace.md#first-run).
 
-The page opens with the overall progress: how many required steps are done, a bar with one segment per step, the numbered flow of all six steps (each one jumps to its step), and a **Next** box naming the single next step with its action. The next step is the first required step that isn't ready, else the first optional step that isn't set up, or an *Almost ready* server. When nothing is left, the box says so. A collapsed **How work flows once set up** list explains the loop from accounts to tasks to approval.
+After that, the Inbox shows a short setup card at the top while a required step is not ready. The card names the next step and has a link to Setup. The user can dismiss the card. It comes back when a required step that was ready at that time is not ready any more.
 
-The guide shows one row per step, numbered in flow order. Each row has a state the app works out itself on every refresh (*Ready*, *Almost ready*, *Setting up*, *Needs you*, *Not set up* or *Skipped*), its current status, one line on what the step unlocks, and at most two actions. Home's card shows the same progress bar, the count of required steps done and the next step.
+```mermaid
+flowchart TD
+    Open["The user opens the Inbox"] --> First{"Is the workspace empty?"}
+    First -->|Yes| Start["The one-account start card"]
+    First -->|No| Missing{"Is a required step not ready?"}
+    Missing -->|No| Rows["The inbox rows only"]
+    Missing -->|Yes| Dismissed{"Did the user dismiss the card for all these steps?"}
+    Dismissed -->|Yes| Rows
+    Dismissed -->|No| Card["The setup card above the rows"]
+    Card -->|Continue setup| Guide["Settings, Setup tab"]
+```
 
-| Step | Ready when | What the app does on its own | What it asks the user |
+### The top of the page
+
+The page shows the full progress first:
+
+- The number of required steps that are done.
+- A bar with one segment for each step.
+- The flow of all six steps, with numbers. When the user clicks a step in the flow, the page moves to that step.
+- A **Next** box that names the one next step and shows its action.
+
+The next step is the first required step that is not ready. If all required steps are ready, it is the first optional step that is not set up, or a server that is “Almost ready”. When no step is left, the box tells the user that all steps are done.
+
+A collapsed list, “How work flows once set up”, describes the cycle from accounts to tasks to approval.
+
+### The rows
+
+The guide shows one row for each step, with a number, in the sequence of the flow. Each row shows these items:
+
+- A state. The app finds the state itself at each refresh.
+- The current status of the step.
+- One line that tells what the step makes possible.
+- A maximum of two actions.
+
+The states are “Ready”, “Almost ready”, “Setting up”, “Needs you”, “Not set up” and “Skipped”. The card in the Inbox shows the same progress bar, the number of required steps that are done, and the next step.
+
+| Step | Ready when | What the app does without help | What it asks the user |
 | --- | --- | --- | --- |
-| Task agent | The selected CLI is installed and signed in | Picks the installed CLI (Claude Code first, then Codex), as before | Install the CLI, or sign in: **Sign in** opens Terminal with the exact command |
-| Accounts | At least one connection exists | If the GitHub CLI is signed in, offers **Connect GitHub as @login** in one click, reusing that login | Pick Google, Slack or other sources |
-| Projects | At least one project has a repository, or the user marks it skipped | — | Add a project, or skip |
-| Orchestrator | Hermes is ready | Writes Hermes' configuration (existing behaviour) | Install Hermes or sign in |
-| Always-on server *(optional)* | A paired instance exists | Installs, starts and pairs a VPS (below) | Choose an SSH host, and a sudo password if the server needs one |
-| Delivery | Always ready | Starts in dry mode | Nothing. The row says every send waits for approval |
+| Task agent | The selected CLI is installed and signed in. | It selects the installed CLI: Claude Code first, then Codex. | Install the CLI, or sign in. **Sign in** opens Terminal with the exact command. |
+| Accounts | A minimum of one connection exists. | If the GitHub CLI is signed in and no GitHub connection exists, it offers **Connect GitHub as @login**. One click connects the account with that login. | Select Google, Slack or a different source. |
+| Projects *(optional)* | A minimum of one project has a repository, or the user skips the step. | Nothing. | Add a project, or skip the step. |
+| Orchestrator, with the title “Your assistant” *(optional)* | Hermes is ready. | It installs Hermes and writes the configuration of Hermes. | Sign in to Hermes. |
+| Always-on server *(optional)* | A paired instance exists. | It installs, starts and pairs a VPS, as described below. | Select an SSH host. Give a sudo password if the server needs one. |
+| Delivery, with the title “Trust” | Always. | It starts in dry mode. | Nothing. In dry mode, the row tells the user that they approve each send and each repository write. |
 
-Required steps: task agent and accounts. The card counts the required steps that are not ready. Optional steps never keep the card open.
+The required steps are the task agent and the accounts. The card counts only required steps. Optional steps never keep the card open.
 
-Reading the step states never starts inference and never writes to a connected account. The GitHub one-click connection only reads, like any other connection.
+When the app reads the state of the steps, it never starts inference and never writes to a connected account. The GitHub connection with one click only reads, as each other connection does.
 
 ## VPS setup over SSH
 
-The Always-on server row lists the hosts in the user's SSH configuration (`~/.ssh/config` and the files it includes). Wildcard patterns are not hosts and are left out. The user can also type a `user@host` destination. The app resolves each host with `ssh -G`, so the shown address, user and port are what OpenSSH would use.
+The Always-on server row lists the hosts in the SSH configuration of the user. The app reads `~/.ssh/config` and the files that it includes. The list does not contain wildcard patterns, because they are not hosts. The user can also type a destination as `user@host`.
 
-Choosing **Set up** on a host runs these steps in the background. The guide shows each step's progress and result. The app runs one setup at a time.
+The app finds the values of each host with `ssh -G`. Thus the address, the user and the port are the values that OpenSSH uses.
 
-1. **Connect.** Open one SSH connection in batch mode, reused by every later step. Check that the server runs Linux with systemd and whether the login is root, has password-free sudo, or needs a sudo password. Detect an existing install.
-2. **Ask for a sudo password, only if needed.** The guide shows a password field for this host. The password stays in memory for this run, goes to `sudo` on standard input, and is never written to disk, logged or synced. Cancelling ends the run.
-3. **Copy the app.** Stream the service files (`*.py`, `ui`, `vendor`, `deploy`) as a tar archive to a temporary folder in the SSH user's home.
-4. **Install.** Run `deploy/install-vps.sh` as root. On a server where it is already installed, this updates the code and keeps the workspace, key and logins. If `ufw` is active, allow the sync port 8802 as narrowly as the pairing address allows: on the `tailscale0` interface for a Tailscale address, from the private network for a private address, and from anywhere only for a public address. The sync port accepts only paired instances over mutual TLS either way. The app cannot change a provider's cloud firewall.
-5. **Install the task agent CLI.** Install the CLI selected on the Mac (`@anthropic-ai/claude-code` or `@openai/codex`) for the service user with npm, unless it is already installed.
-6. **Wait for the service** to report active, for up to 60 seconds.
-7. **Pair.** Through the SSH connection (`ssh -W` to the server's loopback dashboard port), request a fresh one-time dashboard link from the service, open a session with it and request a pairing code. Then join from the Mac at `<resolved host>:8802`. If the server is already a paired instance at that address, skip this step.
-8. **Sign in the agent on the server.** This needs the user, because the subscription login is interactive. **Sign in on server** opens Terminal with `ssh -t <host> sudo -u memyselfai -i claude auth login` (or the Codex equivalent). The row shows the server's task agent as ready once the paired server reports its selected CLI signed in.
+The user selects a host and clicks **Set up server**. The app then does the steps below in the background. The guide shows the progress and the result of each step. The app does one setup at a time.
 
-After pairing, connections and the orchestrator move to the server by themselves, as the instances spec describes.
+```mermaid
+sequenceDiagram
+    actor User
+    participant Mac as App on the Mac
+    participant Server as Server over SSH
+    participant Service as Service on the server
+    User->>Mac: Select a host and click Set up server
+    Mac->>Server: 1. Connect, and examine Linux, systemd and the login
+    opt sudo needs a password
+        Mac->>User: Show the password field
+        User-->>Mac: Password, kept in memory for this run only
+    end
+    Mac->>Server: 2. Copy the app as a tar archive
+    Mac->>Server: 3. Install as root, and open port 8802 in ufw if it is active
+    Mac->>Server: 4. Install the task agent CLI
+    Mac->>Service: 5. Wait until the service is active, for 60 seconds maximum
+    Mac->>Service: 6. Get a one-time link, a session and a pairing code
+    Mac->>Service: Join at port 8802 with the code
+    User->>Mac: Click Sign in on server
+    Mac->>Server: Open Terminal with the sign-in command
+```
 
-Once paired, the server row is a live checklist built from the synced instance records: installed and paired (address), online and syncing (last seen, any sync error), task agent signed in on the server (free agent slots), where the orchestrator runs, and how many connections the server and this Mac poll. Connections whose login stays on this Mac, such as GitHub CLI accounts, are counted and explained. The row is *Almost ready* while the server is silent or its task agent is signed out. **Sign in on server** uses the host of the last setup, remembered in local settings, or else the SSH host whose resolved address matches the paired server. While a run is in progress, the row shows *step N of 6*, a progress bar, and each step's result and duration.
+### The steps of a run
+
+1. **Connect.** The app opens one SSH connection in batch mode, and each later step uses it again. The app makes sure that the server has Linux with systemd. It finds if the login is root, has sudo without a password, or needs a sudo password. It also finds an existing installation.
+2. **Copy the app.** The app sends the service files (`*.py`, `ui`, `vendor`, `deploy` and `skills`) as a tar archive. They go to a temporary folder in the home folder of the SSH user.
+3. **Install the service.** The app runs `deploy/install-vps.sh` as root. If the app is already on the server, this step updates the code and keeps the workspace, the key and the logins. The step also sets the [firewall](#firewall).
+4. **Install the task agent.** The app installs the CLI that is selected on the Mac, `@anthropic-ai/claude-code` or `@openai/codex`. It uses npm for the service user. If the CLI is already installed, the app does not install it again.
+5. **Start the service.** The app waits until the service is active, for a maximum of 60 seconds.
+6. **Pair with this Mac.** The app connects to the loopback dashboard port of the server through the SSH connection (`ssh -W`).
+   - It asks the service for a new one-time dashboard link, opens a session with that link, and asks for a pairing code.
+   - The Mac then joins at `<resolved host>:8802`.
+   - If the server is already a paired instance at that address, the app skips this step.
+
+### The sudo password
+
+The app asks for a sudo password only if the server needs one. It asks in the connect step, and the guide shows a password field for this host. If the password is incorrect, the app asks again. After three incorrect passwords, the run fails.
+
+The password stays in memory for this run and goes to `sudo` on standard input. The app never writes it to a disk or a log, and never syncs it. If the user cancels, the run ends.
+
+### Firewall
+
+If `ufw` is active, the app opens the sync port 8802. The rule is as narrow as the pairing address permits:
+
+| Pairing address | The rule accepts connections from |
+| --- | --- |
+| Tailscale address | The `tailscale0` interface only. |
+| Private address | The private network only. |
+| Public address | All addresses. |
+
+With each rule, the sync port accepts only paired instances over mutual TLS. The app cannot change the cloud firewall of a provider.
+
+### Sign-in on the server
+
+This step comes after the run and needs the user, because the subscription login is interactive. **Sign in on server** opens Terminal with `ssh -t <host> sudo -u memyselfai -i claude auth login`, or the equivalent command for Codex. The row shows the task agent of the server as ready after the paired server reports that its selected CLI is signed in.
+
+After the pairing, the connections and the orchestrator move to the server without help, as [instances and sync](instances-and-sync.md) describes.
+
+### The server checklist
+
+After the pairing, the server row is a live checklist. The app makes it from the synced records of the instances. The checklist shows these items:
+
+- The server is installed and paired, with its address.
+- The server is online and syncs, with the time of the last contact and any sync error.
+- The task agent is signed in on the server, with the number of free agent slots.
+- Where the orchestrator operates.
+- How many connections the server polls, and how many this Mac polls.
+
+Some connections have a login that stays on this Mac, for example GitHub CLI accounts. The checklist counts them and tells why they stay.
+
+The row is “Almost ready” while the server is silent or its task agent is signed out. **Sign in on server** uses the host of the last setup, which the app keeps in its local settings. If there is no such host, it uses the SSH host whose resolved address agrees with the paired server.
+
+During a run, the row shows “step N of 6”, a progress bar, and the result and duration of each step.
 
 ### Failures
 
-Each failure stops the run, keeps the completed steps' results, and shows what went wrong and the one thing to do about it. **Retry** starts the run again from the first step. Re-running is safe, because the installer is idempotent and pairing is skipped once done.
+Each failure stops the run and keeps the results of the completed steps. The guide shows what went wrong and the one thing that the user must do. **Retry setup** starts the run again from the first step. This is safe, because the user can run the installer again with the same result, and the app skips the pairing if it is done.
 
-| Failure | Message |
+```mermaid
+stateDiagram-v2
+    state "Needs a password" as Password
+    [*] --> Running: Set up server
+    Running --> Password: sudo needs a password
+    Password --> Running: The user gives the password
+    Password --> Failed: Three incorrect passwords
+    Running --> Failed: A step fails
+    Running --> Cancelled: The user cancels
+    Password --> Cancelled: The user cancels
+    Failed --> Running: Retry setup, from the first step
+    Running --> Done: All six steps are done or skipped
+```
+
+| Failure | Message to the user |
 | --- | --- |
-| SSH needs a password, key passphrase or a new host-key confirmation | Connect once from Terminal (`ssh <host>`), add the key to the SSH agent, then retry |
-| Not Linux, or no systemd | This server can't run the automatic setup. Use the Docker steps in the VPS guide |
-| Wrong sudo password | Ask again for the password |
-| Installer or npm fails | The last lines of its output |
-| Service not active after 60 seconds | Check `journalctl -u memyselfai` on the server |
-| Port 8802 unreachable from the Mac | Allow TCP port 8802 in the provider's firewall, then retry |
+| SSH does not know the host key. | Connect one time from Terminal (`ssh <host>`) to confirm the key, then retry. |
+| SSH needs a password or a key passphrase. | Add the key to the SSH agent, then retry. |
+| The host name has no address. | Examine the HostName in the SSH configuration. |
+| The server drops the connection before it starts. | Examine the SSH service or the firewall from the web console of the provider, then retry. |
+| The server does not answer on its SSH port. | Make sure that the server is in operation, then retry. |
+| The server does not have Linux, or does not have systemd. | “This server can't run the automatic setup”. Use the Docker steps in the VPS guide. |
+| The SSH user is not root and has no sudo. | Use a host entry that logs in as root or as an administrator. |
+| The sudo password is incorrect. | Type the password again. |
+| The installer or npm fails. | The last lines of its output. |
+| The service is not active after 60 seconds. | Examine `journalctl -u memyselfai` on the server. |
+| The Mac cannot connect to port 8802. | Open TCP port 8802 in the firewall of the provider, then retry. |
 
 ### Permission boundaries
 
-- The setup writes only to the chosen server, which the user picked by name. It never sends anything to a connected account.
-- It uses the user's own SSH configuration and agent. It stores no SSH keys or passwords. `BatchMode=yes` prevents any hidden prompt.
-- The SSH control socket lives in a private temporary folder and is closed when the run ends.
-- Pairing uses the existing one-time code and pinned certificates. The code travels only inside the SSH connection.
+- The setup writes only to the server that the user selected by name. It never sends anything to a connected account.
+- It uses the SSH configuration and the SSH agent of the user. It stores no SSH keys and no passwords. `BatchMode=yes` prevents a hidden prompt.
+- The SSH control socket is in a private temporary folder. The app closes the socket when the run ends.
+- The pairing uses the usual one-time code and pinned certificates. The code goes only through the SSH connection.
 
 ## Acceptance criteria
 
-- On a fresh workspace, the app opens on Setup. With Claude Code installed and signed in, the task agent row is ready without any click.
-- With the GitHub CLI signed in and no connection, one click on **Connect GitHub as @login** adds the account. The accounts row turns ready.
-- Home shows the setup card while a required step is not ready, and hides it once dismissed or complete.
-- The VPS host list includes hosts from an included SSH config file and leaves out `Host *` patterns.
-- A setup run against a fake `ssh` executable goes through connect, copy, install, agent install, wait and pair in order, and records each step's result.
-- A server that needs a sudo password pauses the run and resumes with the password on standard input. The password does not appear in the stored run state, activity log or command arguments.
-- A non-Linux server, a failed SSH connection and an unreachable sync port each stop the run with the message above. Retry starts again.
-- An already-paired server at the same address skips pairing.
-- The Setup page shows the required-step count, the step bar and a Next box with the next step's action. Each flow chip jumps to its step.
-- A paired server whose task agent is signed out shows *Almost ready* and a **Sign in on server** action, including after an app restart.
-- The server checklist reports last seen, free slots, where the orchestrator runs, and connections polled on each side, including those that stay on this Mac.
-- Asking the server for a dashboard link signals only the service's main process, never a running agent.
+`tests/test_vps_setup.py` covers the service, with fixtures and a fake `ssh` executable. No test file covers the page itself. Examine criteria 1, 3 and 9 in the dashboard. For criterion 12, read the command in `vps_setup.py`.
 
-Verified with fixture tests and a fake `ssh` executable, and once against a real Ubuntu 26.04 VPS reached over Tailscale: every step completed in about a minute and the two instances exchanged a sync round. The user then signed in the server's task agent, and the paired Mac reported it ready.
+1. In a new workspace, the app opens on the start card in the Inbox. If Claude Code is installed and signed in, the task agent row in Settings → Setup is ready without a click.
+2. If the GitHub CLI is signed in and there is no connection, one click on **Connect GitHub as @login** adds the account. The accounts row becomes ready.
+3. The Inbox shows the setup card while a required step is not ready. It hides the card after the user dismisses it or completes the steps.
+4. The list of VPS hosts contains the hosts from an included SSH configuration file. It does not contain `Host *` patterns.
+5. A setup run with a fake `ssh` executable does connect, copy, install, agent install, wait and pair in this sequence. It records the result of each step.
+6. A server that needs a sudo password stops the run temporarily. The run continues with the password on standard input. The password does not show in the stored run state, the activity log or the command arguments.
+7. A server without Linux or a failed SSH connection stops the run with the message above. A sync port that the Mac cannot connect to does the same. Retry starts the run again.
+8. If the server is already paired at the same address, the run skips the pairing.
+9. The Setup page shows the number of required steps, the step bar and a Next box with the action of the next step. Each step in the flow moves the page to its row.
+10. A paired server with a signed-out task agent shows “Almost ready” and a **Sign in on server** action. This is also true after the app starts again.
+11. The server checklist shows the last contact, the free slots, where the orchestrator operates, and the connections that each side polls. These include the connections that stay on this Mac.
+12. When the app asks the server for a dashboard link, it sends the signal only to the main process of the service. It never sends the signal to an agent.
+
+The setup also passed one time on a real VPS with Ubuntu 26.04, which the Mac connected to over Tailscale. All the steps together took approximately one minute, and the two instances exchanged a sync round. The user then signed in the task agent of the server, and the paired Mac reported it as ready.

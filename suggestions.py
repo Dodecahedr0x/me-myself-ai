@@ -332,7 +332,8 @@ class Suggestions:
             evidence, gaps = self.gather(config, now)
             signature = fingerprint([(k, r.get("generation")) for k, r in sorted(evidence.items())])
             last = self.db.get("config", "suggestion_scan") or {}
-            tasks = [t for t in self.db.rows("tasks") if not scope.task(t)]
+            # An unstarted backlog ticket is not work in hand, so its item can still be suggested.
+            tasks = [t for t in self.db.rows("tasks") if not scope.task(t) and not self.engine.unpromoted(t)]
             prior = [s for s in self.db.rows("suggestions") if not scope.task(s)]
             covered = {t["id"] for t in tasks} | {s["anchor"] for s in prior}
             if any(
@@ -374,12 +375,13 @@ class Suggestions:
         prior = self.db.rows("suggestions")
         used = {s["anchor"] for s in prior}
         titles = {s["title"].strip().casefold() for s in prior} | {
-            t["title"].strip().casefold() for t in self.db.rows("tasks")
+            t["title"].strip().casefold() for t in self.db.rows("tasks") if not self.engine.unpromoted(t)
         }
         for p in proposals:
             anchor = p["anchor"]
             refs = list(dict.fromkeys([anchor, *p["evidence"]]))
-            if anchor in used or self.db.get("tasks", anchor) or any(k not in evidence for k in refs):
+            ticket = self.db.get("tasks", anchor)
+            if anchor in used or (ticket and not self.engine.unpromoted(ticket)) or any(k not in evidence for k in refs):
                 continue
             rows = [evidence[k] for k in refs]
             if rows[0]["source"] == "Mac app" or p["title"].strip().casefold() in titles:
@@ -426,7 +428,8 @@ class Suggestions:
                 return False
             if "connection" in r:
                 e = self.db.get("events", r["id"])
-                if (self.db.get("tasks", r["id"]) or {}).get("status") in {"skipped", "dismissed", "closed", "paused"}:
+                t = self.db.get("tasks", r["id"])
+                if t and t["status"] in {"skipped", "dismissed", "closed", "paused"} and not self.engine.unpromoted(t):
                     return False
                 if (
                     not e
@@ -452,7 +455,13 @@ class Suggestions:
                 primary = s["evidence"][0]
                 event = self.db.get("events", s["anchor"]) if "connection" in primary else None
                 task_id = event["id"] if event else s["id"]
-                if not self.db.get("tasks", task_id):
+                ticket = self.db.get("tasks", task_id)
+                if ticket and self.engine.unpromoted(ticket):
+                    self.engine.promote(ticket, "Promoted from a suggestion", title=s["title"], body=s["body"],
+                                        project=s["project"], reason=s["reason"], surfaced_reason=s["reason"],
+                                        evidence=s["evidence"],
+                                        source_connection=self.evidence_connection(primary))
+                elif not ticket:
                     fields = dict(
                         id=task_id,
                         source="Activity suggestion",

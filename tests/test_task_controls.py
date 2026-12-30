@@ -83,8 +83,12 @@ class TaskControlsTests(unittest.TestCase):
         self.engine = Engine(self.root / "state")
         self.assertEqual(self.engine.state()["ignorelist"]["projects"], ["Group"])
         self.ignore()
-        self.assertEqual(self.engine.db.get("tasks", self.key)["status"], "queued")
-        self.assertEqual(self.engine.db.get("tasks", self.key)["draft"], "")
+        # The proposal comes back for a fresh approval; the version seen before the pause stays refused.
+        resumed = self.engine.db.get("tasks", self.key)
+        self.assertEqual((resumed["status"], resumed["draft"]), ("review", "publish"))
+        self.assertGreater(resumed["version"], version)
+        with self.assertRaises(ValueError):
+            self.engine.deliver(self.key, version)
 
     def test_slug_excludes_only_matching_repo_and_suggestions(self):
         self.engine.ingest(self.conn, self.raw)

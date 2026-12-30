@@ -84,22 +84,38 @@ def fingerprint(cert_pem):
     return hashlib.sha256(der).hexdigest()
 
 
+IDENTITY_CONFIG = """[req]
+distinguished_name = dn
+x509_extensions = identity
+prompt = no
+[dn]
+CN = {cn}
+[identity]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,digitalSignature,keyCertSign
+subjectKeyIdentifier = hash
+"""
+
+
 def make_identity(directory, instance_id):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     key, cert = directory / "key.pem", directory / "cert.pem"
     if not cert.exists():
         old = os.umask(0o077)
+        # Our own config, not the system default: OpenSSL 1.1's default adds basicConstraints itself,
+        # and a duplicate extension makes OpenSSL 3 reject the certificate as a trust anchor.
+        config = directory / "openssl.cnf"
         try:
+            config.write_text(IDENTITY_CONFIG.format(cn="memyselfai-" + instance_id))
             subprocess.run(
-                [_openssl(), "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                 "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "36500",
-                 "-subj", "/CN=memyselfai-" + instance_id,
-                 "-addext", "basicConstraints=critical,CA:TRUE",
-                 "-addext", "keyUsage=critical,digitalSignature,keyCertSign"],
+                [_openssl(), "req", "-x509", "-config", str(config), "-newkey", "ec",
+                 "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                 "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "36500"],
                 check=True, capture_output=True, timeout=30,
             )
         finally:
+            config.unlink(missing_ok=True)
             os.umask(old)
     os.chmod(key, 0o600)
     return key, cert
@@ -164,7 +180,7 @@ class Sync:
                 db.put("local", me)
         self.id = me["instance"]
         self.clock = Clock(self.id, now)
-        last = self.newest_hlc()
+        last = max((hlc for _, hlc in self.last_entries()), default=None)
         if last:
             self.clock.observe(last)
         self.key_path = self.cert_path = None
@@ -178,17 +194,18 @@ class Sync:
                 if not p.get("trusted") and not p.get("removed"):
                     db.put("peers", {**p, "trusted": True, "state": "paired"})
 
-    def newest_hlc(self):
-        """The highest clock in the log. An origin's clock only rises, so its last entry holds its highest, and
-        stepping from origin to origin through the unique index reads one entry each instead of the whole log."""
-        best, origin = None, ""
+    def last_entries(self):
+        """(seq, clock) of each origin's last log entry. An origin's clock only rises, so these hold the highest
+        clock in the log. Steps from origin to origin through the unique index, not over the whole log."""
+        found, origin = [], ""
         while True:
             row = self.db.conn.execute(
-                "SELECT origin,hlc FROM changes WHERE origin=(SELECT min(origin) FROM changes WHERE origin>?)"
+                "SELECT origin,seq,hlc FROM changes WHERE origin=(SELECT min(origin) FROM changes WHERE origin>?)"
                 " ORDER BY origin_seq DESC LIMIT 1", (origin,)).fetchone()
             if not row:
-                return best
-            origin, best = row[0], max(best or "", row[1])
+                return found
+            origin = row[0]
+            found.append(row[1:])
 
     # Local identity and peers
 
@@ -306,7 +323,7 @@ class Sync:
             try:
                 package = self.package_hook(item, to)
             except Exception as exc:
-                self.db.log("Handoff not offered", f"{item}: {exc}")
+                self.db.log("Handoff not offered", f"{item}: {exc}", task=item[5:] if item.startswith("task:") else "")
                 return False
         with self.db.atomic():
             record = self.owner(item)
@@ -371,7 +388,8 @@ class Sync:
                     latest["answer"] = "cancel_ack"
                 elif accepted is None:
                     latest.update(answer="declined", reason=reason[:300])
-                    self.db.log("Handoff declined", f"{offer['item']}: {reason}")
+                    self.db.log("Handoff declined", f"{offer['item']}: {reason}",
+                                task=offer["item"][5:] if offer["item"].startswith("task:") else "")
                 else:
                     self.db.put("owners", dict(id=offer["item"], owner=self.id, epoch=offer["epoch"], at=self.now()))
                     prefix, _, key = offer["item"].partition(":")
@@ -511,6 +529,38 @@ class Sync:
         cols = ("seq", "origin", "origin_seq", "hlc", "bucket", "id", "field", "value", "epoch")
         return [dict(zip(cols, r)) for r in rows]
 
+    # A log entry that can no longer change any instance's data. `clocks` names the entry that won each field.
+    # Activity, logins and owners never match: applying one of those a second time is not harmless. A record's
+    # first entry ("*") stays while the record exists, so a new peer never sees it half built.
+    SUPERSEDED = """substr(bucket,1,1)!='@' AND bucket!='owners' AND (
+        (field!='*' AND EXISTS (SELECT 1 FROM clocks c WHERE c.bucket=changes.bucket AND c.id=changes.id
+                                AND c.field=changes.field AND c.hlc>changes.hlc))
+        OR (EXISTS (SELECT 1 FROM clocks c WHERE c.bucket=changes.bucket AND c.id=changes.id
+                    AND c.field='' AND c.hlc>changes.hlc)
+            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.bucket=changes.bucket AND r.id=changes.id)))"""
+
+    def compact(self, step=5000, pause=0.005):
+        """Drop log entries that a later one replaced, and worktree bundles of answered handoffs. Works in short
+        steps so other work continues. Returns the number of entries. See docs/specs/performance.md#storage-cleanup."""
+        with self.db.atomic():
+            for (key,) in self.db.conn.execute(
+                "SELECT b.id FROM records b JOIN records h ON h.bucket='handoffs' AND h.id=b.id"
+                " WHERE b.bucket='bundles' AND coalesce(json_extract(h.data,'$.answer'),'')!=''").fetchall():
+                self.db.delete("bundles", key)
+            # New entries take the number after the last one, per instance and per origin, so the last ones stay.
+            keep = [seq for seq, _ in self.last_entries()]
+            head = self.head()
+        removed = 0
+        for low in range(0, head, step):
+            if self.stop.is_set():
+                break
+            with self.db.atomic():
+                removed += self.db.conn.execute(
+                    f"DELETE FROM changes WHERE seq>? AND seq<=? AND seq<? AND seq NOT IN ({','.join('?' * len(keep))})"
+                    f" AND {self.SUPERSEDED}", (low, low + step, head, *keep)).rowcount
+            time.sleep(pause)
+        return removed
+
     def head(self):
         return self.db.conn.execute("SELECT coalesce(max(seq),0) FROM changes").fetchone()[0]
 
@@ -574,6 +624,8 @@ class Sync:
         if field == "*":
             fields = {name: v for name, v in value.items()
                       if name != "id" and self._newer(bucket, key, name, ch["hlc"])}
+            if not fields and set(value) - {"id"}:
+                return  # all older than what is here, or than the record's deletion
             row = dict(self.db.get(bucket, key) or {"id": key})
             row.update(fields)
             self.db.put(bucket, row)
@@ -595,10 +647,11 @@ class Sync:
         self.db.put(bucket, row)
 
     def _newer(self, bucket, key, field, hlc):
-        """Last writer wins per field. Records the clock when the change wins."""
-        clock = self.db.conn.execute("SELECT hlc FROM clocks WHERE bucket=? AND id=? AND field=?",
-                                     (bucket, key, field)).fetchone()
-        if clock and clock[0] >= hlc:
+        """Last writer wins per field, and a deletion wins over everything before it. Records the clock when
+        the change wins."""
+        clock = self.db.conn.execute("SELECT max(hlc) FROM clocks WHERE bucket=? AND id=? AND field IN (?,'')",
+                                     (bucket, key, field)).fetchone()[0]
+        if clock and clock >= hlc:
             return False
         self.db.conn.execute("INSERT INTO clocks VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET hlc=excluded.hlc",
                              (bucket, key, field, hlc))

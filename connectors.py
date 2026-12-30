@@ -542,20 +542,21 @@ def github_open_work(account, view, page):
 
 
 def github_own_open_issues(account):
-    """Open issues the account wrote or is assigned to, in any repository. See connectors.md."""
+    """Open issues the account wrote or is assigned to, and open pull requests it wrote, in any
+    repository. See connectors.md and task-workflow.md (your own open pull requests)."""
     token = github_credential(account)
     user = account["identity"]
     found = {}
-    for role in ("assignee", "author"):
+    for kind, role in (("issue", "assignee"), ("issue", "author"), ("pr", "author")):
         page = 1
         while True:
             response, _ = _gh(
                 "/search/issues",
                 token,
-                dict(q=f"is:open is:issue {role}:{user}", sort="updated", order="desc", per_page=100, page=page),
+                dict(q=f"is:open is:{kind} {role}:{user}", sort="updated", order="desc", per_page=100, page=page),
             )
             for row in response["items"]:
-                if "pull_request" in row or type(row.get("number")) is not int:
+                if ("pull_request" in row) != (kind == "pr") or type(row.get("number")) is not int:
                     continue
                 repo = validate(
                     "github", {"repository": row["repository_url"].removeprefix("https://api.github.com/repos/")}
@@ -564,6 +565,32 @@ def github_own_open_issues(account):
             if page * 100 >= min(response["total_count"], 1000):
                 break
             page += 1
+    return list(found.values())
+
+
+def github_merge_candidates(account):
+    """Open, non-draft pull requests the account wrote or reviewed, in any repository.
+
+    Only the search hit; mergeflow.proposal decides whether each can be merged now.
+    See docs/specs/merge-ready-pull-requests.md."""
+    token = github_credential(account)
+    user = account["identity"]
+    found = {}
+    for role in ("author", "reviewed-by"):
+        response, _ = _gh(
+            "/search/issues",
+            token,
+            dict(q=f"is:open is:pr draft:false {role}:{user}", sort="updated", order="desc", per_page=100),
+        )
+        if response.get("incomplete_results"):
+            raise ValueError("GitHub returned incomplete search results.")
+        for row in response["items"]:
+            if "pull_request" not in row or type(row.get("number")) is not int or row["number"] < 1:
+                continue
+            repo = validate(
+                "github", {"repository": row["repository_url"].removeprefix("https://api.github.com/repos/")}
+            )["repository"]
+            found[(repo.casefold(), row["number"])] = dict(repo=repo, number=row["number"])
     return list(found.values())
 
 

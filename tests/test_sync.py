@@ -136,19 +136,6 @@ class LogTests(Base):
         exchange(c, b)
         self.assertEqual(c.sync.head(), before)
 
-    def test_restart_resumes_from_the_highest_clock_of_any_origin(self):
-        a, b, c = self.node("a"), self.node("b"), self.node("c")
-        self.assertIsNone(a.sync.newest_hlc())
-        trust(a, b, c)
-        for n in (a, b, c, a):
-            self.clock.advance(5)
-            with n.db.atomic():
-                n.db.put("tasks", dict(id=n.name, title=str(self.clock())))
-        settle([a, b, c])
-        for n in (a, b, c):
-            highest = n.db.conn.execute("SELECT max(hlc) FROM changes").fetchone()[0]
-            self.assertEqual(n.sync.newest_hlc(), highest)
-
     def test_edits_while_cut_off_converge_to_the_later_one(self):
         a, b = self.node("a"), self.node("b")
         trust(a, b)
@@ -291,6 +278,134 @@ class OwnershipTests(Base):
         self.assertTrue(b.sync.owns("task:t1"))
 
 
+class CleanupTests(Base):
+    """Dropping replaced log entries. See docs/specs/performance.md#storage-cleanup."""
+
+    def contents(self, node):
+        c = node.db.conn
+        return ({(b, k): json.loads(d) for b, k, d in c.execute("SELECT bucket,id,data FROM records")
+                 if b not in sync.LOCAL_BUCKETS and not (b == "owners" and k == sync.ORCHESTRATOR)},
+                sorted(c.execute("SELECT at,kind,task,detail FROM activity"
+                                 " WHERE kind!='Ownership conflict resolved'").fetchall()))  # a local note
+
+    def entries(self, node, key):
+        return node.db.conn.execute("SELECT field,value FROM changes WHERE id=? ORDER BY seq", (key,)).fetchall()
+
+    def test_a_record_keeps_its_first_entry_and_the_last_value_of_each_field(self):
+        a, b = self.node("a"), self.node("b")
+        trust(a, b)
+        for n in range(50):
+            with a.db.atomic():
+                a.db.put("tasks", dict(id="t", title="T", version=n))
+        a.db.log("queued", "Task created", task="t")
+        self.assertEqual(a.sync.compact(), 48)
+        self.assertEqual([f for f, _ in self.entries(a, "t")], ["*", "version"])
+        self.assertEqual(a.sync.compact(), 0)
+        exchange(a, b)
+        self.assertEqual(self.contents(a), self.contents(b))
+        # The numbers continue after the last entry, so a peer that is up to date misses nothing.
+        sent = a.sync.peer(b.id)["acked"]
+        a.db.put("tasks", dict(id="t", title="Later", version=99))
+        self.assertGreater(a.sync.head(), sent)
+        exchange(a, b)
+        self.assertEqual(b.db.get("tasks", "t")["title"], "Later")
+
+    def test_the_last_entry_stays_even_when_it_was_replaced(self):
+        a, b = self.node("a"), self.node("b")
+        trust(a, b)
+        with a.db.atomic():
+            a.db.put("bundles", dict(id="x", data="y" * 1000))
+        a.db.delete("bundles", "x")
+        head = a.sync.head()
+        a.sync.compact()
+        self.assertEqual(a.sync.head(), head)
+        self.assertEqual([f for f, _ in self.entries(a, "x")], [""])
+
+    def test_a_deleted_record_does_not_return_from_a_peer_that_kept_the_history(self):
+        a, b, c = self.node("a"), self.node("b"), self.node("c")
+        trust(a, b)
+        with a.db.atomic():
+            a.db.put("context", dict(id="x", body="old"))
+        exchange(a, b)
+        a.db.delete("context", "x")
+        exchange(a, b)
+        a.sync.compact()
+        trust(a, b, c)
+        exchange(c, a)
+        exchange(c, b)
+        self.assertIsNone(c.db.get("context", "x"))
+
+    def test_bundles_of_answered_handoffs_go_and_open_ones_stay(self):
+        a, b = self.node("a"), self.node("b")
+        trust(a, b)
+        with a.db.atomic():
+            for key, answer in (("open", ""), ("no", "declined"), ("late", "cancel_ack")):
+                a.db.put("bundles", dict(id=key, bundle="z"))
+                a.db.put("handoffs", {"id": key, "item": "task:" + key, "epoch": 2, "from": a.id, "to": b.id,
+                                      "at": self.clock(), "answer": answer})
+            a.db.put("bundles", dict(id="early", bundle="z"))  # its handoff has not arrived yet
+        a.sync.compact()
+        self.assertEqual({r["id"] for r in a.db.rows("bundles")}, {"open", "early"})
+
+    def test_cleanup_at_any_time_changes_no_instance_and_no_later_peer(self):
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                self.setUp()
+                rng = random.Random(seed)
+                nodes = [self.node(f"n{i}") for i in range(3)]
+                trust(*nodes)
+                for step in range(300):
+                    self.clock.advance(rng.random())
+                    i, op = rng.randrange(3), rng.random()
+                    x, key = nodes[i], f"{i}-{rng.randrange(6)}"  # each record has one writer, as ownership gives
+                    bucket = rng.choice(["tasks", "context"])
+                    row = x.db.get(bucket, key)
+                    if op < 0.55:
+                        with x.db.atomic():
+                            x.db.put(bucket, {**(row or {"id": key}), rng.choice("abc"): step})
+                            x.db.log("edit", str(step), task=key)
+                    elif op < 0.65 and row:
+                        x.db.delete(bucket, key)
+                    elif op < 0.7:
+                        x.crash()
+                    elif op < 0.8:
+                        x.sync.compact(step=rng.choice([1, 7, 5000]), pause=0)
+                    else:
+                        exchange(x, nodes[(i + 1) % 3])
+                settle(nodes)
+                expected = self.contents(nodes[0])
+                nodes[0].sync.compact(pause=0)
+                late = [self.node("late0"), self.node("late1")]
+                for new, old in zip(late, nodes):
+                    trust(new, old)
+                    exchange(new, old)
+                for n in (*nodes[1:], *late):
+                    self.assertEqual(self.contents(n), expected)
+
+    def test_space_returns_to_the_disk_and_records_keep_their_order(self):
+        a, b = self.node("a"), self.node("b")
+        trust(a, b)
+        for n in range(200):
+            a.db.put("tasks", dict(id=f"t{n % 5}", body=str(n) * 2000))
+        before, order = (a.root / "workspace.sqlite3").stat(), [r["id"] for r in a.db.rows("tasks")]
+        self.assertEqual(a.db.shrink(least=0), 0)  # nothing to give back yet
+        a.sync.compact(pause=0)
+        self.assertGreater(a.db.shrink(least=0), 0)
+        self.assertEqual([r["id"] for r in a.db.rows("tasks")], order)
+        self.assertEqual(a.db.conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_restart_resumes_from_the_highest_clock_of_any_origin(self):
+        a, b, c = self.node("a"), self.node("b"), self.node("c")
+        trust(a, b, c)
+        for n in (a, b, c, a):
+            self.clock.advance(5)
+            n.db.put("tasks", dict(id=n.name, title=str(self.clock())))
+        settle([a, b, c])
+        for n in (a, b, c):
+            highest = n.db.conn.execute("SELECT max(hlc) FROM changes").fetchone()[0]
+            self.assertEqual(max(hlc for _, hlc in n.sync.last_entries()), highest)
+
+
 class FaultTests(Base):
     """Random partitions, crashes and handoffs. No takeover, so ownership must stay exclusive."""
 
@@ -423,7 +538,8 @@ class PairingTests(unittest.TestCase):
         with self.vps.db.atomic():
             self.vps.db.put("tasks", dict(id="from-vps", title="VPS task"))
         self.laptop.exchange_all()
-        self.assertEqual(self.laptop.peer(self.vps.id)["state"], "connected")
+        peer = self.laptop.peer(self.vps.id)
+        self.assertEqual(peer["state"], "connected", peer.get("error"))
         self.assertEqual(self.vps.db.get("tasks", "from-laptop")["title"], "Laptop task")
         self.assertEqual(self.laptop.db.get("tasks", "from-vps")["title"], "VPS task")
         self.assertEqual(self.vps.workspace_key(), self.laptop.workspace_key())
@@ -506,6 +622,15 @@ class EngineTests(EngineBase):
         self.assertEqual(asked["repository_options"], folders)
         for _ in range(3):
             self.assertEqual(probe()["version"], asked["version"])
+
+    def test_storage_is_cleaned_once_a_day(self):
+        with patch.object(self.laptop, "clean_storage") as clean:
+            for advance, runs in ((0, 0), (121, 1), (3600, 1), (86400, 2)):
+                self.clock.advance(advance)
+                self.laptop.tick()
+                for job in list(self.laptop.jobs.values()):
+                    job.result(timeout=10)
+                self.assertEqual(clean.call_count, runs)
 
     def test_task_appears_on_the_peer_and_runs_only_on_its_owner(self):
         t = self.laptop.new_task("Draft the reply", self.laptop.global_project, "Body")
@@ -735,6 +860,21 @@ class CapacityTests(CapacityBase):
         self.clock.advance(120)
         self.assertFalse(self.laptop.absent(), "waking resumes work")
 
+    def test_backlog_ticket_moves_only_with_its_connection(self):
+        """The instance that reads an account also inspects its tickets. See ticket-board.md."""
+        with self.laptop.db.atomic():
+            for conn in (dict(id="mail", kind="email", label="Mail", config={}, status="Connected", next=10**12),
+                         dict(id="gh", kind="github", label="Repo", config={"repository": "a/b"}, next=10**12,
+                              auth_method="gh_repository", status="Connected")):
+                self.laptop.db.put("connections", conn)
+                self.laptop.ingest(conn, dict(key="1", timestamp=self.clock(), title="Hi", body="", account="me",
+                                              destination=conn["id"], authored=False, owned=False, context={}))
+        tickets = {t["destination"]: t["id"] for t in self.laptop.db.rows("tasks")}
+        self.link()
+        self.laptop.prepare_absence("sleeping", timeout=5, exchange=lambda capacity: self.link())
+        self.assertTrue(self.vps.owns("connection:mail") and self.vps.owns("task:" + tickets["mail"]))
+        self.assertTrue(self.laptop.owns("connection:gh") and self.laptop.owns("task:" + tickets["gh"]))
+
     def test_absence_without_a_reachable_peer_keeps_work(self):
         t = self.queued(self.laptop)
         calls = []
@@ -882,8 +1022,49 @@ class WorktreeHandoffTests(GitBase):
         self.assertTrue(self.vps.owns("task:" + t["id"]))
         self.assertEqual(taken["repository"], str(self.vps_checkout.resolve()))
         self.assertEqual(taken["worktree"], "")
-        self.assertEqual(taken["status"], "queued")
+        # Waiting for the user's answer: keeps its question instead of running and asking it again.
+        self.assertEqual((taken["status"], taken["question"]), ("question", "Which approach?"))
         self.assertIn("could not be reached", taken["reason"])
+        self.vps.action(dict(op="answer", id=t["id"], version=taken["version"], text="The simpler one"))
+        self.assertEqual(self.vps.db.get("tasks", t["id"])["status"], "queued")
+        seen = []
+        with patch("engine.worker.run_agent", side_effect=lambda role, payload, *a: seen.append(payload) or dict(
+                outcome="question", kind="coding", text="Which approach?")):
+            self.vps.process(t["id"])
+        resumed = self.vps.db.get("tasks", t["id"])
+        self.assertTrue(resumed["worktree"].startswith(str(self.vps.db.root.resolve())), resumed)
+        self.assertIn("The simpler one", json.dumps(seen[0]))
+
+    def test_takeover_requeues_a_running_worktree_task(self):
+        self.vps.action(dict(op="instance_checkout", path=str(self.vps_checkout)))
+        t, _ = self.coding_task()
+        with self.laptop.db.atomic():
+            self.laptop.db.put("tasks", {**self.laptop.db.get("tasks", t["id"]), "status": "working", "question": ""})
+        self.laptop.record_origins()
+        self.link()
+        self.clock.advance(engine.TAKEOVER_SECONDS + 1)
+        self.assertGreaterEqual(self.vps.auto_takeover(), 1)
+        taken = self.vps.db.get("tasks", t["id"])
+        self.assertEqual((taken["status"], taken["worktree"]), ("queued", ""))
+
+    def test_takeover_never_repeats_an_open_send_of_a_worktree_task(self):
+        # The provider may already have the write. Queueing the task again could publish it twice.
+        self.vps.action(dict(op="instance_checkout", path=str(self.vps_checkout)))
+        for status in ("sending", "uncertain"):
+            t, _ = self.coding_task()
+            with self.laptop.db.atomic():
+                self.laptop.db.put("tasks", {**self.laptop.db.get("tasks", t["id"]), "status": status, "question": "",
+                                             "operation": "publish branch", "draft": "The branch"})
+            with self.subTest(status):
+                self.laptop.record_origins()
+                self.link()
+                self.clock.advance(engine.TAKEOVER_SECONDS + 1)
+                self.assertGreaterEqual(self.vps.auto_takeover(), 1)
+                taken = self.vps.db.get("tasks", t["id"])
+                self.assertEqual((taken["status"], taken["draft"], taken["worktree"]), ("uncertain", "The branch", ""))
+                self.vps.action(dict(op="reconcile", id=t["id"], version=taken["version"], delivered=False))
+                self.assertEqual(self.vps.db.get("tasks", t["id"])["status"], "review", "only the user can send it again")
+            self.link()
 
     def test_coding_task_without_repository_stays(self):
         self.busy(self.laptop)
@@ -952,6 +1133,7 @@ class TakeoverTests(CapacityBase):
         sending = self.queued(self.laptop, "Sending", status="review", draft="Hi", account="me", destination="you")
         working = self.queued(self.laptop, "Working")
         review = self.queued(self.laptop, "Review", status="review", draft="Draft", account="me", destination="you")
+        reviewing = self.queued(self.laptop, "Reviewing", status="reviewing", result="Finished work")
         local = self.queued(self.laptop, "Local", evidence=[{"source": "Git", "folder": "/tmp/repo"}])
         with self.laptop.db.atomic():
             self.laptop.db.put("tasks", {**self.laptop.db.get("tasks", sending["id"]), "status": "sending"})
@@ -967,6 +1149,7 @@ class TakeoverTests(CapacityBase):
         self.assertFalse(self.vps.owns("task:" + local["id"]), "desktop-only work stays with its instance")
         self.assertEqual(self.vps.db.get("tasks", sending["id"])["status"], "uncertain")
         self.assertEqual(self.vps.db.get("tasks", working["id"])["status"], "queued")
+        self.assertEqual(self.vps.db.get("tasks", reviewing["id"])["status"], "queued", "its reviewer is gone")
         taken_review = self.vps.db.get("tasks", review["id"])
         self.assertEqual(taken_review["status"], "review")
         with patch.object(self.vps, "settings", return_value={**self.vps.settings(), "dry": False}), \
