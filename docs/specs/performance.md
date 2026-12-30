@@ -37,11 +37,20 @@ The sync log keeps each change. A new peer reads the log from its start. Thus, t
 
 The cleanup starts two minutes after the app starts, and then one time each day. It does these steps:
 
-1. It deletes each worktree bundle whose handoff has an answer. A bundle with an open handoff, or with no handoff record, stays.
-2. It deletes the replaced entries of the sync log, 5,000 entries at a time. Other work continues between the steps.
-3. If a minimum of one quarter of the file and 20 MB are free, it writes the database file again. All other work waits for this step.
+1. It removes the [repeated questions](#repeated-questions) from the activity log.
+2. It deletes each worktree bundle whose handoff has an answer. A bundle with an open handoff, or with no handoff record, stays.
+3. It deletes the replaced entries of the sync log, 5,000 entries at a time. Other work continues between the steps.
+4. If a minimum of one quarter of the file and 20 MB are free, it writes the database file again. All other work waits for this step.
 
 The app logs **Storage cleaned** with the size when it gives space back.
+
+### Repeated questions
+
+The earlier loop put the same event, "Waiting for a checkout", into the activity log many thousand times. The cleanup removes such an event if the event before it for the same task is equal. The first question of each task stays. A question that comes after a different event also stays. No other event is removed.
+
+The app changes the related entries of the sync log to empty entries. Their numbers stay. Thus, a peer that has the original entries cannot send them again. A peer with an earlier version ignores the empty entries.
+
+The app logs **Activity cleaned** with the number of events.
 
 ### Entries that the cleanup deletes
 
@@ -52,7 +61,7 @@ The app logs **Storage cleaned** with the size when it gives space back.
 
 - The first entry of each record that exists. Thus, a new peer never sees an incomplete record.
 - The deletion of a record.
-- Each entry for activity, logins and owners. A second application of these entries is not safe.
+- Each entry for activity, logins and owners, but not the repeated questions. A second application of these entries is not safe.
 - The last entry of the log and the last entry of each origin. New entries get their numbers from these.
 
 A deletion wins over each older change. Thus, a peer that still has the full history cannot bring a deleted record back.
@@ -97,7 +106,4 @@ On a copy of one real workspace, the cleanup decreased the database from 861 MB 
 5. After a cleanup, an up-to-date peer gets each later change. `tests/test_sync.py`
 6. When the file becomes smaller, the records keep their order. `tests/test_sync.py`
 7. The cleanup runs one time each day. `tests/test_sync.py`
-
-## Not implemented
-
-- The activity log keeps each event, also the repeated events from the earlier checkout questions.
+8. The repeated checkout questions go away, and no peer brings them back. Other events stay. `tests/test_sync.py`

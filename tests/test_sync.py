@@ -382,6 +382,44 @@ class CleanupTests(Base):
                 for n in (*nodes[1:], *late):
                     self.assertEqual(self.contents(n), expected)
 
+    def test_repeated_checkout_questions_go_and_do_not_return(self):
+        a, b, c = self.node("a"), self.node("b"), self.node("c")
+        trust(a, b)
+        waiting = ("question", "Waiting for a checkout")
+        for n in (a, b, a, b):
+            n.db.log(*waiting, task="t1")
+            n.db.log(*waiting, task="t2")
+            exchange(a, b)
+        a.db.log("queued", "Found the matching checkout", task="t1")
+        a.db.log(*waiting, task="t1")  # asked again after something happened
+        for _ in range(2):
+            a.db.log("question", "Which release?", task="t2")  # another text is not this loop
+            a.db.log("Sync complete", "Slack")
+        exchange(a, b)
+
+        def seen(node):
+            return [(r["kind"], r["detail"]) for t in ("t1", "t2", "")
+                    for r in reversed(node.db.history()) if r["task"] == t and r["kind"] != "Ownership conflict resolved"]
+
+        kept = [waiting, ("queued", "Found the matching checkout"), waiting,
+                waiting, *[("question", "Which release?")] * 2, *[("Sync complete", "Slack")] * 2]
+        self.assertEqual(a.sync.drop_repeats(step=2), 6)
+        self.assertEqual(seen(a), kept)
+        self.assertEqual(a.sync.drop_repeats(), 0)
+        # A new peer gets the clean log. A peer with the original entries does not bring the rows back.
+        trust(a, b, c)
+        exchange(c, a)
+        self.assertEqual(seen(c), kept)
+        settle([a, b, c])
+        self.assertEqual((seen(a), seen(c)), (kept, kept))
+        # The newest row stays even when it repeats, so later rows get new numbers.
+        for _ in range(3):
+            b.db.log(*waiting, task="t3")
+        newest = b.db.history()[0]["id"]
+        b.sync.drop_repeats()
+        b.db.log("done", "Later", task="t3")
+        self.assertGreater(b.db.history()[0]["id"], newest)
+
     def test_space_returns_to_the_disk_and_records_keep_their_order(self):
         a, b = self.node("a"), self.node("b")
         trust(a, b)

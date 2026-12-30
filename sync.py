@@ -561,6 +561,38 @@ class Sync:
             time.sleep(pause)
         return removed
 
+    # What two instances logged each minute while they reworded each other's checkout question.
+    LOOP = ("question", "Waiting for a checkout")
+
+    def drop_repeats(self, step=5000, pause=0.005):
+        """Remove the activity that the checkout question loop left: an entry that says the same as the entry
+        before it for its task. Returns the number of activity rows. See docs/specs/performance.md#repeated-questions."""
+        def repeats(rows):
+            last, found, seq = {}, [], 0
+            for seq, task, *text in rows:
+                if tuple(text) == self.LOOP and last.get(task) == self.LOOP:
+                    found.append(seq)
+                last[task] = tuple(text)
+            # The next row takes the number after the last one, so the last one stays.
+            return [(n,) for n in found if n != seq]
+
+        with self.db.reader() as conn:  # long reads, so not under the writers' lock
+            shown = repeats(conn.execute("SELECT seq,task,kind,detail FROM activity ORDER BY seq"))
+            logged = repeats(conn.execute(
+                "SELECT seq,json_extract(value,'$.task'),json_extract(value,'$.kind'),json_extract(value,'$.detail')"
+                " FROM changes WHERE bucket='@activity' ORDER BY seq")) if shown else []
+        # A log entry becomes an empty one that every version ignores. Its number stays, so a peer that still
+        # has the original cannot deliver it again.
+        for sql, rows in (("UPDATE changes SET bucket='local',id='',value='null' WHERE seq=?", logged),
+                          ("DELETE FROM activity WHERE seq=?", shown)):
+            for at in range(0, len(rows), step):
+                if self.stop.is_set():
+                    return 0
+                with self.db.atomic():
+                    self.db.conn.executemany(sql, rows[at:at + step])
+                time.sleep(pause)
+        return len(shown)
+
     def head(self):
         return self.db.conn.execute("SELECT coalesce(max(seq),0) FROM changes").fetchone()[0]
 

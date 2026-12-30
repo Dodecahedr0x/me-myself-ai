@@ -656,6 +656,9 @@ class Engine:
 
     def clean_storage(self, _=None):
         """Daily: drop replaced sync history and give the space back. See docs/specs/performance.md#storage-cleanup."""
+        repeated = self.instances.drop_repeats()
+        if repeated:
+            self.db.log("Activity cleaned", f"Removed {repeated:,} repeated checkout questions.")
         removed = self.instances.compact()
         freed = 0 if self.stop.is_set() else self.db.shrink()
         if freed:
