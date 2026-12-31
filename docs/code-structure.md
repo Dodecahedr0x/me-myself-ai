@@ -53,7 +53,18 @@ To add a dashboard operation, write a small handler and add it to the table of i
 
 ## The dashboard page
 
-UI_SECTION
+The page has no build step. `ui/index.html` loads plain scripts in order, and they share one global scope, so a script can use only the top-level values of the scripts before it. The folder stays flat, because the server serves only names without a slash.
+
+| Script | Responsibility |
+| --- | --- |
+| `base.js`, `state.js`, `dialog.js` | Escaping, icons and formatting. The page state and requests. Dialogs. |
+| `projects.js`, `tasks.js`, `proposal.js`, `ticket-log.js`, `task-detail.js` | Parts that several pages show. |
+| `inbox.js`, `board.js`, `activity.js`, `memory.js`, `connections.js`, `settings.js`, `setup.js`, `assistant.js` | One page or panel each. |
+| `shell.js` | Navigation and the page frame. |
+| `actions.js` | The table of button actions. |
+| `app.js` | Page events, keyboard and startup. It loads last. |
+
+Put each value from the workspace through `esc` before it goes into HTML.
 
 ## Rules for new code
 
