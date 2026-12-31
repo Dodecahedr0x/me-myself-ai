@@ -335,7 +335,7 @@ If the dashboard does not have the task yet, the task opens after the next refre
 
 The Inbox is the first view. It has the sidebar, the list of rows that need the user, and the open card. For a task with a worktree, it also shows the code changes beside the card. The [inbox, focus card and board spec](inbox-experience.md) defines the rows, options, keys, priority, Later, undo, the board and notifications.
 
-- **Sidebar.** It shows the brand, then the [four places](simpler-workspace.md#four-places). Inbox has a badge with the number of rows that need the user. The footer names the task agent and the delivery mode, and has a link to Settings → Trust.
+- **Sidebar.** It shows the brand with the [version of the app](app-updates.md#where-the-version-shows), then the [four places](simpler-workspace.md#four-places). Inbox has a badge with the number of rows that need the user. The footer names the task agent and the delivery mode, and has a link to Settings → Trust.
 - **Header.** It shows “Inbox”, the number of tasks that need the user, and the number that the user put off. It has **New task**, **Board** and a menu. The menu has the command palette, the ignore list and “All tasks”.
 - **Project filter.** **Project** limits the list to one project and its child projects. The browser remembers the choice. If the project does not exist now, the filter goes back to “All projects”.
 - **Rows.** They follow the inbox spec, below the pinned Hermes chat. A click on a row opens its card. A click on the Hermes row opens the chat in the position of the card.

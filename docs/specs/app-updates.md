@@ -56,9 +56,11 @@ The copy reads `https://api.github.com/repos/Dodecahedr0x/me-myself-ai/releases/
 
 The app compares the version of the tag with its own version, number by number. Thus `0.10` is newer than `0.9`. An update must have a newer version and an asset with the name for the architecture of this Mac.
 
-### What the menus show
+### Where the version shows
 
-**About MeMyselfAI** in the app menu shows the version of the app. The menu bar menu also shows a line below the service state. The line contains one of these texts:
+The sidebar of the dashboard shows the version of the app below the name. The app gives the version to the service in `MEMYSELFAI_APP_VERSION`, and the service reports it as `app_version`. A service that starts without the app has no version, for example on the Linux server. The sidebar then shows only the name.
+
+**About MeMyselfAI** in the app menu also shows the version. The menu bar menu shows a line below the service state. The line contains one of these texts:
 
 - The version, with “up to date”, “checking for updates…” or “updates only from Applications”.
 - The version that the app downloads or installs at that moment.
@@ -157,7 +159,7 @@ Versions 0.2.0 and 0.2.1 started the quit from the update task. They stopped at 
 
 ## Acceptance criteria
 
-No file in `tests/` covers the updater, because it is Swift code. The release workflow examines the signature, the version and the architecture of each build. To test the other criteria, use installed copies and a local feed.
+No file in `tests/` covers the updater itself, because it is Swift code. The release workflow examines the signature, the version and the architecture of each build. To test the other criteria, use installed copies and a local feed.
 
 For tests, the environment variable `MEMYSELFAI_UPDATE_FEED` replaces the URL of the releases. The app accepts only `https` feeds, or `http` on `127.0.0.1`.
 
@@ -166,7 +168,7 @@ For tests, the environment variable `MEMYSELFAI_UPDATE_FEED` replaces the URL of
 3. The app refuses a download if its hash is different from the published digest. The installed copy stays unchanged and the menu shows the failure.
 4. A build that operates from `build/` never looks for an update and never installs one.
 5. After the installation, the old process exits in the 30-second stop limit. The new process starts from the same path without user action. This is also true while a different copy of the app operates from a different location.
-6. **About MeMyselfAI** shows the version of the app.
+6. The sidebar and **About MeMyselfAI** show the same version of the app. Without `MEMYSELFAI_APP_VERSION`, the sidebar shows no version. (`tests/test_app_version.py`)
 7. The app stays as it is if the latest release is equal or older, or has no asset for this architecture. The menu shows “up to date”.
 8. **Check for Updates…** shows a toast with a spinner and “checking for updates…” almost immediately. The toast does not take the focus from the window. It then shows the result and fades out approximately four seconds later.
 9. A build from `build/` shows “updates only from Applications” in a toast in the same way. The check after 30 seconds and the checks every six hours show no toast.

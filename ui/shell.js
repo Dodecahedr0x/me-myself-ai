@@ -41,7 +41,7 @@ function placeTabs(place,current) {
 }
 function shell(view) {
   const here=placeOf(view);
-  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong></span></div><nav>'+Object.keys(places).map(key=>placeLink(key,here)).join("")+'</nav><div class="sidebar-foot">'+accountLink()+'</div>');
+  setIfChanged($("#sidebar"), '<div class="brand">'+mark+'<span><strong>MeMyselfAI</strong>'+(state.app_version?'<small>Version '+esc(state.app_version)+'</small>':"")+'</span></div><nav>'+Object.keys(places).map(key=>placeLink(key,here)).join("")+'</nav><div class="sidebar-foot">'+accountLink()+'</div>');
   document.body.dataset.view=view; document.body.dataset.place=here;
   setIfChanged($("#bar"), '<div class="toolbar-title"><button type="button" class="iconbtn menu-toggle" data-action="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">'+icon("menu")+'</button><h1>'+esc(places[here].label)+'</h1></div><div class="toolbar-actions">'+toolbar(view)+'</div>'+placeTabs(places[here],tabOf(view)));
 }

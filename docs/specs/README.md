@@ -61,7 +61,7 @@ flowchart LR
 | Feature | Code | Tests | Evaluations |
 | --- | --- | --- | --- |
 | [Desktop runtime](desktop-runtime.md) | `server.py`, `engine/__init__.py`, `engine/core.py`, `engine/common.py`, `desktop/main.swift`, `desktop/launch_service.py`, `scripts/build-app.sh`, `scripts/bundle-google-runtime.sh`, `scripts/run-local.sh` | `tests/test_launch_service.py`, `tests/test_worker_stop.py`, `tests/test_http.py` | None |
-| [App updates and releases](app-updates.md) | `desktop/Updater.swift`, `desktop/Toast.swift`, `scripts/build-app.sh`, `scripts/make-signing-cert.sh`, `scripts/release.sh`, `.github/workflows/release.yml` | `tests/test_release.py` | None |
+| [App updates and releases](app-updates.md) | `desktop/Updater.swift`, `desktop/Toast.swift`, `scripts/build-app.sh`, `scripts/make-signing-cert.sh`, `scripts/release.sh`, `.github/workflows/release.yml` | `tests/test_app_version.py`, `tests/test_release.py` | None |
 | [Guided setup and VPS setup](guided-setup.md) | `vps_setup.py`, `ui/setup.js`, `engine/setup.py`, `deploy/install-vps.sh`, `deploy/container-start.sh`, `deploy/vps-open.sh` | `tests/test_vps_setup.py` | None |
 | [Instances and sync](instances-and-sync.md) | `sync.py`, `engine/capacity.py`, `engine/checkouts.py`, `worker/handover.py`, `vault.py` | `tests/test_sync.py`, `tests/test_vault.py` | None |
 | [Performance and storage cleanup](performance.md) | `store.py`, `sync.py`, `engine/core.py`, `engine/dashboard.py`, `engine/tasks.py`, `scripts/bench.py` | `tests/test_sync.py`, `tests/test_engine.py` | None |

@@ -1,6 +1,7 @@
 """What the dashboard reads: the state, one task, the activity log and a task diff."""
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -89,6 +90,7 @@ class Dashboard:
                 now=now,
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
                 app_repository=selfcheck.REPOSITORY,
+                app_version=os.environ.get("MEMYSELFAI_APP_VERSION", ""),
                 activity=activity,
                 activity_meta=activity_meta,
                 connections=[
