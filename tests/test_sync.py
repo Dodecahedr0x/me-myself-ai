@@ -1066,7 +1066,7 @@ class WorktreeHandoffTests(GitBase):
         self.vps.action(dict(op="answer", id=t["id"], version=taken["version"], text="The simpler one"))
         self.assertEqual(self.vps.db.get("tasks", t["id"])["status"], "queued")
         seen = []
-        with patch("engine.worker.run_agent", side_effect=lambda role, payload, *a: seen.append(payload) or dict(
+        with patch("worker.run_agent", side_effect=lambda role, payload, *a: seen.append(payload) or dict(
                 outcome="question", kind="coding", text="Which approach?")):
             self.vps.process(t["id"])
         resumed = self.vps.db.get("tasks", t["id"])

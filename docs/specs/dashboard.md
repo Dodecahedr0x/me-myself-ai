@@ -132,7 +132,7 @@ The user sends the text in the box with the button or **⌘↵**. Text in the bo
 
 The activity log grows without a limit. A busy workspace records tens of thousands of events each day. After one month, one real workspace had 157,000 events, which is 62 MB as JSON. The browser does all its work on one thread. Thus, the page must never receive or draw the full log.
 
-The code is in `store.py` (`activity_page`, `activity_meta`), `engine.py`, `server.py` (`/api/activity`) and `ui/app.js`.
+The code is in `store.py` (`activity_page`, `activity_meta`), `engine/dashboard.py`, `server.py` (`/api/activity`) and `ui/activity.js`.
 
 ```mermaid
 sequenceDiagram
@@ -189,7 +189,7 @@ Paged reads use their own read-only SQLite connection. Thus, a slow search never
 
 ## Settings
 
-Settings has these tabs: Connections, Projects, [Trust](simpler-workspace.md#settings--trust), Agents, Instances, General and Setup. This section covers Agents, Instances, General and the delivery mode on Trust. The code is in `ui/app.js` (`settingsPage`, `settingChanged`).
+Settings has these tabs: Connections, Projects, [Trust](simpler-workspace.md#settings--trust), Agents, Instances, General and Setup. This section covers Agents, Instances, General and the delivery mode on Trust. The code is in `ui/settings.js` (`settingsPage`, `settingChanged`).
 
 Each control is on its tab and saves when the user changes it. The user does not open a dialog to get to a setting. The tab is part of the address (`#settings?tab=agents`). Thus, links from Setup, the toolbar and the sidebar footer open the correct tab. An unknown tab opens General. The old `?tab=delivery` opens Trust.
 
@@ -241,7 +241,7 @@ When the user selects **Live mode**, the app saves nothing yet. The radio stays 
 
 ## Notifications
 
-This section covers [US-40](../user-stories.md). The user can close the dashboard and still know when work needs them. The code is in `notifications.py`, the tick in `engine.py`, `server.py` and `desktop/main.swift`.
+This section covers [US-40](../user-stories.md). The user can close the dashboard and still know when work needs them. The code is in `notifications.py`, the tick in `engine/core.py`, `server.py` and `desktop/main.swift`.
 
 ```mermaid
 flowchart TD

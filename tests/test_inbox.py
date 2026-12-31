@@ -41,7 +41,7 @@ class InboxTests(unittest.TestCase):
         return next(t for t in self.engine.state()["tasks"] if t["id"] == key)
 
     def run_task(self, task, answer):
-        with patch("engine.worker.run_agent", return_value=answer):
+        with patch("worker.run_agent", return_value=answer):
             self.engine.process(task["id"])
         return self.db.get("tasks", task["id"])
 
@@ -74,7 +74,7 @@ class InboxTests(unittest.TestCase):
 
     def test_picking_approve_sends_exactly_the_version_on_screen(self):
         task = self.draft()
-        with patch("engine.connectors.send", return_value="receipt") as send:
+        with patch("connectors.send", return_value="receipt") as send:
             with self.assertRaisesRegex(ValueError, "changed"):
                 self.engine.action(dict(op="pick", id=task["id"], version=task["version"] - 1, option="approve"))
             send.assert_not_called()
@@ -224,7 +224,7 @@ class InboxTests(unittest.TestCase):
 
     def test_undo_never_reverses_a_send(self):
         task = self.draft()
-        with patch("engine.connectors.send", return_value="receipt"):
+        with patch("connectors.send", return_value="receipt"):
             self.engine.action(dict(op="approve", id=task["id"], version=task["version"]))
         with self.assertRaisesRegex(ValueError, "Nothing to undo"):
             self.engine.action(dict(op="undo", id=task["id"]))
@@ -247,13 +247,13 @@ class InboxTests(unittest.TestCase):
     def test_a_failed_run_retries_on_its_own_three_times_then_needs_you(self):
         task = self.engine.new_task("Plan", "A")
         for delay in inbox.RETRY_DELAYS:
-            with patch("engine.worker.run_agent", side_effect=worker.WorkerError("broken")):
+            with patch("worker.run_agent", side_effect=worker.WorkerError("broken")):
                 self.engine.process(task["id"])
             row = self.db.get("tasks", task["id"])
             self.assertEqual((row["status"], row["due"]), ("scheduled", self.now + delay))
             self.assertFalse(inbox.needs_you(row))
             self.now += delay
-        with patch("engine.worker.run_agent", side_effect=worker.WorkerError("broken")):
+        with patch("worker.run_agent", side_effect=worker.WorkerError("broken")):
             self.engine.process(task["id"])
         row = self.db.get("tasks", task["id"])
         self.assertEqual(row["status"], "failed")

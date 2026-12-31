@@ -167,7 +167,7 @@ class Store:
             tasks = []
             for data, kind, service, account, repository, channel, label, workspace in rows:
                 task = json.loads(data)
-                if kind or service or account or repository or channel:
+                if any((kind, service, account, repository, channel)):
                     task["origin"] = dict(
                         source=service or kind,
                         account=account,
@@ -211,10 +211,8 @@ class Store:
 
         return source
 
-    def activity_page(self, query="", connection="", projects=None, task="", before=None, limit=200, parents=None):
-        """Newest events first, filtered like the Activity view; `more` says whether older matches exist."""
-        parents = parents or {}
-        term = (query or "").strip().lower()
+    @staticmethod
+    def _activity_query(task, before, projects):
         where, args = [], []
         if task:
             where.append("task=?")
@@ -223,24 +221,33 @@ class Store:
             where.append("seq<?")
             args.append(int(before))
         if projects is not None:
-            if not projects:
-                return dict(events=[], more=False)
             where.append("coalesce(project,'') IN (%s)" % ",".join("?" * len(projects)))
             args.extend(str(p) for p in projects)
         sql = "SELECT seq,at,kind,project,task,detail,connection FROM activity"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY seq DESC"
+        return sql + " ORDER BY seq DESC", args
+
+    def activity_page(self, query="", connection="", projects=None, task="", before=None, limit=200, parents=None):
+        """Newest events first, filtered like the Activity view; `more` says whether older matches exist."""
+        if projects is not None and not projects:
+            return dict(events=[], more=False)
+        parents = parents or {}
+        term = (query or "").strip().lower()
+
+        def matches(event):
+            if connection and event["connection"] != connection:
+                return False
+            return not term or any(term in str(event[k] or "").lower() for k in ("kind", "detail", "project"))
+
         events = []
         with self.reader() as conn:
             source = self._sources(conn)
-            for row in conn.execute(sql, args):
+            for row in conn.execute(*self._activity_query(task, before, projects)):
                 event = dict(zip(self.ACTIVITY_COLUMNS, row))
                 found = source(event["connection"], event["task"])
                 event["connection"] = parents.get(found, found)
-                if connection and event["connection"] != connection:
-                    continue
-                if term and not any(term in str(event[k] or "").lower() for k in ("kind", "detail", "project")):
+                if not matches(event):
                     continue
                 if len(events) == limit:
                     return dict(events=events, more=True, **self._discovery(conn, task))
@@ -281,9 +288,8 @@ class Store:
 
     def history(self):
         with self.lock:
-            cols = ("id", "at", "kind", "project", "task", "detail", "connection")
             return [
-                dict(zip(cols, row))
+                dict(zip(self.ACTIVITY_COLUMNS, row))
                 for row in self.conn.execute(
                     """SELECT a.seq,a.at,a.kind,a.project,a.task,a.detail,
                               coalesce(nullif(a.connection,''),json_extract(e.data,'$.connection'),json_extract(t.data,'$.source_connection'),'')

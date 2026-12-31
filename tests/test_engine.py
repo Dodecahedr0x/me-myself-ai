@@ -76,7 +76,7 @@ class EngineTests(unittest.TestCase):
     def discover_as(self, key, **answer):
         found = dict(relevant=True, owned=False, kind="status", title="Reply with the date", reason="Asked", project="A",
                      commitments=[], **answer)
-        with patch("engine.worker.run_agent", return_value=found):
+        with patch("worker.run_agent", return_value=found):
             self.engine.discover(key)
 
     def test_one_question_in_a_thread_makes_one_task(self):
@@ -91,7 +91,7 @@ class EngineTests(unittest.TestCase):
     def test_a_promise_in_the_users_message_is_kept_when_someone_answers(self):
         mine, _ = self.thread_message("1", 50, True), self.thread_message("2", 20, False)
         self.discover_as(mine)
-        with patch("engine.worker.run_agent", return_value=dict(
+        with patch("worker.run_agent", return_value=dict(
                 relevant=True, owned=False, kind="status", title="Figures", reason="Promised", project="A",
                 commitments=[dict(title="Send the figures", due=self.now + 86400)])):
             event = self.db.get("events", mine)
@@ -193,7 +193,7 @@ class EngineTests(unittest.TestCase):
     def test_provider_upgrade_preserves_review_and_delivery_mode(self):
         draft = self.draft()
         self.db.put("config", {"id": "settings", "dry": False, "model": "previous-local-model"})
-        with patch("engine.worker.default_provider", return_value="codex"):
+        with patch("worker.default_provider", return_value="codex"):
             upgraded = Engine(self.directory.name)
         self.addCleanup(upgraded.close)
         self.assertEqual(upgraded.settings(), {"id": "settings", "dry": False, "provider": "codex"})
@@ -205,9 +205,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual({t["project"] for t in self.db.rows("tasks")}, {"Global"})
         task = next(t for t in self.db.rows("tasks") if t["title"] == "Plan the week")
         with (
-            patch("engine.worker.prepare_worktree") as worktree,
+            patch("worker.prepare_worktree") as worktree,
             patch(
-                "engine.worker.run_agent",
+                "worker.run_agent",
                 return_value=dict(outcome="done", kind="planning", text="Schedule prepared"),
             ),
         ):
@@ -231,7 +231,7 @@ class EngineTests(unittest.TestCase):
         draft = self.draft()
         legacy = dict(self.conn, project="A", cursor=self.now - 50, revision="previous")
         self.db.put("connections", legacy)
-        with patch("engine.connectors.store_secret") as keychain:
+        with patch("connectors.store_secret") as keychain:
             upgraded = Engine(self.directory.name)
         self.addCleanup(upgraded.close)
         keychain.assert_not_called()
@@ -245,7 +245,7 @@ class EngineTests(unittest.TestCase):
         for suggested, expected in [("A", "A"), ("B", "B"), ("unknown", "Global")]:
             key = self.event(self.raw(key=suggested))
             response = dict(relevant=True, owned=False, kind="reply", project=suggested)
-            with patch("engine.worker.run_agent", return_value=response) as run:
+            with patch("worker.run_agent", return_value=response) as run:
                 self.engine.discover(key)
             self.assertCountEqual(run.call_args.args[1]["projects"], ["A", "B", "Global"])
             self.assertEqual(self.db.get("tasks", key)["project"], expected)
@@ -259,7 +259,7 @@ class EngineTests(unittest.TestCase):
                              worktree="/var/lib/memyselfai/workspace/worktrees/clones/task-" + key)
         self.db.put("events", {**self.db.get("events", key), "project": "A"})  # discovery files it under the task's project
         response = dict(relevant=False, owned=False, reason="Nothing new")
-        with patch("engine.worker.run_agent", return_value=response) as run:
+        with patch("worker.run_agent", return_value=response) as run:
             self.engine.discover(key)
         run.assert_called_once()
         self.assertEqual(run.call_args.args[3].parent, (self.db.root / "agent-workspaces").resolve())
@@ -269,7 +269,7 @@ class EngineTests(unittest.TestCase):
 
     def test_manual_connection_has_workspace_scope(self):
         form = dict(op="connect", kind="github", label="Platform", config={"repository": "org/platform"})
-        with patch("engine.connectors.store_secret") as keychain:
+        with patch("connectors.store_secret") as keychain:
             self.engine.action(dict(form, secret="test-token"))
             connection = next(c for c in self.engine.state()["connections"] if c["kind"] == "github")
             self.engine.action(dict(form, id=connection["id"], label="Renamed"))
@@ -279,7 +279,7 @@ class EngineTests(unittest.TestCase):
     def test_provider_selection_applies_to_next_run(self):
         for provider in ("codex", "claude"):
             self.engine.action({"op": "settings", "provider": provider})
-            with patch("engine.worker.run_agent", return_value={"body": "Be concise."}) as run:
+            with patch("worker.run_agent", return_value={"body": "Be concise."}) as run:
                 self.engine.infer("style", {"feedback": "Be concise."}, "A")
             self.assertEqual(run.call_args.args[2], provider)
         self.assertTrue(self.engine.settings()["dry"])
@@ -299,7 +299,7 @@ class EngineTests(unittest.TestCase):
                 return False
 
         with (
-            patch("engine.connectors.send", return_value="receipt") as send,
+            patch("connectors.send", return_value="receipt") as send,
             concurrent.futures.ThreadPoolExecutor(2) as pool,
         ):
             self.assertEqual(sorted(pool.map(lambda _: approve(), range(2))), [False, True])
@@ -318,7 +318,7 @@ class EngineTests(unittest.TestCase):
         self.engine.action(dict(op="rule", project="A", kind="commitment", mode="auto"))
         self.assertTrue(self.engine.auto(t))
         self.engine.action(dict(op="settings", dry=True))
-        with patch("engine.connectors.send") as send:
+        with patch("connectors.send") as send:
             self.engine.autosend((t["id"], t["version"]))
             send.assert_not_called()
 
@@ -341,12 +341,12 @@ class EngineTests(unittest.TestCase):
 
         with (
             patch(
-                "engine.connectors.github_request",
+                "connectors.github_request",
                 return_value={"title": "Export fix", "state": "open",
                               "html_url": "https://github.com/owner/project/issues/17"},
             ) as read,
-            patch("engine.worker.run_agent", side_effect=agent),
-            patch("engine.connectors.send") as send,
+            patch("worker.run_agent", side_effect=agent),
+            patch("connectors.send") as send,
         ):
             self.engine.process(key)
             self.assertEqual(read.call_args_list[0].args, (source, "GET", "issues/17"))
@@ -372,7 +372,7 @@ class EngineTests(unittest.TestCase):
                         commitments=[], needs_platform="macos")
 
         linux, peers = self.on_linux(True)
-        with linux, peers, patch("engine.worker.run_agent", side_effect=agent):
+        with linux, peers, patch("worker.run_agent", side_effect=agent):
             self.engine.process(task["id"])
             row = self.db.get("tasks", task["id"])
             self.assertEqual(seen[0]["platform"], "linux")
@@ -390,7 +390,7 @@ class EngineTests(unittest.TestCase):
                 return dict(outcome="done", text="Fixed the icon.", kind="task", commitments=[],
                             unverified=["./scripts/build-app.sh produces build/MeMyselfAI.app"])
 
-            with patch("engine.worker.run_agent", side_effect=proceed):
+            with patch("worker.run_agent", side_effect=proceed):
                 self.engine.process(task["id"])
         self.assertIn("No Mac instance is reachable", seen[1]["verification_unavailable"])
         row = self.db.get("tasks", task["id"])
@@ -405,7 +405,7 @@ class EngineTests(unittest.TestCase):
             dict(outcome="question", text="Still needs a Mac.", kind="task", commitments=[], needs_platform="macos"),
         ]
         linux, peers = self.on_linux(False)
-        with linux, peers, patch("engine.worker.run_agent", side_effect=answers + [
+        with linux, peers, patch("worker.run_agent", side_effect=answers + [
                 dict(question="Anything else?", context="", choices=[])]) as run:
             self.engine.process(task["id"])
             row = self.db.get("tasks", task["id"])
@@ -443,8 +443,8 @@ class EngineTests(unittest.TestCase):
         def github(conn, method, endpoint, data=None):
             return timeline if endpoint.endswith("/timeline") else {"state": "open"}
 
-        with (patch("engine.connectors.github_request", side_effect=github),
-              patch("engine.worker.run_agent", side_effect=agent)):
+        with (patch("connectors.github_request", side_effect=github),
+              patch("worker.run_agent", side_effect=agent)):
             self.engine.process(task["id"])
         fixes = seen[0]["issue_fixes"]
         self.assertEqual((fixes[0]["issue"], fixes[0]["state"]), ("owner/project#1", "open"))
@@ -474,7 +474,7 @@ class EngineTests(unittest.TestCase):
     def test_crash_and_uncertain_write_need_reconciliation(self):
         t = self.draft()
         with (
-            patch("engine.connectors.send", side_effect=TimeoutError("unknown")),
+            patch("connectors.send", side_effect=TimeoutError("unknown")),
             self.assertRaises(ValueError),
         ):
             self.engine.deliver(t["id"], t["version"])
@@ -538,7 +538,7 @@ class EngineTests(unittest.TestCase):
                 return dict(outcome="done", kind="task", text="Summary complete")
             return dict(question="What date should I use?")
 
-        with patch("engine.worker.run_agent", side_effect=model):
+        with patch("worker.run_agent", side_effect=model):
             a = self.engine.new_task("Blocked", "A")
             b = self.engine.new_task("Blocked", "A")
             for task in (a, b):
@@ -570,8 +570,8 @@ class EngineTests(unittest.TestCase):
             )
 
         with (
-            patch("engine.connectors.poll", side_effect=poll),
-            patch("engine.worker.run_agent", side_effect=infer),
+            patch("connectors.poll", side_effect=poll),
+            patch("worker.run_agent", side_effect=infer),
         ):
             self.engine.process(report["id"])
         self.assertEqual(seen, [("A", end - 10800, end), ("B", end - 10800, end)])
@@ -620,7 +620,8 @@ class EngineTests(unittest.TestCase):
             self.db.put("events", e)
 
         def discovered():
-            with patch.object(self.engine, "discover") as discover:
+            # The tick also starts the suggestions scan, which would run the installed agent CLI.
+            with patch.object(self.engine, "discover") as discover, patch.object(self.engine.suggestions, "run"):
                 self.engine.tick()
                 for job in list(self.engine.jobs.values()):
                     concurrent.futures.wait([job])
@@ -639,7 +640,7 @@ class EngineTests(unittest.TestCase):
     def test_style_requires_review(self):
         self.engine.action(dict(op="style", text="Lead with the answer"))
         task = self.db.rows("tasks")[0]
-        with patch("engine.worker.run_agent", return_value=dict(body="Lead with the answer")):
+        with patch("worker.run_agent", return_value=dict(body="Lead with the answer")):
             self.engine.process(task["id"])
         rev = next(s for s in self.db.rows("skills") if s["kind"] == "style")
         file = self.db.root / "skills/style.md"
@@ -672,7 +673,7 @@ class OwnOpenPullRequestTests(unittest.TestCase):
 
     def discover(self, key):
         skip = dict(relevant=False, owned=False, title="Skip: own open PR", reason="Nothing to do", kind="pull_request")
-        with patch("engine.worker.run_agent", return_value=skip):
+        with patch("worker.run_agent", return_value=skip):
             self.engine.discover(key)
         return self.db.get("tasks", key)
 

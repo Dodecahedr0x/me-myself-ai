@@ -71,22 +71,31 @@ def fill(root, scale, now):
         records("handoffs", ({"id": f"task:t{i % n['tasks']}@2:{i}", "item": f"task:t{i % n['tasks']}", "epoch": 2,
                               "from": PEER, "to": me, "at": now - 9e5, "cancelled": False, "answer": "confirmed",
                               "package": False} for i in range(n["handoffs"])))
-        kinds = ["question"] * 5 + ["Sync complete"] * 3 + ["Context supplied", "Agent started"]
-        span = 40 * 86400 / n["activity"]
-        db.conn.executemany(
-            "INSERT INTO activity(at,kind,project,task,detail,connection) VALUES (?,?,?,?,?,?)",
-            ((now - (n["activity"] - i) * span, kinds[i % 10], project, f"t{i * 7 % n['tasks']}" if i % 10 < 7 else "",
-              texts[i % 40][:110], f"c{i % 230}" if i % 10 > 6 else "") for i in range(n["activity"])))
-        value = json.dumps(texts[0][:60])
-        db.conn.execute("DELETE FROM changes")
-        db.conn.executemany(
-            "INSERT INTO changes(origin,origin_seq,hlc,bucket,id,field,value,epoch) VALUES (?,?,?,?,?,?,?,?)",
-            ((o, i // 2 + 1, f"{int(now * 1000) - n['changes'] + i:015d}.000000.{o}", "tasks", f"t{i % n['tasks']}",
-              "question", value, 1) for i in range(n["changes"]) for o in [me if i % 2 else PEER]))
-        db.conn.execute("DELETE FROM clocks")
-        db.conn.execute("INSERT INTO clocks SELECT bucket,id,field,max(hlc) FROM changes GROUP BY 1,2,3")
+        fill_activity(db, n, texts, project, now)
+        fill_changes(db, n, texts, me, now)
         records("peers", [{**db.get("peers", PEER), "acked": n["changes"], "cursor": n["changes"]}])
     engine.close()
+
+
+def fill_activity(db, n, texts, project, now):
+    kinds = ["question"] * 5 + ["Sync complete"] * 3 + ["Context supplied", "Agent started"]
+    span = 40 * 86400 / n["activity"]
+    db.conn.executemany(
+        "INSERT INTO activity(at,kind,project,task,detail,connection) VALUES (?,?,?,?,?,?)",
+        ((now - (n["activity"] - i) * span, kinds[i % 10], project, f"t{i * 7 % n['tasks']}" if i % 10 < 7 else "",
+          texts[i % 40][:110], f"c{i % 230}" if i % 10 > 6 else "") for i in range(n["activity"])))
+
+
+def fill_changes(db, n, texts, me, now):
+    """The sync log, half from this instance and half from its peer, with the clocks that result."""
+    value = json.dumps(texts[0][:60])
+    db.conn.execute("DELETE FROM changes")
+    db.conn.executemany(
+        "INSERT INTO changes(origin,origin_seq,hlc,bucket,id,field,value,epoch) VALUES (?,?,?,?,?,?,?,?)",
+        ((o, i // 2 + 1, f"{int(now * 1000) - n['changes'] + i:015d}.000000.{o}", "tasks", f"t{i % n['tasks']}",
+          "question", value, 1) for i in range(n["changes"]) for o in [me if i % 2 else PEER]))
+    db.conn.execute("DELETE FROM clocks")
+    db.conn.execute("INSERT INTO clocks SELECT bucket,id,field,max(hlc) FROM changes GROUP BY 1,2,3")
 
 
 def timed(fn, repeat, budget=6):

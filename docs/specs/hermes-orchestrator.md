@@ -220,7 +220,7 @@ These steps are the same for each task type: email replies, chat replies, calend
 
 ### Message format and actions
 
-Digests, reports and replies are short and easy to scan. They end with actions that the user can do in the app. `orchestrator.py` (`FORMAT`, `task_refs`) and `ui/app.js` (`chatThread`, `chatActions`) contain this behavior.
+Digests, reports and replies are short and easy to scan. They end with actions that the user can do in the app. `orchestrator.py` (`FORMAT`, `task_refs`) and `ui/assistant.js` (`chatThread`, `chatActions`) contain this behavior.
 
 **Shape.** The app tells Hermes to write Markdown for a narrow chat panel:
 

@@ -20,7 +20,7 @@ class TrustTests(unittest.TestCase):
             self.engine.add_project(name, "")
         self.conn = dict(id="chat", kind="slack", label="Chat", config={}, status="Connected")
         self.db.put("connections", self.conn)
-        patcher = patch("engine.connectors.send", return_value="receipt")
+        patcher = patch("connectors.send", return_value="receipt")
         self.send = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -174,7 +174,7 @@ class TrustTests(unittest.TestCase):
             theirs = {**mine, "key": "theirs", "timestamp": end - 20 * 3600, "authored": False, "title": "Theirs"}
             return [mine] + ([theirs] if end - start >= 86400 else [])
 
-        with patch("engine.connectors.poll", side_effect=poll):
+        with patch("connectors.poll", side_effect=poll):
             self.engine.sync_google(conn, None)
             self.assertEqual(reads, [3, 24])
             self.assertEqual([t["title"] for t in self.db.rows("tasks")], ["Theirs"])

@@ -46,7 +46,7 @@ class Fixture(unittest.TestCase):
     def event(self, conn, key, title, body, destination, context=None):
         raw = dict(key=key, timestamp=self.now, title=title, body=body, destination=destination,
                    account="me@example.com", authored=False, owned=False, context=context or {})
-        with patch("engine.worker.run_agent", return_value={"relevant": False}):
+        with patch("worker.run_agent", return_value={"relevant": False}):
             self.engine.ingest(conn, raw)
         e = self.db.get("events", digest(conn["id"], key))
         e["project"] = "A"
@@ -142,7 +142,7 @@ class OrchestratorTests(Fixture):
         raw = dict(key="C1/2.0", timestamp=self.now, title="Draft PR", body="PR title: open this PR",
                    destination="C1/1.0", account="me@example.com", authored=True, owned=False,
                    context={"channel": "C1", "author": "U1"})
-        with patch("engine.worker.run_agent", return_value={"relevant": False}):
+        with patch("worker.run_agent", return_value={"relevant": False}):
             self.engine.ingest(self.slack, raw)
         posted = digest("chat", "C1/2.0")
         item, _ = self.call(self.orchestrator(), "read_item", id=posted)
@@ -351,7 +351,7 @@ class EngineWiringTests(Fixture):
                                  (app_mcp.TASK, task, {"send_email", "create_issue"}))
             return {"outcome": "done", "text": "ok", "kind": "summary", "commitments": []}
 
-        with patch("engine.worker.run_agent", side_effect=agent):
+        with patch("worker.run_agent", side_effect=agent):
             self.engine.infer("task", {}, "A", task)
             self.engine.mcp_url = "http://127.0.0.1:1/mcp"
             self.engine.infer("task", {}, "A", task)

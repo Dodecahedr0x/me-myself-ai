@@ -35,7 +35,7 @@ class Board(unittest.TestCase):
             if isinstance(answer, Exception):
                 raise answer
             return dict(answer)
-        return patch("engine.worker.run_agent", side_effect=run)
+        return patch("worker.run_agent", side_effect=run)
 
     def ingest(self, key="1", body="When is the release?", **extra):
         raw = dict(key=key, timestamp=self.now, title="Release?", body=body, destination="C1/1." + key,
@@ -198,7 +198,7 @@ class BacklogTests(Board):
 
     def test_disconnecting_an_account_clears_its_backlog(self):
         key = self.ingest()
-        with patch("engine.connectors.delete_secret"):
+        with patch("connectors.delete_secret"):
             self.engine.action(dict(op="disconnect", id="chat"))
         self.assertEqual(self.task(key)["status"], "closed")
 
@@ -278,7 +278,7 @@ class ReviewTests(Board):
 
     def test_pass_moves_a_proposal_to_human_review_and_sends_nothing(self):
         key = self.todo()
-        with self.agents(task=self.draft(), review=PASS), patch("engine.connectors.send") as send:
+        with self.agents(task=self.draft(), review=PASS), patch("connectors.send") as send:
             self.assertEqual(self.step(key)["status"], "reviewing")
             self.engine.autosend((key, self.task(key)["version"]))
             t = self.step(key)
@@ -292,7 +292,7 @@ class ReviewTests(Board):
         self.live()
         key = self.todo()
         with self.agents(task=self.draft(), review=PASS), \
-                patch("engine.connectors.send", return_value="receipt") as send:
+                patch("connectors.send", return_value="receipt") as send:
             self.step(key)
             self.engine.autosend((key, self.task(key)["version"]))
             send.assert_not_called()
@@ -319,7 +319,7 @@ class ReviewTests(Board):
     def test_after_three_rounds_the_user_decides_even_in_live_mode(self):
         self.live()
         key = self.todo()
-        with self.agents(task=self.draft("Soon."), review=CHANGES), patch("engine.connectors.send") as send:
+        with self.agents(task=self.draft("Soon."), review=CHANGES), patch("connectors.send") as send:
             for _ in range(6):
                 t = self.step(key)
             self.assertEqual((t["status"], t["draft"], t["required_changes"]), ("review", "Soon.", CHANGES["changes"]))
@@ -364,7 +364,7 @@ class ReviewTests(Board):
         def meanwhile(*_, **__):
             self.engine.action(dict(op="feedback", id=key, text="Mention the time too."))
             return PASS
-        with patch("engine.worker.run_agent", side_effect=meanwhile):
+        with patch("worker.run_agent", side_effect=meanwhile):
             self.engine.check_work(key)
         self.assertEqual((self.task(key)["status"], self.task(key).get("reviews")), ("queued", None))
 
@@ -373,7 +373,7 @@ class ReviewTests(Board):
         key = self.todo()
         sessions = self.engine.mcp_sessions
         session = sessions.get(sessions.issue(app_mcp.TASK, key, ("send_message",)))
-        with patch("engine.connectors.send") as send:
+        with patch("connectors.send") as send:
             out = self.engine.mcp_tools.call(session, "send_message", dict(text="It ships Friday."))
         self.assertEqual((out["status"], self.task(key)["status"]), ("pending_review", "reviewing"))
         send.assert_not_called()
@@ -435,7 +435,7 @@ class ReviewTests(Board):
         def edited(*_, **__):
             self.engine.save(self.task(key), "Edited by the user")
             return self.draft()
-        with patch("engine.worker.run_agent", side_effect=edited):
+        with patch("worker.run_agent", side_effect=edited):
             self.engine.process(key)
         kinds = [k for k, _ in self.log(key)]
         self.assertIn("Agent stopped", kinds)
@@ -463,7 +463,7 @@ class ReviewTests(Board):
         def run(role, payload, provider, workdir, **options):
             seen.append(worker.build_prompt(role, payload, workdir, options.get("mcp")).decode())
             return self.draft()
-        with patch("engine.worker.run_agent", side_effect=run):
+        with patch("worker.run_agent", side_effect=run):
             self.engine.process(key)
         started = [d for k, d in self.log(key) if k == "Agent started"]
         self.assertEqual(self.db.prompt(started[-1].rsplit(" ", 1)[1]), seen[-1], "exactly what the agent received")

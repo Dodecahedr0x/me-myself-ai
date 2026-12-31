@@ -14,6 +14,10 @@ The product goal is a personal agent that can take care of all the user's tasks 
    - When creating or editing a pull request, check the link with `gh pr view <number> --json closingIssuesReferences` and confirm the issue appears.
 6. Always build the app after implementing something: run `./scripts/build-app.sh` and confirm it finishes and produces `build/MeMyselfAI.app`. Report a failed build as a failure, with its output, rather than finishing the change. Never ask the user to build or test for you. On a machine that cannot build the Mac app, such as the Linux server, ask the app to move the task to a Mac instance. If none is reachable, list the build under what stays unverified and carry on: the app records it on the task and in the pull request.
 
+## Keep the code simple
+
+Put code where [code structure](docs/code-structure.md) says, and follow its rules for new code. Update that page when you add a module.
+
 ## Keep the docs usable
 
 - Keep user goals and concrete scenarios in [docs/user-stories.md](docs/user-stories.md). Link each story to the spec that covers it.

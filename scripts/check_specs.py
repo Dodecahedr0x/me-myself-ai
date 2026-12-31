@@ -57,6 +57,13 @@ def anchors(path):
     return found
 
 
+def cells(row):
+    """The text of each cell in a table row. The row below the heading has none."""
+    for cell in re.split(r"(?<!\\)\|", row.strip("|")):
+        if cell.strip() and not re.fullmatch(r"[\s:|-]+", cell):
+            yield cell.strip()
+
+
 def blocks(text):
     """(line, text) for each paragraph, list item and table cell."""
     start, held = 0, []
@@ -72,9 +79,7 @@ def blocks(text):
             yield from flush()
         elif stripped.startswith("|"):
             yield from flush()
-            for cell in re.split(r"(?<!\\)\|", stripped.strip("|")):
-                if cell.strip() and not re.fullmatch(r"[\s:|-]+", cell):
-                    yield number, cell.strip()
+            yield from ((number, cell) for cell in cells(stripped))
         else:
             item = re.match(r"(?:>\s*)?(?:[-*+]|\d+\.)\s+(.*)", stripped)
             if item:
@@ -157,7 +162,8 @@ def check_coverage(root):
     for spec in specifications(root):
         if f"]({spec.name})" not in text:
             yield index, 1, f"The table does not name {spec.name}."
-    sources = [*root.glob("*.py"), *root.glob("desktop/*.swift"), *root.glob("desktop/*.py"), *root.glob("ui/*.js"),
+    sources = [*root.glob("*.py"), *root.glob("engine/*.py"), *root.glob("worker/*.py"),
+               *root.glob("desktop/*.swift"), *root.glob("desktop/*.py"), *root.glob("ui/*.js"),
                *root.glob("ui/*.html"), *root.glob("ui/*.css"), *root.glob("scripts/*"), *root.glob("deploy/*.sh"),
                *root.glob("evals/*.py"), *root.glob("prompts/*"), *root.glob("tests/test_*"),
                *root.glob(".github/workflows/*.yml")]
@@ -172,7 +178,9 @@ def check_references(root):
     for path in [root / "README.md", root / "AGENTS.md", *root.glob("docs/*.md")]:
         yield from ((path, line, message) for line, message in check_links(path, path.read_text(encoding="utf-8")))
     headings = {spec.name: anchors(spec) for spec in specifications(root)}
-    for path in [*root.glob("*.py"), *root.glob("tests/*.py"), *root.glob("ui/*.js"), *root.glob("desktop/*.swift")]:
+    for path in [*root.glob("*.py"), *root.glob("engine/*.py"), *root.glob("worker/*.py"), *root.glob("prompts/*.py"),
+                 *root.glob("tests/*.py"),
+                 *root.glob("ui/*.js"), *root.glob("desktop/*.swift")]:
         if ".min." in path.name:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

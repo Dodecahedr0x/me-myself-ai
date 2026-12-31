@@ -131,6 +131,7 @@ The first project for this workflow is MeMyselfAI itself. Tasks can test the app
 - [Guided setup and VPS setup over SSH](specs/guided-setup.md) walks a new user through setup and installs and pairs a VPS from one of their SSH hosts.
 - [Shared context and schedules](specs/context-and-schedules.md) shows how the Hermes agent maintains context agents share, cleans stale context and creates or cancels schedules. It also lists planned transcript and collaborator support.
 - [Learning from interactions](specs/learning-from-interactions.md) shows how agents learn from what the user does, and how the user sees and removes what they learnt.
+- [Code structure](code-structure.md) shows how the code is divided and where new code goes.
 - [Repository rules](../AGENTS.md) describe how to take a change from spec to verification.
 
 ## Running the desktop implementation

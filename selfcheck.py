@@ -52,56 +52,77 @@ def record_results(engine, task, checks):
                 result=f"{checks['count']} checks ran, {len(checks['failures'])} failed.")
 
 
-def prepare_finding(engine, task):
+def _github_source(engine, task):
     sources = [c for c in engine.db.rows("connections")
                if c["kind"] == "github" and not c.get("unavailable")
                and c["config"].get("repository", "").casefold() == REPOSITORY.casefold()
                and (not task.get("github") or c["id"] == task["github"])]
     if len(sources) != 1:
         raise ValueError(f"Connect one GitHub account for {REPOSITORY}, then retry this finding.")
-    github = sources[0]
-    milestones = task.get("milestones", {})
-    if engine.rule(task["project"], "bug") == "user" and not task["feedback"]:
-        return engine.decision(task, "How should I handle this app finding?")
-    if not milestones.get("issue"):
-        body = task["body"]
-        if task["feedback"]:
-            response = engine.infer("task", {
-                "instruction": guidance.REVISE_ISSUE,
-                "task": {"title": task["title"], "body": body, "feedback": task["feedback"]},
-            }, task["project"], task["id"])
-            if response["outcome"] == "question":
-                return engine.decision(task, response["text"])
-            if response["outcome"] != "draft":
-                raise ValueError("The agent did not return a revised issue body. Retry preparation.")
-            body = response["text"]
-        change = bugflow.prepare(dict(task, body=body), None, github, connectors.github_request, connectors.github_identity)
-        return dict(change, github=github["id"], question="", new_feedback="")
-    if not milestones.get("pr"):
-        paths = engine.repository_candidates(task, github)
-        if task.get("repository"):
-            paths = [p for p in paths if p == task["repository"]]
-        if len(paths) != 1:
-            raise ValueError(f"Link one checkout of {REPOSITORY} under Projects → {task['project']}, then retry.")
-        return engine.prepare(dict(task, repository=paths[0], github=github["id"]))
+    return sources[0]
 
+
+def _ask_agent(engine, task, payload, failure):
+    """The agent's draft text and no decision, or no text and the decision for the question it asked."""
+    response = engine.infer("task", payload, task["project"], task["id"])
+    if response["outcome"] == "question":
+        return None, engine.decision(task, response["text"])
+    if response["outcome"] != "draft":
+        raise ValueError(failure)
+    return response["text"], None
+
+
+def _prepare_issue(engine, task, github):
+    body = task["body"]
+    if task["feedback"]:
+        body, decision = _ask_agent(engine, task, {
+            "instruction": guidance.REVISE_ISSUE,
+            "task": {"title": task["title"], "body": body, "feedback": task["feedback"]},
+        }, "The agent did not return a revised issue body. Retry preparation.")
+        if body is None:
+            return decision
+    change = bugflow.prepare(dict(task, body=body), None, github, connectors.github_request, connectors.github_identity)
+    return dict(change, github=github["id"], question="", new_feedback="")
+
+
+def _prepare_fix(engine, task, github):
+    paths = engine.repository_candidates(task, github)
+    if task.get("repository"):
+        paths = [p for p in paths if p == task["repository"]]
+    if len(paths) != 1:
+        raise ValueError(f"Link one checkout of {REPOSITORY} under Projects → {task['project']}, then retry.")
+    return engine.prepare(dict(task, repository=paths[0], github=github["id"]))
+
+
+def _prepare_review(engine, task, github):
+    """The next publishing step while one remains, else a review comment for the published pull request."""
     change = bugflow.prepare(task, None, github, connectors.github_request, connectors.github_identity)
     if change:
         return change
     patch, base = bugflow.review_patch(task, github, connectors.github_request)
-    response = engine.infer("task", {
+    text, decision = _ask_agent(engine, task, {
         "instruction": guidance.REVIEW_PATCH,
         "task": {"title": task["title"], "body": task["body"], "feedback": task["feedback"]},
         "files_changed": patch,
-    }, task["project"], task["id"])
-    if response["outcome"] == "question":
-        return engine.decision(task, response["text"])
-    if response["outcome"] != "draft":
-        raise ValueError("The reviewer did not return a review comment. Retry preparation.")
-    payload = dict(event="COMMENT", commit_id=milestones["revision"], body=response["text"])
-    change = bugflow.action("submit PR review", connectors.github_identity(github),
-                            milestones["url"], payload, response["text"])
+    }, "The reviewer did not return a review comment. Retry preparation.")
+    if text is None:
+        return decision
+    milestones = task["milestones"]
+    payload = dict(event="COMMENT", commit_id=milestones["revision"], body=text)
+    change = bugflow.action("submit PR review", connectors.github_identity(github), milestones["url"], payload, text)
     return dict(change, review_base=base, complete_after_send=True, question="", new_feedback="")
+
+
+def prepare_finding(engine, task):
+    github = _github_source(engine, task)
+    milestones = task.get("milestones", {})
+    if engine.rule(task["project"], "bug") == "user" and not task["feedback"]:
+        return engine.decision(task, "How should I handle this app finding?")
+    if not milestones.get("issue"):
+        return _prepare_issue(engine, task, github)
+    if not milestones.get("pr"):
+        return _prepare_fix(engine, task, github)
+    return _prepare_review(engine, task, github)
 
 
 if __name__ == "__main__":

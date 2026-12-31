@@ -35,6 +35,10 @@ def heading(task):
     return None
 
 
+def state(task):
+    return f'{task.get("status")}{":folder" if task.get("checkout_inaccessible") else ""}'
+
+
 class Notifier:
     """Remembers the state each task was last seen in, in a local file, so a state is notified once.
 
@@ -77,20 +81,11 @@ class Notifier:
             self.seen = self.load()
         first = self.seen is None
         previous = self.seen or {}
-        current = {t["id"]: f'{t.get("status")}{":folder" if t.get("checkout_inaccessible") else ""}' for t in tasks}
+        current = {t["id"]: state(t) for t in tasks}
         # Unchanged: nothing to post. The saved time is still refreshed, so it says when this instance last ran.
         if not first and current == previous and now - self.since < REFRESH:
             return []
-        out = []
-        if not first and self.enabled():
-            for t in sorted(tasks, key=lambda t: t.get("created", 0)):
-                title = heading(t)
-                if not title or t.get("sample") or previous.get(t["id"]) == current[t["id"]]:
-                    continue
-                if t["id"] not in previous and t.get("created", 0) < self.since - GRACE:
-                    continue  # Older history first seen now, for example from a newly paired instance.
-                out.append(dict(task=t["id"], key=f'{t["id"]}:{t.get("version", 0)}', title=title,
-                                body=(t.get("title") or "Task")[:200]))
+        out = [] if first or not self.enabled() else self._news(tasks, previous, current)
         # Recorded before posting: a crash may lose a notification but never repeats one.
         # If the file cannot be written, memory still prevents repeats until the next start.
         try:
@@ -101,4 +96,17 @@ class Notifier:
         self.since = now
         for item in out:
             self.sink(item)
+        return out
+
+    def _news(self, tasks, previous, current):
+        """A notification for each task whose state is worth one and changed, oldest task first."""
+        out = []
+        for t in sorted(tasks, key=lambda t: t.get("created", 0)):
+            title = heading(t)
+            if not title or t.get("sample") or previous.get(t["id"]) == current[t["id"]]:
+                continue
+            if t["id"] not in previous and t.get("created", 0) < self.since - GRACE:
+                continue  # Older history first seen now, for example from a newly paired instance.
+            out.append(dict(task=t["id"], key=f'{t["id"]}:{t.get("version", 0)}', title=title,
+                            body=(t.get("title") or "Task")[:200]))
         return out
