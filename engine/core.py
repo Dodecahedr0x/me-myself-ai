@@ -65,9 +65,9 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
         self.next_cleanup = clock() + 120
         self.origin_cache = {}
         self.next_github_share = 0
-        self.clone_lock = threading.Lock()
+        self.clone_lock = threading.Lock()  # One clone at a time; a waiting caller then reuses the finished one.
         self.clone_failures = {}  # origin -> time before which a failed clone is not retried
-        self.toolchain_lock = threading.Lock()  # One toolchain install at a time on this instance.  # One clone at a time; a waiting caller then reuses the finished one.
+        self.toolchain_lock = threading.Lock()  # One toolchain install at a time on this instance.
         self.next_balance = 0
         self.presentation = {}
         # The app MCP server. The HTTP service sets mcp_url once it listens.
@@ -86,49 +86,12 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
                                       on_done=self.remember_server)
         self.gh_login_cache = (float("-inf"), None)  # monotonic() can be under 120 s just after boot
         with self.db.atomic():
-            settings = self.db.get("config", "settings")
-            if not settings:
-                self.db.put("config", {"id": "settings", "dry": True, "provider": worker.default_provider()})
-                self.skill("workflow", BASE_SKILL, True, record=False)
-            elif "provider" not in settings:
-                settings.pop("model", None)
-                settings["provider"] = worker.default_provider()
-                self.db.put("config", settings)
-                self.db.log("Settings upgraded", f"AI CLI: {settings['provider']}")
+            self.upgrade_settings()
             self.global_project = self.initialize_projects()
             self.scope = workscope.WorkScope(self.db)
-            for connection in self.db.rows("connections"):
-                if (
-                    connection.get("auth_method") == "slack"
-                    and connection.get("identity")
-                    and not self.db.get("connections", "slack-workspace:" + connection["identity"])
-                ):
-                    self.signins.workspace(
-                        connection["identity"],
-                        connection.get("credential_key", connection["id"]),
-                        connection["identity"],
-                    )
-                if "project" in connection:
-                    del connection["project"]
-                    self.db.put("connections", connection)
+            self.upgrade_connections()
             for t in self.db.rows("tasks"):
-                if t["status"] in {"working", "sending"}:
-                    t["status"] = "uncertain" if t["status"] == "sending" else "queued"
-                    self.save(t, "Restored after restart")
-                elif t["status"] == "failed" and MISSING_APP_FILE.search(t.get("result") or ""):
-                    t.update(status="queued", due=0, result="")
-                    self.save(t, "Retried after the app's files moved")
-                elif self.unpublished_issue_work(t):
-                    # Earlier builds closed these as done without proposing a branch. The old
-                    # clone's base is stale, so redo the work from the current default branch.
-                    try:
-                        worker.set_aside_worktree(self.db.root / "worktrees", t["id"])
-                    except (OSError, worker.WorkerError) as exc:
-                        self.db.log("Worktree kept", str(exc), t["project"], t["id"])
-                        continue
-                    t.update(status="queued", due=0, result="", worktree="", changes=[], partial_changes=False,
-                             changes_base=None, base_moved=None)
-                    self.save(t, "Reopened: edits for this open issue were never proposed")
+                self.restore_task(t)
             for e in self.db.rows("events"):
                 if e["state"] == "working":
                     e["state"] = "new"
@@ -140,6 +103,53 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
             if t["status"] == "question" and t.get("decision_id") and "answer_choices" not in t
             and not t.get("checkout_inaccessible")
         ]
+
+    def upgrade_settings(self):
+        settings = self.db.get("config", "settings")
+        if not settings:
+            self.db.put("config", {"id": "settings", "dry": True, "provider": worker.default_provider()})
+            self.skill("workflow", BASE_SKILL, True, record=False)
+        elif "provider" not in settings:
+            settings.pop("model", None)
+            settings["provider"] = worker.default_provider()
+            self.db.put("config", settings)
+            self.db.log("Settings upgraded", f"AI CLI: {settings['provider']}")
+
+    def upgrade_connections(self):
+        for connection in self.db.rows("connections"):
+            if (
+                connection.get("auth_method") == "slack"
+                and connection.get("identity")
+                and not self.db.get("connections", "slack-workspace:" + connection["identity"])
+            ):
+                self.signins.workspace(
+                    connection["identity"],
+                    connection.get("credential_key", connection["id"]),
+                    connection["identity"],
+                )
+            if "project" in connection:
+                del connection["project"]
+                self.db.put("connections", connection)
+
+    def restore_task(self, t):
+        """Queue again what a restart interrupted, and what an earlier build of the app left undone."""
+        if t["status"] in {"working", "sending"}:
+            t["status"] = "uncertain" if t["status"] == "sending" else "queued"
+            self.save(t, "Restored after restart")
+        elif t["status"] == "failed" and MISSING_APP_FILE.search(t.get("result") or ""):
+            t.update(status="queued", due=0, result="")
+            self.save(t, "Retried after the app's files moved")
+        elif self.unpublished_issue_work(t):
+            # Earlier builds closed these as done without proposing a branch. The old
+            # clone's base is stale, so redo the work from the current default branch.
+            try:
+                worker.set_aside_worktree(self.db.root / "worktrees", t["id"])
+            except (OSError, worker.WorkerError) as exc:
+                self.db.log("Worktree kept", str(exc), t["project"], t["id"])
+                return
+            t.update(status="queued", due=0, result="", worktree="", changes=[], partial_changes=False,
+                     changes_base=None, base_moved=None)
+            self.save(t, "Reopened: edits for this open issue were never proposed")
 
     def settings(self):
         return self.db.get("config", "settings")
@@ -174,6 +184,44 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
             self.wake.clear()
 
     def tick(self):
+        self.collect_finished_jobs()
+        now = self.now()
+        # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
+        purpose = self.orchestrator.due(now) if self.owns(instances.ORCHESTRATOR) else None
+        if purpose:
+            self.submit_job("orchestrator", self.orchestrator.run, purpose, self.sync_pool)
+        events = self.rows_unless_changed("events")
+        self.close_finished_sources(events)
+        tasks = self.rows_unless_changed("tasks")
+        self.start_repository_checks(tasks, now)
+        self.context.due()
+        if now >= self.next_cleanup:
+            self.next_cleanup = now + 86400
+            self.submit_job("storage-cleanup", self.clean_storage, None, self.sync_pool)
+        if self.suggestions.next_scan <= now:
+            self.submit_job("activity-suggestions", self.suggestions.run, None, self.pool)
+        owned = self.start_source_reads(now)
+        self.start_requested_dispatches(owned)
+        if now >= self.next_balance:
+            self.next_balance = now + 5
+            self.balance()
+            if self.instances.peers() or any(p.get("removed") for p in self.db.rows("peers")):
+                self.submit_job("takeover", lambda _: self.auto_takeover(), None, self.sync_pool)
+        self.start_task_work(tasks, now)
+        self.start_discovery(events, owned, now)
+        if self.legacy_questions and "format-question" not in self.jobs:
+            self.submit_job("format-question", self.format_existing_question, self.legacy_questions.pop(), self.pool)
+        try:
+            self.notifier.check(tasks)
+        except Exception as exc:
+            self.db.log("Notifications", f"Could not post a notification: {exc}")
+
+    def submit_job(self, key, fn, arg, pool):
+        """Run fn(arg) in a pool unless the job with this key still runs."""
+        if key not in self.jobs:
+            self.jobs[key] = pool.submit(fn, arg)
+
+    def collect_finished_jobs(self):
         for key, job in list(self.jobs.items()):
             if job.done():
                 del self.jobs[key]
@@ -182,47 +230,36 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
                 except Exception as exc:
                     kind, _, item = key.partition(":")
                     self.db.log("Job failed", str(exc), task=item if kind in {"task", "send", "discover"} else "")
-        now = self.now()
 
-        def submit(key, fn, arg, pool):
-            if key not in self.jobs:
-                self.jobs[key] = pool.submit(fn, arg)
-
-        # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
-        purpose = self.orchestrator.due(now) if self.owns(instances.ORCHESTRATOR) else None
-        if purpose:
-            submit("orchestrator", self.orchestrator.run, purpose, self.sync_pool)
-        events = self.rows_unless_changed("events")
-        self.close_finished_sources(events)
-        tasks = self.rows_unless_changed("tasks")
+    def start_repository_checks(self, tasks, now):
         probe_due = now >= self.next_repository_probe and any(
             t["status"] == "question" and (t.get("checkout_inaccessible") or t.get("repository_question")) for t in tasks)
         if (self.repository_recheck.is_set() or probe_due) and "repository-checks" not in self.jobs:
             self.repository_recheck.clear()
             self.next_repository_probe = now + 60
             self.jobs["repository-checks"] = self.pool.submit(self.resume_repository_questions)
-        self.context.due()
-        if now >= self.next_cleanup:
-            self.next_cleanup = now + 86400
-            submit("storage-cleanup", self.clean_storage, None, self.sync_pool)
-        if self.suggestions.next_scan <= now:
-            submit("activity-suggestions", self.suggestions.run, None, self.pool)
+
+    def start_source_reads(self, now):
+        """Read each connection that is due. Returns the ids of the connections this instance owns."""
         owned = set()
         for c in self.db.rows("connections"):
             if not self.owns("connection:" + c["id"]):
                 continue
             owned.add(c["id"])
             if not c.get("unavailable") and c.get("next", 0) <= now and not self.scope.connection(c):
-                submit("sync:" + c["id"], self.sync, c, self.sync_pool)
+                self.submit_job("sync:" + c["id"], self.sync, c, self.sync_pool)
+        return owned
+
+    def start_requested_dispatches(self, owned):
         for request in self.db.rows("dispatch_requests"):
             if not request.get("done") and request.get("connection") in owned:
-                submit("dispatch:" + request["id"], self.mcp_tools.fulfil, request["id"], self.pool)
-        if now >= self.next_balance:
-            self.next_balance = now + 5
-            self.balance()
-            if self.instances.peers() or any(p.get("removed") for p in self.db.rows("peers")):
-                submit("takeover", lambda _: self.auto_takeover(), None, self.sync_pool)
+                self.submit_job("dispatch:" + request["id"], self.mcp_tools.fulfil, request["id"], self.pool)
+
+    def start_task_work(self, tasks, now):
+        """Start agents while slots are free, and send what is approved or may go out alone."""
         running, slots, absent = self.running_tasks(), self.slots(), self.absent()
+        # At most the slot count at once; nothing new while preparing for sleep or stop.
+        free = 0 if absent else slots - running
         by_id = {t["id"]: t for t in tasks}
         steps = {}
         for row in tasks:
@@ -237,32 +274,46 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
             # Only the owner of an item works on it: see the ownership protocol in instances-and-sync.md.
             if not self.owns("task:" + t["id"]):
                 continue
-            # Only a question related results could settle is prepared again for them; one for the user waits.
-            # See "Resuming preparation when local evidence is available" in task-execution.md.
-            if t["status"] == "question" and t.get("related_snapshot") and t.get("awaits_evidence"):
-                parent = by_id.get(t.get("parent")) if t.get("depth") else None
-                siblings = steps.get((t["project"], t.get("parent")), []) if parent else []
-                evidence = self.related_evidence(t, parent, steps.get((t["project"], t["id"]), []), siblings)
-                if digest(evidence) != t["related_snapshot"]:
-                    with self.db.atomic():
-                        if self.db.get("tasks", t["id"])["version"] != t["version"]:
-                            continue
-                        t.update(status="queued", due=0, decision_id="", related_snapshot="")
-                        self.save(t, "New evidence from a related task")
-            if t["status"] in {"queued", "scheduled"} and t.get("due", 0) <= now:
-                # At most the slot count at once; nothing new while preparing for sleep or stop.
-                if ("task:" + t["id"] not in self.jobs and not absent and running < slots
-                        and not self.waiting_for_platform(t)):
-                    submit("task:" + t["id"], self.process, t["id"], self.pool)
-                    running += 1
-            elif t["status"] == "reviewing" and t.get("due", 0) <= now:
-                if "task:" + t["id"] not in self.jobs and not absent and running < slots:
-                    submit("task:" + t["id"], self.check_work, t["id"], self.pool)
-                    running += 1
-            if t["status"] == "review" and t.get("approved_version") == t["version"]:
-                submit("send:" + t["id"], self.approved_send, (t["id"], t["version"]), self.sync_pool)
-            elif t["status"] == "review" and self.auto(t):
-                submit("send:" + t["id"], self.autosend, (t["id"], t["version"]), self.sync_pool)
+            self.requeue_on_new_evidence(t, by_id, steps)
+            if free > 0 and self.start_agent(t, now):
+                free -= 1
+            self.start_send(t)
+
+    def requeue_on_new_evidence(self, t, by_id, steps):
+        """Only a question related results could settle is prepared again for them; one for the user waits.
+        See "Resuming preparation when local evidence is available" in task-execution.md."""
+        if t["status"] != "question" or not t.get("related_snapshot") or not t.get("awaits_evidence"):
+            return
+        parent = by_id.get(t.get("parent")) if t.get("depth") else None
+        siblings = steps.get((t["project"], t.get("parent")), []) if parent else []
+        evidence = self.related_evidence(t, parent, steps.get((t["project"], t["id"]), []), siblings)
+        if digest(evidence) == t["related_snapshot"]:
+            return
+        with self.db.atomic():
+            if self.db.get("tasks", t["id"])["version"] != t["version"]:
+                return
+            t.update(status="queued", due=0, decision_id="", related_snapshot="")
+            self.save(t, "New evidence from a related task")
+
+    def start_agent(self, t, now):
+        """Start preparation or agent review of a task that is due. Returns whether a job started."""
+        work = {"queued": self.process, "scheduled": self.process, "reviewing": self.check_work}.get(t["status"])
+        if not work or t.get("due", 0) > now or "task:" + t["id"] in self.jobs:
+            return False
+        if t["status"] != "reviewing" and self.waiting_for_platform(t):
+            return False
+        self.submit_job("task:" + t["id"], work, t["id"], self.pool)
+        return True
+
+    def start_send(self, t):
+        if t["status"] != "review":
+            return
+        if t.get("approved_version") == t["version"]:
+            self.submit_job("send:" + t["id"], self.approved_send, (t["id"], t["version"]), self.sync_pool)
+        elif self.auto(t):
+            self.submit_job("send:" + t["id"], self.autosend, (t["id"], t["version"]), self.sync_pool)
+
+    def start_discovery(self, events, owned, now):
         for e in events:
             if (e.get("connection") and e["connection"] not in owned) or self.scope.matches(e):
                 continue
@@ -272,10 +323,4 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sou
             recheck = (e["state"] == "ignored" and e.get("next", 0) <= now
                        and (not closed or e.get("discovery_failed")))
             if e["state"] == "new" or recheck:
-                submit("discover:" + e["id"], self.discover, e["id"], self.pool)
-        if self.legacy_questions and "format-question" not in self.jobs:
-            submit("format-question", self.format_existing_question, self.legacy_questions.pop(), self.pool)
-        try:
-            self.notifier.check(tasks)
-        except Exception as exc:
-            self.db.log("Notifications", f"Could not post a notification: {exc}")
+                self.submit_job("discover:" + e["id"], self.discover, e["id"], self.pool)

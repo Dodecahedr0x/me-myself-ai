@@ -40,14 +40,16 @@ class Projects:
             lineage.add(name)
         return lineage
 
+    def most_specific(self, names, projects):
+        """The named projects, without those that are a parent of another one of them."""
+        parents = {p["name"]: p.get("parent") for p in projects}
+        broader = {parent for name in names for parent in self.ancestors(name, parents)}
+        return [name for name in names if name not in broader]
+
     def add_project(self, name, repos, parent=None):
         previous = self.db.get("projects", name) or {"id": name, "name": name}
         if parent is not None:
-            if not isinstance(parent, str) or not self.db.get("projects", parent):
-                raise ValueError("Choose an existing parent project.")
-            parents = {p["name"]: p.get("parent") for p in self.db.rows("projects")}
-            if previous.get("global") or name == parent or name in self.ancestors(parent, parents):
-                raise ValueError("Choose a parent outside this project's group.")
+            self.require_valid_parent(previous, name, parent)
             previous["parent"] = parent
         if repos is None:
             repos = previous.get("repos", [])
@@ -55,18 +57,7 @@ class Projects:
             repos = ([repos] if repos else []) + previous.get("repos", [])[1:]
         if not isinstance(repos, list):
             raise ValueError("Choose a list of repository folders.")
-        paths = []
-        for repo in repos:
-            if not isinstance(repo, str) or not repo.strip():
-                raise ValueError("Choose a repository folder.")
-            if repo in previous.get("repos", []) and self.foreign(previous, repo):
-                paths.append(repo)  # Another instance's folder, kept as registered there.
-                continue
-            path = Path(repo).expanduser()
-            if not path.is_absolute() or not (path / ".git").exists():
-                raise ValueError(f"Choose a Git working tree for {repo}.")
-            paths.append(str(path.resolve()))
-        paths = list(dict.fromkeys(paths))
+        paths = list(dict.fromkeys([self.repository_folder(previous, repo) for repo in repos]))
         origins = {k: v for k, v in (previous.get("origins") or {}).items() if k in paths}
         self.db.put("projects", {**previous, "repos": paths, "origins": origins})
         self.record_project_origins()
@@ -75,6 +66,24 @@ class Projects:
         self.repository_recheck.set()
         self.wake.set()
 
+    def require_valid_parent(self, project, name, parent):
+        if not isinstance(parent, str) or not self.db.get("projects", parent):
+            raise ValueError("Choose an existing parent project.")
+        parents = {p["name"]: p.get("parent") for p in self.db.rows("projects")}
+        if project.get("global") or name == parent or name in self.ancestors(parent, parents):
+            raise ValueError("Choose a parent outside this project's group.")
+
+    def repository_folder(self, project, repo):
+        """The path to store for a folder the user chose; raises when it is not a Git working tree."""
+        if not isinstance(repo, str) or not repo.strip():
+            raise ValueError("Choose a repository folder.")
+        if repo in project.get("repos", []) and self.foreign(project, repo):
+            return repo  # Another instance's folder, kept as registered there.
+        path = Path(repo).expanduser()
+        if not path.is_absolute() or not (path / ".git").exists():
+            raise ValueError(f"Choose a Git working tree for {repo}.")
+        return str(path.resolve())
+
     def resume_repository_questions(self):
         origins = {}
         for task in self.db.rows("tasks"):
@@ -82,39 +91,55 @@ class Projects:
             # other through sync without end. See "Checkouts by origin" in instances-and-sync.md.
             if not self.owns("task:" + task["id"]):
                 continue
-            error = task.get("result", "")
-            git_blocked = task["status"] == "failed" and not task.get("draft") and (
-                error.startswith("Git cannot access ") and "folder permissions" in error
-                or error == "Git could not prepare the isolated checkout. Check the repository and task branch."
-            )
-            command_blocked = task["status"] == "question" and re.search(
-                r"\b(?:can[’']t|cannot|unable to) (?:run|execute) (?:the |shell |local )?(?:commands?|tests?|suites?)\b",
-                " ".join((task.get("question", ""), task.get("question_context", ""), error)), re.I)
-            if ((git_blocked or command_blocked) and not task.get("local_commands_available")
-                    and not task.get("special") and not task.get("repository_question")
-                    and self.rule(task["project"], task["kind"]) != "user"):
-                with self.db.atomic():
-                    if self.db.get("tasks", task["id"])["version"] != task["version"] or self.scope.task(task):
-                        continue
-                    try:
-                        self.step_source(task)
-                    except ValueError:
-                        continue
-                    task.update(status="queued", due=0, question="", decision_id="", local_commands_available=True)
-                    self.save(task, "Retrying preparation in an app-owned workspace")
-                    self.wake.set()
-                continue
-            legacy_context = (
-                not task.get("context_checked") and not task.get("special") and not task.get("calendar_question")
-                and self.rule(task["project"], task["kind"]) != "user"
-                and ((task["status"] == "question" and re.search(
-                    r"\b(worktree|checkout|parent task|file (?:contents|paths)|contents of [\w./-]+\.\w+)\b",
-                    task.get("question", ""), re.I))
-                    or (task["status"] == "failed" and task["result"] ==
-                        "Git is unavailable or the isolated checkout operation timed out."))
-            )
-            if (task["status"] == "question" and task.get("repository_question")) or legacy_context:
+            if self.can_retry_in_app_workspace(task):
+                self.retry_in_app_workspace(task)
+            elif (task["status"] == "question" and task.get("repository_question")) or self.missed_checkout(task):
                 self.recheck_repository(task, origins)
+
+    @staticmethod
+    def git_blocked(task):
+        """Preparation failed because Git could not use the registered checkout."""
+        error = task.get("result", "")
+        return task["status"] == "failed" and not task.get("draft") and (
+            error.startswith("Git cannot access ") and "folder permissions" in error
+            or error == "Git could not prepare the isolated checkout. Check the repository and task branch."
+        )
+
+    @staticmethod
+    def command_blocked(task):
+        """The agent asked the user because it could not run commands itself."""
+        return task["status"] == "question" and re.search(
+            r"\b(?:can[’']t|cannot|unable to) (?:run|execute) (?:the |shell |local )?(?:commands?|tests?|suites?)\b",
+            " ".join((task.get("question", ""), task.get("question_context", ""), task.get("result", ""))), re.I)
+
+    def can_retry_in_app_workspace(self, task):
+        return ((self.git_blocked(task) or self.command_blocked(task)) and not task.get("local_commands_available")
+                and not task.get("special") and not task.get("repository_question")
+                and self.rule(task["project"], task["kind"]) != "user")
+
+    def retry_in_app_workspace(self, task):
+        with self.db.atomic():
+            if self.db.get("tasks", task["id"])["version"] != task["version"] or self.scope.task(task):
+                return
+            try:
+                self.step_source(task)
+            except ValueError:
+                return
+            task.update(status="queued", due=0, question="", decision_id="", local_commands_available=True)
+            self.save(task, "Retrying preparation in an app-owned workspace")
+            self.wake.set()
+
+    def missed_checkout(self, task):
+        """A task from before the app looked for checkouts itself, stopped by a missing one."""
+        return (
+            not task.get("context_checked") and not task.get("special") and not task.get("calendar_question")
+            and self.rule(task["project"], task["kind"]) != "user"
+            and ((task["status"] == "question" and re.search(
+                r"\b(worktree|checkout|parent task|file (?:contents|paths)|contents of [\w./-]+\.\w+)\b",
+                task.get("question", ""), re.I))
+                or (task["status"] == "failed" and task["result"] ==
+                    "Git is unavailable or the isolated checkout operation timed out."))
+        )
 
     PULL_REFERENCE = re.compile(r"\b(?:PR|pull request)\s*(?:[\w.-]+/)?(?:[\w.-]+)?#(\d+)|/pull/(\d+)\b", re.I)
 
@@ -129,6 +154,9 @@ class Projects:
             if context.get("is_pull_request") and str(context.get("number", "")).isdigit():
                 return int(context["number"])
             current = self.step_parent(current)
+        return self.named_pull_request(task)
+
+    def named_pull_request(self, task):
         for text in (task.get("title", ""), task.get("body", "")):
             numbers = {int(a or b) for a, b in self.PULL_REFERENCE.findall(text)}
             if numbers:
@@ -161,6 +189,11 @@ class Projects:
             conn = self.step_source(task)
         except ValueError:
             return
+        if self.look_for_checkout(task, conn, origins):
+            self.store_checkout_result(task, conn)
+
+    def look_for_checkout(self, task, conn, origins):
+        """Update the task with the checkout found, or with the question to ask. False when nothing changed."""
         try:
             paths = self.repository_candidates(task, conn, origins, clone=True)
             parent = self.step_parent(task) or {}
@@ -168,39 +201,48 @@ class Projects:
             repository = selected if selected in paths else self.match_repository(task, conn, paths)
         except bugflow.CheckoutAccessError as exc:
             if task.get("checkout_inaccessible") and task["question"] == str(exc):
-                return
+                return False
             task.update(status="question", question=str(exc), repository_question=True, checkout_inaccessible=True,
                         reason="Waiting for access to the registered checkout")
-        else:
-            if not repository:
-                if not task.get("repository_question"):
-                    return
-                choices = self.repository_answers(paths)
-                prompt = "Which local checkout should this task use?" if paths else "Where is this task’s local checkout?"
-                if task["question"] == prompt and task.get("repository_options") == paths and not task.get("checkout_inaccessible"):
-                    return
-                task.update(question=prompt, answer_choices=choices, checkout_inaccessible=False,
-                            repository_options=paths, question_context="Choose a local Git checkout for this task.",
-                            reason="Waiting for a checkout")
-            else:
-                task.update(status="queued", repository=repository, context_checked=True, repository_question=False,
-                            checkout_inaccessible=False, question="",
-                            decision_id="", due=0, reason="Found the matching checkout")
+            return True
+        if repository:
+            task.update(status="queued", repository=repository, context_checked=True, repository_question=False,
+                        checkout_inaccessible=False, question="",
+                        decision_id="", due=0, reason="Found the matching checkout")
+            return True
+        return bool(task.get("repository_question")) and self.ask_for_checkout(task, paths)
+
+    def ask_for_checkout(self, task, paths):
+        choices = self.repository_answers(paths)
+        prompt = "Which local checkout should this task use?" if paths else "Where is this task’s local checkout?"
+        if task["question"] == prompt and task.get("repository_options") == paths and not task.get("checkout_inaccessible"):
+            return False
+        task.update(question=prompt, answer_choices=choices, checkout_inaccessible=False,
+                    repository_options=paths, question_context="Choose a local Git checkout for this task.",
+                    reason="Waiting for a checkout")
+        return True
+
+    def store_checkout_result(self, task, conn):
         with self.db.atomic():
             latest = self.db.get("tasks", task["id"])
             if latest["version"] != task["version"] or self.scope.task(latest):
                 return
-            if task["status"] == "queued" and self.scope.path(task["repository"]):
-                return
-            if task["status"] == "queued" and conn and conn["kind"] == "github" and self.can_group_task(task):
-                project = self.checkout_project(conn, task["repository"])
-                if not any(rule["project"] == project for rule in self.db.rows("rules")):
-                    task["project"] = project
-                event = self.db.get("events", task["event"])
-                event["project"] = task["project"]
-                self.db.put("events", event)
+            if task["status"] == "queued":
+                if self.scope.path(task["repository"]):
+                    return
+                if conn and conn["kind"] == "github" and self.can_group_task(task):
+                    self.group_by_checkout(task, conn)
             self.save(task, task["reason"])
             self.wake.set()
+
+    def group_by_checkout(self, task, conn):
+        """Move a task and its event from the global project to the project of its checkout."""
+        project = self.checkout_project(conn, task["repository"])
+        if not any(rule["project"] == project for rule in self.db.rows("rules")):
+            task["project"] = project
+        event = self.db.get("events", task["event"])
+        event["project"] = task["project"]
+        self.db.put("events", event)
 
     def can_group_task(self, task):
         return (task["project"] == self.global_project and task.get("event") and not task.get("parent")
@@ -210,10 +252,8 @@ class Projects:
     def checkout_project(self, connection, path):
         """Called in the transaction assigning a task to a verified checkout."""
         projects = self.db.rows("projects")
-        matches = [p["name"] for p in projects if not p.get("global") and path in self.project_paths(p)]
-        parents = {p["name"]: p.get("parent") for p in projects}
-        broader = {parent for name in matches for parent in self.ancestors(name, parents)}
-        matches = [name for name in matches if name not in broader]
+        matches = self.most_specific(
+            [p["name"] for p in projects if not p.get("global") and path in self.project_paths(p)], projects)
         if matches:
             return matches[0] if len(matches) == 1 else self.global_project
         slug = connection["config"]["repository"].casefold()
@@ -305,18 +345,21 @@ class Projects:
     def record_project_origins(self):
         """Note the origin of each project folder that exists here, so peers can map it to their own checkout."""
         for p in self.db.rows("projects"):
-            known = p.get("origins") or {}
-            found = {}
-            for path in p.get("repos", []):
-                if path not in known and os.path.isdir(path) and (origin := self.origin_of(path)):
-                    found[path] = dict(origin=origin, remote=worker.checkout_remote(path), instance=self.instances.id)
-            if found:
-                with self.db.atomic():
-                    latest = self.db.get("projects", p["id"])
-                    if latest:
-                        merged = {**found, **(latest.get("origins") or {})}
-                        self.db.put("projects", {**latest, "origins": {k: v for k, v in merged.items()
-                                                                       if k in latest.get("repos", [])}})
+            found = self.unrecorded_origins(p)
+            if not found:
+                continue
+            with self.db.atomic():
+                latest = self.db.get("projects", p["id"])
+                if latest:
+                    merged = {**found, **(latest.get("origins") or {})}
+                    self.db.put("projects", {**latest, "origins": {k: v for k, v in merged.items()
+                                                                   if k in latest.get("repos", [])}})
+
+    def unrecorded_origins(self, project):
+        known = project.get("origins") or {}
+        return {path: dict(origin=origin, remote=worker.checkout_remote(path), instance=self.instances.id)
+                for path in project.get("repos", [])
+                if path not in known and os.path.isdir(path) and (origin := self.origin_of(path))}
 
     def record_origins(self):
         """Note each owned repository task's origin, so a peer can take it over if this instance goes silent."""
@@ -348,6 +391,17 @@ class Projects:
         if not github and not self.scope.slugs:
             return paths
         origins = {} if origins is None else origins
+        matches, access_error = self.checkouts_of(slug, paths, origins)
+        if github and not matches and not conn.get("unavailable") and not self.scope.connection(conn):
+            # A registered folder this app cannot read asks for access instead: the user has a copy.
+            matches = self.unregistered_checkouts(conn, paths, origins, clone=clone and access_error is None)
+        if access_error and (not matches or not github):
+            raise access_error
+        return matches
+
+    def checkouts_of(self, slug, paths, origins):
+        """The paths that are checkouts of a repository, or of any when slug is empty, without ignored ones.
+        Also returns the last error about a folder the app may not read. Fills origins, the caller's cache."""
         matches = []
         access_error = None
         for path in paths:
@@ -359,49 +413,43 @@ class Projects:
             origin = origins[path]
             if isinstance(origin, bugflow.CheckoutAccessError):
                 access_error = origin
-            elif origin not in self.scope.slugs and (not github or origin == slug):
+            elif origin not in self.scope.slugs and (not slug or origin == slug):
                 matches.append(path)
-        if github and not matches and not conn.get("unavailable") and not self.scope.connection(conn):
-            slug = connectors.validate("github", conn["config"])["repository"].casefold()
-            key = ("local", slug)
-            if key not in origins:
-                home = Path.home()
-                roots = [Path(p) for p in self.suggestions.config()["folders"]]
-                roots.extend(Path(p).parent for p in self.repositories(self.global_project))
-                roots.extend(home / name for name in ("Developer", "Projects", "src", "code", "Documents"))
-                storage = self.db.root.resolve()
-                def excluded(path):
-                    return path == storage or storage in path.parents or self.scope.path(path)
-                origins[key] = [path for path in bugflow.checkout_folders(slug.split("/")[1], roots, excluded)
-                                if path not in origins and bugflow.checkout_repository(path) == slug]
-            registered = set(self.repositories(self.global_project))
-            matches = [path for path in origins[key] if path not in registered or path in paths]
-            # A registered folder this app cannot read asks for access instead: the user has a copy.
-            if not matches and clone and access_error is None and slug not in self.scope.slugs:
-                cloned = self.clone_missing(slug)
-                matches = [cloned] if cloned else []
-        if access_error and (not matches or not github):
-            raise access_error
+        return matches, access_error
+
+    def unregistered_checkouts(self, conn, paths, origins, clone):
+        """Checkouts of a connected repository in the user's usual folders, else a new clone when allowed."""
+        slug = connectors.validate("github", conn["config"])["repository"].casefold()
+        key = ("local", slug)
+        if key not in origins:
+            origins[key] = [path for path in bugflow.checkout_folders(slug.split("/")[1], self.search_folders(),
+                                                                      self.search_exclusion())
+                            if path not in origins and bugflow.checkout_repository(path) == slug]
+        registered = set(self.repositories(self.global_project))
+        matches = [path for path in origins[key] if path not in registered or path in paths]
+        if not matches and clone and slug not in self.scope.slugs:
+            cloned = self.clone_missing(slug)
+            return [cloned] if cloned else []
         return matches
+
+    def search_folders(self):
+        """Where the user is likely to keep checkouts."""
+        home = Path.home()
+        roots = [Path(p) for p in self.suggestions.config()["folders"]]
+        roots.extend(Path(p).parent for p in self.repositories(self.global_project))
+        roots.extend(home / name for name in ("Developer", "Projects", "src", "code", "Documents"))
+        return roots
+
+    def search_exclusion(self):
+        """The folders a search skips: the app's own storage and ignored paths."""
+        storage = self.db.root.resolve()
+        return lambda path: path == storage or storage in path.parents or self.scope.path(path)
 
     def match_repository(self, t, conn, paths):
         if len(paths) == 1 and conn and conn["kind"] == "github":
             return paths[0]
         evidence = t["title"] + "\n" + t["body"]
-
-        def mentioned(value):
-            return value and re.search(r"(?<![\w./-])" + re.escape(value) + r"(?![\w.-])", evidence, re.I)
-
-        matches = [p for p in paths if mentioned(p)]
-        if not matches:
-            matches = [
-                p
-                for p in paths
-                if (slug := bugflow.checkout_repository(p))
-                and (mentioned(slug) or mentioned("https://github.com/" + slug))
-            ]
-        if not matches:
-            matches = [p for p in paths if mentioned(Path(p).name)]
+        matches = self.mentioned_checkouts(evidence, paths)
         if (
             not matches
             and len(paths) == 1
@@ -411,16 +459,26 @@ class Projects:
             return paths[0]
         return matches[0] if len(matches) == 1 else ""
 
+    @staticmethod
+    def mentioned_checkouts(evidence, paths):
+        """The checkouts a text names: by path, else by repository, else by folder name."""
+        def mentioned(value):
+            return value and re.search(r"(?<![\w./-])" + re.escape(value) + r"(?![\w.-])", evidence, re.I)
+
+        def repository_mentioned(path):
+            slug = bugflow.checkout_repository(path)
+            return slug and (mentioned(slug) or mentioned("https://github.com/" + slug))
+
+        return ([p for p in paths if mentioned(p)]
+                or [p for p in paths if repository_mentioned(p)]
+                or [p for p in paths if mentioned(Path(p).name)])
+
     def github_for(self, t, conn):
         if t.get("github"):
             return self.db.get("connections", t["github"])
         if conn and conn["kind"] == "github":
             return conn
-        path = t.get("worktree") or t.get("repository")
-        if not path:
-            paths = self.repositories(t["project"])
-            path = paths[0] if len(paths) == 1 and t["project"] != self.global_project else ""
-        origin = bugflow.checkout_repository(path)
+        origin = bugflow.checkout_repository(self.working_folder(t))
         matches = [
             c
             for c in self.db.rows("connections")
@@ -430,3 +488,10 @@ class Projects:
             and c["config"].get("repository", "").casefold() == origin
         ]
         return matches[0] if len(matches) == 1 else None
+
+    def working_folder(self, t):
+        path = t.get("worktree") or t.get("repository")
+        if path:
+            return path
+        paths = self.repositories(t["project"])
+        return paths[0] if len(paths) == 1 and t["project"] != self.global_project else ""

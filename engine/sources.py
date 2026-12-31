@@ -8,46 +8,53 @@ from .common import BUSY, TERMINAL, digest, unpromoted
 
 
 class Sources:
-    def close_finished_sources(self, events=None):
-        """Close open tasks whose GitHub issue or PR was closed after they began. See task-workflow.md."""
+    @staticmethod
+    def finished_items(events):
+        """The latest activity of each GitHub issue or PR that is closed now, by destination."""
         latest = {}
-        for e in self.db.rows("events") if events is None else events:
+        for e in events:
             raw = e.get("raw") or {}
             context = raw.get("context") or {}
             if "is_pull_request" not in context or not raw.get("destination"):
                 continue
             if raw["destination"] not in latest or raw["timestamp"] >= latest[raw["destination"]]["timestamp"]:
                 latest[raw["destination"]] = raw
-        finished = {d: r for d, r in latest.items() if (r.get("context") or {}).get("state") == "closed"}
+        return {d: r for d, r in latest.items() if (r.get("context") or {}).get("state") == "closed"}
+
+    @staticmethod
+    def item_destination(t, by_id):
+        """A step without its own destination works on its parent's item."""
+        seen = set()
+        while not t.get("destination") and t.get("depth") and t.get("parent") not in seen:
+            seen.add(t.get("parent"))
+            t = by_id.get(t.get("parent")) or {}
+        return t.get("destination")
+
+    def close_finished_sources(self, events=None):
+        """Close open tasks whose GitHub issue or PR was closed after they began. See task-workflow.md."""
+        finished = self.finished_items(self.db.rows("events") if events is None else events)
         if not finished:
             return
         tasks = self.rows_unless_changed("tasks")
         by_id = {t["id"]: t for t in tasks}
-
-        def destination(t):
-            # A step without its own destination works on its parent's item.
-            seen = set()
-            while not t.get("destination") and t.get("depth") and t.get("parent") not in seen:
-                seen.add(t.get("parent"))
-                t = by_id.get(t.get("parent")) or {}
-            return t.get("destination")
-
         for t in tasks:
-            raw = finished.get(destination(t))
-            if not raw or t["status"] in TERMINAL | BUSY | {"working"} or not self.owns("task:" + t["id"]):
-                continue
-            context = raw["context"]
-            if (context.get("closed_at") or raw["timestamp"]) < t.get("created", 0):
-                continue  # the task was made for an item that was already closed
-            with self.db.atomic():
-                current = self.db.get("tasks", t["id"])
-                if not current or current["version"] != t["version"]:
-                    continue
-                how = "merged" if context.get("merged") else "closed"
-                kind = "PR" if context.get("is_pull_request") else "issue"
-                current.update(status="closed", draft="", question="", decision_id="",
-                               reason=f"The {kind} was {how} on GitHub, so nothing is left to do here.")
-                self.save(current, f"Closed because {raw['destination']} was {how} on GitHub")
+            raw = finished.get(self.item_destination(t, by_id))
+            if raw and t["status"] not in TERMINAL | BUSY | {"working"} and self.owns("task:" + t["id"]):
+                self.close_finished_task(t, raw)
+
+    def close_finished_task(self, t, raw):
+        context = raw["context"]
+        if (context.get("closed_at") or raw["timestamp"]) < t.get("created", 0):
+            return  # the task was made for an item that was already closed
+        with self.db.atomic():
+            current = self.db.get("tasks", t["id"])
+            if not current or current["version"] != t["version"]:
+                return
+            how = "merged" if context.get("merged") else "closed"
+            kind = "PR" if context.get("is_pull_request") else "issue"
+            current.update(status="closed", draft="", question="", decision_id="",
+                           reason=f"The {kind} was {how} on GitHub, so nothing is left to do here.")
+            self.save(current, f"Closed because {raw['destination']} was {how} on GitHub")
 
     def ingest(self, conn, raw):
         with self.db.atomic():
@@ -61,13 +68,7 @@ class Sources:
             if prev and prev["raw"] == raw:
                 return
             if self.scope.matches(raw) or self.scope.matches(prev):
-                if prev:  # Kept current for when the project is active again; nothing is discovered now.
-                    self.db.put("events", {**prev, "raw": raw})
-                    t = self.db.get("tasks", key)
-                    if t and t["status"] == "paused":
-                        self.db.put("tasks", {**t, "body": raw["body"]})
-                if not raw.get("authored"):
-                    self.retire_paused(dict(id=key, connection=conn["id"], raw=raw))
+                self.ingest_ignored(conn, key, prev, raw)
                 return
             e = dict(
                 id=key,
@@ -78,37 +79,14 @@ class Sources:
                 generation=(prev or {}).get("generation", 0) + 1,
             )
             t = self.db.get("tasks", key)
-            if t and unpromoted(t):
-                t.update(status="backlog", declined=False, title=raw["title"], body=raw["body"], reason="")
-                self.save(t, "New activity; waiting for inspection")
-            elif t and t["status"] not in TERMINAL | BUSY:
-                t.update(
-                    status="skipped" if raw.get("owned") else "queued",
-                    body=raw["body"],
-                    draft="",
-                    question="",
-                )
-                self.save(t, "Source updated; previous draft retired")
+            if t:
+                self.restart_updated_task(t, raw)
             self.db.put("events", e)
-            if not t and not raw.get("authored"):
-                # Every item lands in the backlog; an inspector decides whether it is promoted.
-                # The "Activity read" entry below already opens its history.
-                self.new_task(raw["title"], e["project"] or self.global_project, raw["body"], log=False, id=key,
-                              event=key, status="backlog", source=raw.get("context", {}).get("google_service") or conn["kind"],
-                              url=raw.get("url", ""), account=raw["account"], destination=raw["destination"])
             if not raw.get("authored"):
+                if not t:
+                    self.add_to_backlog(conn, e)
                 self.retire_paused(e)
-                for related in self.db.rows("events"):
-                    if related["id"] == key or not self.same_thread(e, related):
-                        continue
-                    other = self.db.get("tasks", related["id"])
-                    if (
-                        other
-                        and other["status"] in {"working", "reviewing", "review", "queued"}
-                        and not other.get("milestones")
-                    ):
-                        other.update(status="queued", draft="", reason="New activity in the source thread")
-                        self.save(other, "Rechecking ownership and remaining work")
+                self.recheck_thread_tasks(e)
             self.db.log(
                 "Activity read",
                 f"{conn['label']} · {raw['title']}\n{raw.get('url', '')}\n{raw['body']}",
@@ -116,6 +94,51 @@ class Sources:
                 key,
                 conn["id"],
             )
+
+    def ingest_ignored(self, conn, key, prev, raw):
+        if prev:  # Kept current for when the project is active again; nothing is discovered now.
+            self.db.put("events", {**prev, "raw": raw})
+            t = self.db.get("tasks", key)
+            if t and t["status"] == "paused":
+                self.db.put("tasks", {**t, "body": raw["body"]})
+        if not raw.get("authored"):
+            self.retire_paused(dict(id=key, connection=conn["id"], raw=raw))
+
+    def restart_updated_task(self, t, raw):
+        """The source item of this task changed, so what was prepared from the old text no longer holds."""
+        if unpromoted(t):
+            t.update(status="backlog", declined=False, title=raw["title"], body=raw["body"], reason="")
+            self.save(t, "New activity; waiting for inspection")
+        elif t["status"] not in TERMINAL | BUSY:
+            t.update(
+                status="skipped" if raw.get("owned") else "queued",
+                body=raw["body"],
+                draft="",
+                question="",
+            )
+            self.save(t, "Source updated; previous draft retired")
+
+    def add_to_backlog(self, conn, e):
+        """Every item lands in the backlog; an inspector decides whether it is promoted.
+        The "Activity read" entry that ingest logs already opens its history."""
+        key, raw = e["id"], e["raw"]
+        self.new_task(raw["title"], e["project"] or self.global_project, raw["body"], log=False, id=key,
+                      event=key, status="backlog", source=raw.get("context", {}).get("google_service") or conn["kind"],
+                      url=raw.get("url", ""), account=raw["account"], destination=raw["destination"])
+
+    def recheck_thread_tasks(self, e):
+        """Another person wrote in a thread: open work for its other messages starts again."""
+        for related in self.db.rows("events"):
+            if related["id"] == e["id"] or not self.same_thread(e, related):
+                continue
+            other = self.db.get("tasks", related["id"])
+            if (
+                other
+                and other["status"] in {"working", "reviewing", "review", "queued"}
+                and not other.get("milestones")
+            ):
+                other.update(status="queued", draft="", reason="New activity in the source thread")
+                self.save(other, "Rechecking ownership and remaining work")
 
     def sync(self, conn, window=None):
         if self.scope.connection(conn):
@@ -126,37 +149,58 @@ class Sources:
         try:
             if conn.get("auth_method") == "slack_workspace":
                 self.signins.refresh_workspace(conn)
-                return
-            if conn.get("auth_method") == "gh_account":
+            elif conn.get("auth_method") == "gh_account":
                 self.sync_github_inventory(conn)
-                return
-            if conn.get("google_services"):
+            elif conn.get("google_services"):
                 self.sync_google(conn, window)
-                return
-            if conn["kind"] == "slack":
-                threads = {
-                    e["raw"].get("context", {}).get("thread")
-                    for e in self.db.rows("events")
-                    if e["connection"] == conn["id"]
-                }
-                conn = {**conn, "known_threads": sorted(t for t in threads if t)}
-            for raw in connectors.poll(conn, start, end):
-                if start <= raw["timestamp"] <= end:
-                    self.ingest(conn, raw)
-            if not window:
-                self.connection_result(conn, "Connected", cursor=end)
-            self.db.log(
-                "Sync complete", f"{conn['label']} · {int(start)} – {int(end)}", connection=conn["id"]
-            )
+            else:
+                self.sync_activity(conn, start, end, window)
         except Exception as exc:
             self.connection_result(conn, "Needs attention: " + str(exc))
             if window:
                 raise
 
+    def sync_activity(self, conn, start, end, window):
+        if conn["kind"] == "slack":
+            threads = {
+                e["raw"].get("context", {}).get("thread")
+                for e in self.db.rows("events")
+                if e["connection"] == conn["id"]
+            }
+            conn = {**conn, "known_threads": sorted(t for t in threads if t)}
+        self.ingest_between(conn, connectors.poll(conn, start, end), start, end)
+        if not window:
+            self.connection_result(conn, "Connected", cursor=end)
+        self.db.log(
+            "Sync complete", f"{conn['label']} · {int(start)} – {int(end)}", connection=conn["id"]
+        )
+
+    def ingest_between(self, conn, events, start, end):
+        for raw in events:
+            if start <= raw["timestamp"] <= end:
+                self.ingest(conn, raw)
+
     def read_gmail(self, conn, start, end):
         if conn.get("workspace_profile"):
             return workspace_bridge.poll(self.db.root, conn, "Gmail", start, end)
         return connectors.poll(conn, start, end)
+
+    def read_google(self, conn, service, start, end):
+        if service == "Gmail":
+            return self.read_gmail(conn, start, end)
+        if conn.get("workspace_profile"):
+            return workspace_bridge.poll(self.db.root, conn, service, start, end)
+        token = connectors._transport_secret(conn, connectors.validate("email", conn["config"]))
+        return google_workspace.activity(service, conn["identity"], token, start, end)
+
+    def look_further_back(self, conn, events, start, end):
+        """A quiet mailbox would leave a new user with nothing. See simpler-workspace.md#first-run."""
+        for days in (1, 3):
+            if any(not raw.get("authored") for raw in events):
+                break
+            start = end - days * 86400
+            events = self.read_gmail(conn, start, end)
+        return events, start
 
     def sync_google(self, conn, window):
         now = self.now()
@@ -166,35 +210,25 @@ class Sources:
             cursor = self.db.get("google_cursors", key) or {}
             start, end = window or (max(now - 10800, cursor.get("at", 0)), now)
             try:
-                if service == "Gmail":
-                    events = self.read_gmail(conn, start, end)
-                elif conn.get("workspace_profile"):
-                    events = workspace_bridge.poll(self.db.root, conn, service, start, end)
-                else:
-                    token = connectors._transport_secret(conn, connectors.validate("email", conn["config"]))
-                    events = google_workspace.activity(service, conn["identity"], token, start, end)
+                events = self.read_google(conn, service, start, end)
                 if service == "Gmail" and not window and not cursor:
-                    # A quiet mailbox would leave a new user with nothing. See simpler-workspace.md#first-run.
-                    for days in (1, 3):
-                        if any(not raw.get("authored") for raw in events):
-                            break
-                        start = end - days * 86400
-                        events = self.read_gmail(conn, start, end)
-                for raw in events:
-                    if start <= raw["timestamp"] <= end:
-                        self.ingest(conn, raw)
+                    events, start = self.look_further_back(conn, events, start, end)
+                self.ingest_between(conn, events, start, end)
                 self.db.log("Sync complete", service, connection=conn["id"])
                 if not window:
-                    with self.db.atomic():
-                        current = self.db.get("connections", conn["id"])
-                        if current and current["revision"] == conn["revision"]:
-                            self.db.put("google_cursors", dict(id=key, at=max(end, cursor.get("at", 0))))
+                    self.advance_google_cursor(conn, key, max(end, cursor.get("at", 0)))
             except Exception as exc:
                 errors.append(f"{service}: {exc}")
         if errors:
             raise ValueError(" · ".join(errors))
         if not window:
             self.connection_result(conn, "Connected", cursor=now)
+
+    def advance_google_cursor(self, conn, key, at):
+        with self.db.atomic():
+            current = self.db.get("connections", conn["id"])
+            if current and current["revision"] == conn["revision"]:
+                self.db.put("google_cursors", dict(id=key, at=at))
 
     def calendars(self):
         return {

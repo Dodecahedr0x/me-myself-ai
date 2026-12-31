@@ -15,6 +15,12 @@ SOURCE_ROOT = Path(__file__).resolve().parent.parent
 GITHUB_CLI_LOGIN = connectors.GITHUB_CLI_LOGIN
 
 
+def has_synced_login(c):
+    """A connection whose login the app stores itself and syncs, so any instance can poll it."""
+    return not (c.get("workspace_profile") or c.get("github_parent")
+                or c.get("auth_method") in {"gh_account", "gh_repository"})
+
+
 class SyncedSecrets:
     """The app's own credential store, as seen by sync. Logins held by other tools are not listed."""
 
@@ -25,11 +31,8 @@ class SyncedSecrets:
             if c.get("auth_method") == "gh_account" and c.get("identity"):
                 found.append(GITHUB_CLI_LOGIN + c["identity"].casefold())  # Shared by share_github_logins.
                 continue
-            if c.get("workspace_profile") or c.get("auth_method") in {"gh_account", "gh_repository"}:
-                continue
-            if c.get("github_parent"):
-                continue
-            found.append(c.get("credential_key", c["id"]))
+            if has_synced_login(c):
+                found.append(c.get("credential_key", c["id"]))
         found += [entry["credential"] for entry in db.rows("auth_clients") if entry.get("credential")]
         return list(dict.fromkeys(found))
 
