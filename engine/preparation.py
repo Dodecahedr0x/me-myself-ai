@@ -526,7 +526,7 @@ class Preparation:
         text = notice["text"]
         if url not in text:
             text += " " + url
-        mention = canonical.partition("The fix is ready")[0].strip()
+        mention = bugflow.reporter_mention(e)
         if mention and mention not in text:
             text = mention + " " + text
         return self.reply_proposal(run, text, "bug", notice.get("commitments", []), True)

@@ -375,20 +375,26 @@ def reconcile_branch(t, conn, api):
     )
 
 
-def reporter_message(event, url):
+def reporter_mention(event):
+    """How the source addresses the person who reported the bug; empty when it has no mentions."""
     raw = event["raw"]
     context = raw["context"]
     author = context.get("author", "")
-    salutation = ""
+    mention = ""
     if "repository" in context:
         if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\[bot\])?", author):
             raise Rejected("The original GitHub reporter could not be identified.")
-        salutation = "@" + author + " "
+        mention = "@" + author
     if "channel" in context:
         if not re.fullmatch(r"[UW][A-Z0-9]+", author):
             raise Rejected("The original Slack reporter could not be identified.")
-        salutation = "<@" + author + "> "
-    return salutation + "The fix is ready for review: " + url
+        mention = "<@" + author + ">"
+    return mention
+
+
+def reporter_message(event, url):
+    mention = reporter_mention(event)
+    return (mention + " " if mention else "") + "The fix is ready for review: " + url
 
 
 def verification(ran, unverified=()):

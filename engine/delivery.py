@@ -335,11 +335,7 @@ class Delivery:
             raise connectors.Rejected(
                 "Unable to verify the fix before notification: " + str(exc)
             ) from exc
-        mention = (
-            bugflow.reporter_message(e, url).partition("The fix is ready")[0].strip()
-            if url
-            else ""
-        )
+        mention = bugflow.reporter_mention(e) if url else ""
         if not url or url not in t["draft"] or (mention and mention not in t["draft"]):
             raise connectors.Rejected(
                 "Reporter notification must include the verified pull request."
