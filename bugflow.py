@@ -123,13 +123,30 @@ def checkout_repository(path, *, report_access=False):
     return _github_repository(origin)
 
 
+def _is_checkout(folder, excluded):
+    return (not folder.is_symlink() and not excluded(folder)
+            and (folder / ".git").exists() and not (folder / ".git").is_symlink())
+
+
+def _project_folders(folder):
+    """The subfolders that may hold projects, skipping hidden, generated and packaged ones. A checkout has none."""
+    if (folder / ".git").exists():
+        return
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if (not entry.name.startswith(".") and entry.name not in {"node_modules", "vendor", "target", "build"}
+                    and not entry.name.endswith((".app", ".bundle", ".photoslibrary"))
+                    and entry.is_dir(follow_symlinks=False)):
+                yield Path(entry.path)
+
+
 def checkout_folders(name, roots, excluded):
     """Probe exact folder names in up to three levels of local project collections."""
     if not re.fullmatch(r"[\w.-]+", name, re.ASCII) or name in {".", ".."}:
         return []
     pending = [(Path(path), 0) for path in roots]
     seen, found = set(), set()
-    for folder, depth in pending:
+    for folder, depth in pending:  # grows while it is read
         if folder in seen or folder.is_symlink() or excluded(folder):
             continue
         seen.add(folder)
@@ -137,17 +154,11 @@ def checkout_folders(name, roots, excluded):
             break
         try:
             checkout = folder if folder.name.casefold() == name.casefold() else folder / name
-            if (not checkout.is_symlink() and not excluded(checkout) and
-                    (checkout / ".git").exists() and not (checkout / ".git").is_symlink()):
+            if _is_checkout(checkout, excluded):
                 found.add(str(checkout))
-            if depth >= 2 or (folder / ".git").exists():
-                continue
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if (not entry.name.startswith(".") and entry.name not in {"node_modules", "vendor", "target", "build"}
-                            and not entry.name.endswith((".app", ".bundle", ".photoslibrary"))
-                            and entry.is_dir(follow_symlinks=False) and len(pending) < 4096):
-                        pending.append((Path(entry.path), depth + 1))
+            for path in _project_folders(folder) if depth < 2 else ():
+                if len(pending) < 4096:
+                    pending.append((path, depth + 1))
         except OSError:
             continue
     return sorted(found)
@@ -162,19 +173,30 @@ def _remote_base(conn, api):
     return base, sha
 
 
-def _check_moved_base(conn, api, head, sha, files):
-    """Allow a fix prepared on an older default branch revision only when the
-    newer commits leave every edited path untouched, since edits carry full contents."""
+def _newer_changes(conn, api, head, sha):
+    """The compare status, changed files and every path they touch, renames included."""
     try:
         diff = api(conn, "GET", f"compare/{head}...{sha}")
         status, changed = diff["status"], diff.get("files") or []
         touched = {f["filename"] for f in changed} | {f["previous_filename"] for f in changed if f.get("previous_filename")}
     except Exception:
         raise Rejected("The worktree does not start at a published revision of the default branch.") from None
+    return status, changed, touched
+
+
+def _overlaps(path, edited):
+    """The path is an edited one, or one of them is a folder holding the other."""
+    return path in edited or any(path.startswith(e + "/") or e.startswith(path + "/") for e in edited)
+
+
+def _check_moved_base(conn, api, head, sha, files):
+    """Allow a fix prepared on an older default branch revision only when the
+    newer commits leave every edited path untouched, since edits carry full contents."""
+    status, changed, touched = _newer_changes(conn, api, head, sha)
     if status != "ahead" or len(changed) >= 300:
         raise Rejected("The worktree does not start at a published revision of the default branch.")
     edited = {f["path"] for f in files}
-    clash = sorted(p for p in touched if p in edited or any(p.startswith(e + "/") or e.startswith(p + "/") for e in edited))
+    clash = sorted(p for p in touched if _overlaps(p, edited))
     if clash:
         raise BaseMoved("The default branch changed files this fix edits since the task started: "
                        + ", ".join(clash[:5]) + ". Retry once the folder has fetched the new default branch, "
@@ -210,6 +232,45 @@ def _file_diff(worktree, head, item, tracked):
     return entry
 
 
+def _check_edits_base(files, changes_base, head):
+    if files and not changes_base:
+        raise Rejected("The saved edits do not record the revision they were written against. Retry so the task "
+                       "records it.")
+    if files and changes_base != head:
+        raise Rejected("The saved edits were written against " + changes_base[:12] + ", not the task clone's "
+                       + head[:12] + ". Retry so the task moves them onto its current revision.")
+
+
+def _check_publishable(files):
+    if not files:
+        raise ValueError("A proposed fix is required before publishing a branch.")
+    marked = [f["path"] for f in files if CONFLICT_MARKER.search(f["content"])]
+    if marked:
+        raise Rejected("Unresolved merge conflict markers remain in " + ", ".join(marked[:5]) + ".")
+
+
+def _tracked_modes(worktree, head, files):
+    """Git's file mode for each tracked entry at or below the edited paths."""
+    tracked = _git(worktree, "ls-tree", "-rz", head, "--", *(f["path"] for f in files))
+    modes = {}
+    for entry in tracked.split(b"\0"):
+        if entry:
+            metadata, path = entry.split(b"\t", 1)
+            modes[path.decode()] = metadata.split()[0].decode()
+    return modes
+
+
+def _with_modes(files, modes):
+    prepared = []
+    for edit in files:
+        path = edit["path"]
+        mode = modes.get(path, "100644")
+        if mode not in {"100644", "100755"} or any(k.startswith(path + "/") for k in modes):
+            raise Rejected("A proposed edit replaces a directory or a non-regular Git entry.")
+        prepared.append(dict(path=path, mode=mode, content=edit["content"]))
+    return prepared
+
+
 def _branch_data(t, conn, api, number):
     repo = repo_name(conn)
     origin = _git(t["worktree"], "remote", "get-url", "origin").decode().strip()
@@ -218,34 +279,14 @@ def _branch_data(t, conn, api, number):
     base, sha = _remote_base(conn, api)
     head = _git(t["worktree"], "rev-parse", "HEAD").decode().strip()
     files = t.get("changes", [])
-    if files and not t.get("changes_base"):
-        raise Rejected("The saved edits do not record the revision they were written against. Retry so the task "
-                       "records it.")
-    if files and t["changes_base"] != head:
-        raise Rejected("The saved edits were written against " + t["changes_base"][:12] + ", not the task clone's "
-                       + head[:12] + ". Retry so the task moves them onto its current revision.")
+    _check_edits_base(files, t.get("changes_base"), head)
     if head != sha:
         _check_moved_base(conn, api, head, sha, files)
-    if not files:
-        raise ValueError("A proposed fix is required before publishing a branch.")
-    marked = [f["path"] for f in files if CONFLICT_MARKER.search(f["content"])]
-    if marked:
-        raise Rejected("Unresolved merge conflict markers remain in " + ", ".join(marked[:5]) + ".")
+    _check_publishable(files)
     # The worktree's own HEAD: the newer base may be absent locally, and the
     # edited paths are identical in both when the base moved.
-    tracked = _git(t["worktree"], "ls-tree", "-rz", head, "--", *(f["path"] for f in files))
-    modes = {}
-    for entry in tracked.split(b"\0"):
-        if entry:
-            metadata, path = entry.split(b"\t", 1)
-            modes[path.decode()] = metadata.split()[0].decode()
-    prepared = []
-    for edit in files:
-        path = edit["path"]
-        mode = modes.get(path, "100644")
-        if mode not in {"100644", "100755"} or any(k.startswith(path + "/") for k in modes):
-            raise Rejected("A proposed edit replaces a directory or a non-regular Git entry.")
-        prepared.append(dict(path=path, mode=mode, content=edit["content"]))
+    modes = _tracked_modes(t["worktree"], head, files)
+    prepared = _with_modes(files, modes)
     # Diffed against the worktree's HEAD: when the base moved, the edited paths are identical at both.
     diffs = [_file_diff(t["worktree"], head, item, item["path"] in modes) for item in prepared]
     return diffs, dict(
@@ -258,21 +299,16 @@ def _branch_data(t, conn, api, number):
     )
 
 
-def verify_fix(t, conn, api):
-    """Return the canonical URL only for an open, linked and mergeable approved fix."""
-    m = t["milestones"]
-    repo = repo_name(conn)
-    if m.get("repository", repo).casefold() != repo.casefold():
-        raise Rejected("The configured repository changed.")
+def _check_issue_open(conn, m, api):
     issue = api(conn, "GET", f"issues/{m['issue']}")
     if issue["state"] != "open" or "pull_request" in issue:
         raise Rejected("The bug issue is no longer open.")
     owners = {a["login"].casefold() for a in issue.get("assignees", [])}
     if owners and m.get("github_account", "").casefold() not in owners:
         raise Rejected("Another person is assigned to the bug.")
-    pr = api(conn, "GET", f"pulls/{m['pr']}")
-    if pr.get("state") != "open" or pr.get("mergeable") is False:
-        raise Rejected("The linked PR is closed or has conflicts.")
+
+
+def _check_pull_branches(pr, m, repo):
     for side, branch in (("head", m["branch"]), ("base", m["base"])):
         ref = pr[side]
         if (
@@ -280,6 +316,19 @@ def verify_fix(t, conn, api):
             or (ref.get("repo") or {}).get("full_name", "").casefold() != repo.casefold()
         ):
             raise Rejected("The pull request branches differ from the reviewed fix.")
+
+
+def verify_fix(t, conn, api):
+    """Return the canonical URL only for an open, linked and mergeable approved fix."""
+    m = t["milestones"]
+    repo = repo_name(conn)
+    if m.get("repository", repo).casefold() != repo.casefold():
+        raise Rejected("The configured repository changed.")
+    _check_issue_open(conn, m, api)
+    pr = api(conn, "GET", f"pulls/{m['pr']}")
+    if pr.get("state") != "open" or pr.get("mergeable") is False:
+        raise Rejected("The linked PR is closed or has conflicts.")
+    _check_pull_branches(pr, m, repo)
     if not m.get("revision") or pr["head"]["sha"] != m["revision"]:
         raise Rejected("The pull request no longer contains the reviewed revision.")
     if not re.search(r"(?im)^fixes\s+#" + str(m["issue"]) + r"\s*$", pr.get("body") or ""):
@@ -390,6 +439,16 @@ def prepare(t, event, conn, api, identity):
     return None
 
 
+def _complete_patch(item):
+    """A changed file's text patch, checked against GitHub's own line counts."""
+    diff = item.get("patch") or ""
+    lines = diff.splitlines()
+    if (not diff or sum(line.startswith("+") for line in lines) != item["additions"]
+            or sum(line.startswith("-") for line in lines) != item["deletions"]):
+        raise Rejected("The full text patch is unavailable for " + item["filename"])
+    return {"file": item["filename"], "status": item["status"], "patch": diff}
+
+
 def review_patch(t, conn, api):
     """Read a complete text patch at one base and head for the review agent."""
     m = t["milestones"]
@@ -402,14 +461,7 @@ def review_patch(t, conn, api):
     files = api(conn, "GET", endpoint + "/files", {"per_page": 100})
     if len(files) != count:
         raise Rejected("GitHub returned an incomplete list of changed files.")
-    patch = []
-    for item in files:
-        diff = item.get("patch") or ""
-        lines = diff.splitlines()
-        if (not diff or sum(line.startswith("+") for line in lines) != item["additions"]
-                or sum(line.startswith("-") for line in lines) != item["deletions"]):
-            raise Rejected("The full text patch is unavailable for " + item["filename"])
-        patch.append({"file": item["filename"], "status": item["status"], "patch": diff})
+    patch = [_complete_patch(item) for item in files]
     if len(json.dumps(patch).encode()) > 96 * 1024:
         raise Rejected("The patch exceeds the reviewer's context limit.")
     current = api(conn, "GET", endpoint)
@@ -429,63 +481,109 @@ def review_receipt(t, result):
     return expected
 
 
+def _check_branch_base(t, p, conn, api):
+    """The default branch is still at the reviewed commit. Returns that commit, whose tree the new one extends."""
+    if _remote_base(conn, api) != (p["base"], p["sha"]):
+        raise BaseMoved("The default branch changed after preparation.")
+    return api(conn, "GET", f"git/commits/{p['sha']}")
+
+
+def _check_published_branch(t, p, conn, api):
+    m = t.get("milestones", {})
+    ref = api(conn, "GET", "git/ref/heads/" + p["head"])
+    if not m.get("revision") or ref["object"]["sha"] != m["revision"]:
+        raise Rejected("The published fix branch changed after review.")
+
+
+def _check_reviewed_pull(t, p, conn, api):
+    m = t["milestones"]
+    if (verify_fix(t, conn, api) != _destination(t, conn) or p.get("event") != "COMMENT"
+            or p.get("body") != t["draft"] or p.get("commit_id") != m["revision"]):
+        raise Rejected("The reviewed patch or comment differs from the approved preview.")
+    current = api(conn, "GET", f"pulls/{m['pr']}")
+    if current["head"]["sha"] != m["revision"] or current["base"]["sha"] != t["review_base"]:
+        raise Rejected("The pull request changed after review preparation.")
+
+
+def _create_issue(t, p, conn, api, _):
+    result = api(conn, "POST", "issues", p)
+    return result["html_url"], dict(issue=result["number"], repository=repo_name(conn))
+
+
+def _publish_branch(t, p, conn, api, commit):
+    entries = [dict(f, type="blob") for f in p["files"]]
+    tree = api(conn, "POST", "git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
+    revision = api(
+        conn,
+        "POST",
+        "git/commits",
+        {"message": p["message"], "tree": tree["sha"], "parents": [p["sha"]]},
+    )
+    ref = api(conn, "POST", "git/refs", {"ref": "refs/heads/" + p["branch"], "sha": revision["sha"]})
+    return ref["ref"], dict(
+        branch=p["branch"],
+        base=p["base"],
+        issue=p["issue"],
+        revision=revision["sha"],
+        repository=repo_name(conn),
+        github_account=t["account"],
+    )
+
+
+def _create_pull_request(t, p, conn, api, _):
+    result = api(conn, "POST", "pulls", p)
+    return result["html_url"], dict(pr=result["number"], url=result["html_url"], repository=repo_name(conn))
+
+
+def _submit_review(t, p, conn, api, _):
+    result = api(conn, "POST", f"pulls/{t['milestones']['pr']}/reviews", p)
+    return review_receipt(t, result), {}
+
+
+# Each write's own check that nothing changed since the preview, and the write. The write receives what the
+# check returned.
+_WRITES = {
+    "create issue": (None, _create_issue),
+    "publish branch": (_check_branch_base, _publish_branch),
+    "create pull request": (_check_published_branch, _create_pull_request),
+    "submit PR review": (_check_reviewed_pull, _submit_review),
+}
+
+
+def _destination(t, conn):
+    """Where this operation writes, as the preview named it."""
+    repo = repo_name(conn)
+    if t["operation"] == "publish branch":
+        return repo + "/" + t["payload"]["branch"]
+    if t["operation"] == "submit PR review":
+        return f"https://github.com/{repo}/pull/{t['milestones']['pr']}"
+    return repo
+
+
+def _check_authority(t, p, conn, api, identity, target):
+    """The account, destination, repository and issue are still the approved ones."""
+    repo = repo_name(conn)
+    if identity(conn).casefold() != t["account"].casefold() or t["destination"] != target:
+        raise Rejected("The authorized GitHub account or repository has changed.")
+    m = t.get("milestones", {})
+    if m.get("repository", repo).casefold() != repo.casefold():
+        raise Rejected("The configured repository changed.")
+    if t["operation"] != "create issue" and not _issue(conn, p.get("issue") or m["issue"], t["account"], api):
+        raise Rejected("Another person is assigned to this issue.")
+
+
 def send(t, conn, api, identity):
-    p, op, repo = t["payload"], t["operation"], repo_name(conn)
-    if op not in ("create issue", "create pull request", "publish branch", "submit PR review"):
+    """Execute one approved write. Rejected means nothing was written."""
+    p, op = t["payload"], t["operation"]
+    if op not in _WRITES:
         raise Rejected("Unknown GitHub operation.")
-    target = repo + "/" + p["branch"] if op == "publish branch" else repo
-    if op == "submit PR review":
-        target = f"https://github.com/{repo}/pull/{t['milestones']['pr']}"
+    check, write = _WRITES[op]
+    target = _destination(t, conn)
     try:
-        if identity(conn).casefold() != t["account"].casefold() or t["destination"] != target:
-            raise Rejected("The authorized GitHub account or repository has changed.")
-        m = t.get("milestones", {})
-        if m.get("repository", repo).casefold() != repo.casefold():
-            raise Rejected("The configured repository changed.")
-        if op != "create issue" and not _issue(conn, p.get("issue") or m["issue"], t["account"], api):
-            raise Rejected("Another person is assigned to this issue.")
-        if op == "publish branch":
-            if _remote_base(conn, api) != (p["base"], p["sha"]):
-                raise BaseMoved("The default branch changed after preparation.")
-            commit = api(conn, "GET", f"git/commits/{p['sha']}")
-        if op == "create pull request":
-            ref = api(conn, "GET", "git/ref/heads/" + p["head"])
-            if not m.get("revision") or ref["object"]["sha"] != m["revision"]:
-                raise Rejected("The published fix branch changed after review.")
-        if op == "submit PR review":
-            if (verify_fix(t, conn, api) != target or p.get("event") != "COMMENT"
-                    or p.get("body") != t["draft"] or p.get("commit_id") != m["revision"]):
-                raise Rejected("The reviewed patch or comment differs from the approved preview.")
-            current = api(conn, "GET", f"pulls/{m['pr']}")
-            if current["head"]["sha"] != m["revision"] or current["base"]["sha"] != t["review_base"]:
-                raise Rejected("The pull request changed after review preparation.")
+        _check_authority(t, p, conn, api, identity, target)
+        checked = check(t, p, conn, api) if check else None
     except Rejected:
         raise
     except Exception:
         raise Rejected("Could not verify the GitHub account, issue and branch before delivery.") from None
-    if op == "create issue":
-        result = api(conn, "POST", "issues", p)
-        return result["html_url"], dict(issue=result["number"], repository=repo)
-    if op == "submit PR review":
-        result = api(conn, "POST", f"pulls/{m['pr']}/reviews", p)
-        return review_receipt(t, result), {}
-    if op == "publish branch":
-        entries = [dict(f, type="blob") for f in p["files"]]
-        tree = api(conn, "POST", "git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
-        revision = api(
-            conn,
-            "POST",
-            "git/commits",
-            {"message": p["message"], "tree": tree["sha"], "parents": [p["sha"]]},
-        )
-        ref = api(conn, "POST", "git/refs", {"ref": "refs/heads/" + p["branch"], "sha": revision["sha"]})
-        return ref["ref"], dict(
-            branch=p["branch"],
-            base=p["base"],
-            issue=p["issue"],
-            revision=revision["sha"],
-            repository=repo,
-            github_account=t["account"],
-        )
-    result = api(conn, "POST", "pulls", p)
-    return result["html_url"], dict(pr=result["number"], url=result["html_url"], repository=repo)
+    return write(t, p, conn, api, checked)

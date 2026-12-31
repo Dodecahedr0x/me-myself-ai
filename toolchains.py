@@ -86,10 +86,24 @@ def install(root, name, get=_get):
     raise SetupError("Installable toolchains are go, rust and c.")
 
 
-def _install_go(root, get):
-    goos, _ = _os()
-    goarch, _ = _arch()
-    releases = json.loads(get(GO_INDEX, 4 * 1024 * 1024))
+def _install_archive(root, get, url, digest, label, top, target):
+    """Download an official archive, verify its checksum and publish its single folder, top, as target."""
+    data = get(url)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SetupError(f"The {label} download did not match its published checksum.")
+    with tempfile.TemporaryDirectory(dir=root, prefix=f".{label.lower()}-") as stage:
+        archive = Path(stage) / "archive.tar"
+        archive.write_bytes(data)
+        with tarfile.open(archive) as tar:
+            for member in tar.getmembers():
+                if not (member.name == top or member.name.startswith(top + "/")) or ".." in Path(member.name).parts:
+                    raise SetupError(f"The {label} archive has a path outside its folder.")
+            tar.extractall(stage, filter="data")
+        (Path(stage) / top).rename(target)
+
+
+def _stable_go(releases, goos, goarch):
+    """The version, file name and checksum of the newest stable Go archive for this machine."""
     release = next((r for r in releases if r.get("stable")), None)
     if not release:
         raise SetupError("go.dev listed no stable Go release.")
@@ -101,20 +115,16 @@ def _install_go(root, get):
     version = release["version"]
     if not re.fullmatch(r"go\d+(\.\d+)*", version):
         raise SetupError("go.dev returned an unexpected Go version.")
+    return version, file["filename"], file["sha256"]
+
+
+def _install_go(root, get):
+    goos, _ = _os()
+    goarch, _ = _arch()
+    version, filename, digest = _stable_go(json.loads(get(GO_INDEX, 4 * 1024 * 1024)), goos, goarch)
     target = root / version
     if not (target / "bin" / "go").exists():
-        data = get(GO_DOWNLOAD + file["filename"])
-        if hashlib.sha256(data).hexdigest() != file["sha256"]:
-            raise SetupError("The Go download did not match its published checksum.")
-        with tempfile.TemporaryDirectory(dir=root, prefix=".go-") as stage:
-            archive = Path(stage) / "go.tar.gz"
-            archive.write_bytes(data)
-            with tarfile.open(archive) as tar:
-                for member in tar.getmembers():
-                    if not (member.name == "go" or member.name.startswith("go/")) or ".." in Path(member.name).parts:
-                        raise SetupError("The Go archive has a path outside its folder.")
-                tar.extractall(stage, filter="data")
-            (Path(stage) / "go").rename(target)
+        _install_archive(root, get, GO_DOWNLOAD + filename, digest, "Go", "go", target)
     _point(root / "go", version)
     return f"Installed {version} for {goos}/{goarch} in {target}"
 
@@ -146,12 +156,8 @@ def _install_rust(root, get):
     return f"Installed stable Rust for {triple} in {rust}"
 
 
-def _install_c(root, get):
-    """A C and C++ compiler and linker without root: Zig's bundled Clang, behind cc, c++, ar and ranlib."""
-    goos, _ = _os()
-    _, cpu = _arch()
-    platform_key = f"{cpu}-{'macos' if goos == 'darwin' else 'linux'}"
-    index = json.loads(get(ZIG_INDEX, 4 * 1024 * 1024))
+def _latest_zig(index, platform_key):
+    """The version, archive URL, checksum and folder name of the newest Zig release for this machine."""
     versions = sorted((tuple(int(n) for n in v.split(".")), v) for v in index if re.fullmatch(r"\d+\.\d+\.\d+", v))
     if not versions:
         raise SetupError("ziglang.org listed no Zig release.")
@@ -161,28 +167,28 @@ def _install_c(root, get):
     top = f"zig-{platform_key}-{version}"
     if tarball != f"https://ziglang.org/download/{version}/{top}.tar.xz" or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise SetupError(f"ziglang.org has no Zig {version} for {platform_key}.")
-    target = root / f"zig-{version}"
-    if not (target / "zig").exists():
-        data = get(tarball)
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise SetupError("The Zig download did not match its published checksum.")
-        with tempfile.TemporaryDirectory(dir=root, prefix=".zig-") as stage:
-            archive = Path(stage) / "zig.tar.xz"
-            archive.write_bytes(data)
-            with tarfile.open(archive) as tar:
-                for member in tar.getmembers():
-                    if not (member.name == top or member.name.startswith(top + "/")) or ".." in Path(member.name).parts:
-                        raise SetupError("The Zig archive has a path outside its folder.")
-                tar.extractall(stage, filter="data")
-            (Path(stage) / top).rename(target)
-    _point(root / "zig", target.name)
-    wrappers = root / "c" / "bin"
+    return version, tarball, digest, top
+
+
+def _write_c_wrappers(wrappers, zig):
     wrappers.mkdir(mode=0o700, parents=True, exist_ok=True)
-    zig = root / "zig" / "zig"
     for name, sub in C_TOOLS.items():
         script = wrappers / name
         script.write_text(f'#!/bin/sh\nexec "{zig}" {sub} "$@"\n')
         script.chmod(0o755)
+
+
+def _install_c(root, get):
+    """A C and C++ compiler and linker without root: Zig's bundled Clang, behind cc, c++, ar and ranlib."""
+    goos, _ = _os()
+    _, cpu = _arch()
+    platform_key = f"{cpu}-{'macos' if goos == 'darwin' else 'linux'}"
+    version, tarball, digest, top = _latest_zig(json.loads(get(ZIG_INDEX, 4 * 1024 * 1024)), platform_key)
+    target = root / f"zig-{version}"
+    if not (target / "zig").exists():
+        _install_archive(root, get, tarball, digest, "Zig", top, target)
+    _point(root / "zig", target.name)
+    _write_c_wrappers(root / "c" / "bin", root / "zig" / "zig")
     return f"Installed Zig {version} as the C toolchain (cc, c++, ar) in {root / 'c' / 'bin'}"
 
 
@@ -209,6 +215,19 @@ def cache_env(root, cache):
     return env
 
 
+def _fetch_folder(relative, manifest, worktree):
+    """The visible folder inside the worktree that holds the manifest."""
+    worktree = Path(worktree).resolve()
+    folder = (worktree / relative).resolve()
+    if folder != worktree and worktree not in folder.parents:
+        raise SetupError("Fetch inside the task worktree.")
+    if any(part.startswith(".") for part in folder.relative_to(worktree).parts):
+        raise SetupError("Fetch in a project folder, not a hidden one.")
+    if not (folder / manifest).is_file():
+        raise SetupError(f"{relative} has no {manifest}.")
+    return folder
+
+
 def parse(text, worktree):
     """A setup step from its text: ("install", name, None) or ("fetch", kind, folder)."""
     words = str(text).strip().split(None, 2)
@@ -216,15 +235,7 @@ def parse(text, worktree):
         return "install", words[1], None
     if len(words) in (2, 3) and words[0] == "fetch" and words[1] in MANIFESTS:
         relative = words[2].strip() if len(words) == 3 else "."
-        worktree = Path(worktree).resolve()
-        folder = (worktree / relative).resolve()
-        if folder != worktree and worktree not in folder.parents:
-            raise SetupError("Fetch inside the task worktree.")
-        if any(part.startswith(".") for part in folder.relative_to(worktree).parts):
-            raise SetupError("Fetch in a project folder, not a hidden one.")
-        if not (folder / MANIFESTS[words[1]]).is_file():
-            raise SetupError(f"{relative} has no {MANIFESTS[words[1]]}.")
-        return "fetch", words[1], folder
+        return "fetch", words[1], _fetch_folder(relative, MANIFESTS[words[1]], worktree)
     raise SetupError("Setup steps are: install go|rust|c, fetch go|rust|npm <folder>.")
 
 
