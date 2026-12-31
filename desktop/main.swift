@@ -2,8 +2,10 @@ import AppKit
 import IOKit.pwr_mgt
 import WebKit
 import UniformTypeIdentifiers
+import UserNotifications
 
-final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply,
+    UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var view: WKWebView!
     private var message: NSTextField!
@@ -17,21 +19,41 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     // The menu bar icon shows whether the local services are running. See desktop-runtime.md.
     private var statusItem: NSStatusItem!
     private var stateItem: NSMenuItem!
-    // Installed copies update themselves from GitHub releases. Settings → Workspace shows it. See app-updates.md.
+    // Installed copies update themselves from GitHub releases. See app-updates.md.
     private var updater: Updater!
+    private var updateItem: NSMenuItem!
+    private let toast = Toast()
     // Sleep is held for up to 25 seconds while the service hands work to a paired instance.
     private var powerPort: io_connect_t = 0
     private var powerNotify: IONotificationPortRef?
     private var powerNotifier: io_object_t = 0
     private var pendingSleep: Int?
     private var sleepAck: DispatchSourceSignal?
+    // A task to open once the dashboard has loaded, from a clicked notification. See dashboard.md#notifications.
+    private var pendingTask: String?
+    // Permission is asked once per launch, at the first notification.
+    private var notificationsAllowed: Bool?
+    private var waitingNotifications: [UNNotificationRequest] = []
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Set before launch finishes, so a click that launched the app is delivered.
+        UNUserNotificationCenter.current().delegate = self
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         updater = Updater()
         installMenus()
         installStatusItem()
-        updater.onChange = { [weak self] text in self?.showUpdate(text) }
-        updater.onInstalled = { NSApp.terminate(nil) }
+        updater.onChange = { [weak self] text, working in
+            guard let self = self else { return }
+            self.updateItem.title = text
+            self.showUpdate(text)
+            // Only a check the user asked for shows a toast; it follows that check until it ends.
+            if self.toast.isShown { self.toast.show(text, working: working, over: self.window) }
+        }
+        // Quit from the run loop, not from inside the updater's main-actor task. A quit that waits for the
+        // service runs a nested event loop, and main-queue work (the service's exit) can't run inside a main-queue job.
+        updater.onInstalled = { RunLoop.main.perform { NSApp.terminate(nil) } }
         updater.start()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -126,6 +148,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             return submenu
         }
         let app = menu("MeMyselfAI")
+        app.addItem(withTitle: "About MeMyselfAI", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide MeMyselfAI", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit MeMyselfAI", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -151,9 +177,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         stateItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         stateItem.isEnabled = false
         menu.addItem(stateItem)
+        updateItem = NSMenuItem(title: updater.line, action: nil, keyEquivalent: "")
+        updateItem.isEnabled = false
+        menu.addItem(updateItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Open Dashboard", action: #selector(showDashboard), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Restart Services", action: #selector(retryService), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit MeMyselfAI", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         statusItem.menu = menu
@@ -266,6 +296,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         process.arguments = ["-I", "-B", resources.appendingPathComponent("launch_service.py").path, "--data", data]
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+        // The sidebar shows this version. See docs/specs/app-updates.md.
+        env["MEMYSELFAI_APP_VERSION"] = updater.current
         process.environment = env
         let output = Pipe()
         let life = Pipe()
@@ -320,7 +352,81 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 self.origin = url
                 self.view.load(URLRequest(url: url))
             }
+            // Every later line the service writes is a notification to post. See dashboard.md#notifications.
+            var rest = Data(bytes.drop(while: { $0 != 10 }).dropFirst())
+            while true {
+                while let end = rest.firstIndex(of: 10) {
+                    let line = rest[rest.startIndex..<end]
+                    rest = Data(rest[rest.index(after: end)...])
+                    DispatchQueue.main.async { self.notify(line) }
+                }
+                if rest.count > 65536 { rest.removeAll() }
+                let chunk = reader.availableData
+                if chunk.isEmpty { break }
+                rest.append(chunk)
+            }
         }
+    }
+
+    private func notify(_ line: Data) {
+        let prefix = Data("notify ".utf8)
+        guard line.starts(with: prefix),
+              let item = try? JSONSerialization.jsonObject(with: line.dropFirst(prefix.count)) as? [String: Any],
+              let task = item["task"] as? String, let key = item["key"] as? String,
+              let title = item["title"] as? String, let body = item["body"] as? String else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.userInfo = ["task": task]
+        // The service sends each task state once; the identifier also stops the system showing a version twice.
+        let request = UNNotificationRequest(identifier: key, content: content, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        switch notificationsAllowed {
+        case true?: center.add(request)
+        case false?: return
+        case nil:
+            // Ask once, at the first notification; hold the ones that arrive meanwhile.
+            waitingNotifications.append(request)
+            guard waitingNotifications.count == 1 else { return }
+            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                DispatchQueue.main.async {
+                    self.notificationsAllowed = granted
+                    if granted { self.waitingNotifications.forEach { center.add($0) } }
+                    self.waitingNotifications.removeAll()
+                }
+            }
+        }
+    }
+
+    // Shown unless the dashboard is the focused window, where the task is already in view.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        DispatchQueue.main.async {
+            let focused = NSApp.isActive && self.window?.isKeyWindow == true && self.window?.isVisible == true
+            completionHandler(focused ? [] : [.banner, .list, .sound])
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let task = response.notification.request.content.userInfo["task"] as? String
+        DispatchQueue.main.async {
+            if let task = task {
+                self.pendingTask = task
+                if self.window != nil { self.showDashboard() }
+                self.openPendingTask()
+            }
+            completionHandler()
+        }
+    }
+
+    private func openPendingTask() {
+        guard let task = pendingTask, let view = view, let url = view.url, sameOrigin(url),
+              let data = try? JSONSerialization.data(withJSONObject: [task]),
+              let argument = String(data: data, encoding: .utf8) else { return }
+        pendingTask = nil
+        view.evaluateJavaScript("window.openTaskFromNotification && openTaskFromNotification(...\(argument))")
     }
 
     @objc private func retryService() {
@@ -338,27 +444,39 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             && url.user == nil && url.password == nil
     }
 
-    // WebKit hides absolute filesystem paths. Return the directory selected in this sheet.
+    /// The dashboard page itself, not a frame in it and not a page from elsewhere.
+    private func isDashboard(_ message: WKScriptMessage) -> Bool {
+        guard message.webView === view, message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url else { return false }
+        return sameOrigin(url)
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
-        if message.name == "appUpdate" {
-            guard message.webView === view, message.frameInfo.isMainFrame,
-                  let url = message.frameInfo.request.url, sameOrigin(url) else {
-                replyHandler(nil, "The updater is unavailable.")
-                return
-            }
-            if message.body as? String == "check" { updater.check() }
-            replyHandler(updater.line, nil)
+        guard isDashboard(message) else {
+            replyHandler(nil, "This page can't use the Mac app.")
             return
         }
-        guard message.name == "chooseRepository", message.webView === view,
-              message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, sameOrigin(url),
-              window.attachedSheet == nil else {
+        switch message.name {
+        case "appUpdate":
+            // "status" only reads the line. See docs/specs/app-updates.md.
+            if message.body as? String == "check" { updater.check() }
+            replyHandler(updater.line, nil)
+        case "chooseRepository":
+            chooseRepository(from: message.body as? String, replyHandler: replyHandler)
+        default:
+            replyHandler(nil, "Unknown request.")
+        }
+    }
+
+    // WebKit hides absolute filesystem paths. Return the directory selected in this sheet.
+    private func chooseRepository(from checkout: String?, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard window.attachedSheet == nil else {
             replyHandler(nil, "The folder picker is unavailable.")
             return
         }
         let panel = NSOpenPanel()
-        if let checkout = message.body as? String, checkout.hasPrefix("/") {
+        if let checkout = checkout, checkout.hasPrefix("/") {
             panel.directoryURL = URL(fileURLWithPath: checkout, isDirectory: true)
             panel.message = "Choose the registered repository folder to check access for MeMyselfAI."
         }
@@ -408,6 +526,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         webView.isHidden = false
         setState(.running)
         window.makeFirstResponder(webView)
+        openPendingTask()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -420,10 +539,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         if service?.isRunning == true { webView.reload() }
     }
 
-    // Settings → Workspace in the dashboard shows the updater's line as it changes.
+    /// Settings → General shows the updater's line as it changes.
     private func showUpdate(_ text: String) {
-        guard view != nil, let url = view.url, sameOrigin(url) else { return }
+        guard let url = view?.url, sameOrigin(url) else { return }
         view.callAsyncJavaScript("window.appUpdateChanged?.(line)", arguments: ["line": text], in: nil, in: .page)
+    }
+
+    @objc private func checkForUpdates() {
+        updater.check()
+        toast.show(updater.line, working: updater.working, over: window)
     }
 
     @objc private func showDashboard() {

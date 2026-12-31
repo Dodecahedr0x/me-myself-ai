@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import prompts
 import worker
 
 
@@ -26,7 +27,7 @@ class LocalAgentTests(unittest.TestCase):
         for context in (
             patch.dict(os.environ, {"PATH": os.defpath, "HOME": str(self.root),
                                     "GITHUB_TOKEN": "fixture", "CUSTOM_SECRET": "fixture"}, clear=True),
-            patch("worker.DESKTOP_CLI_DIRS", ()),
+            patch("worker.cli.DESKTOP_CLI_DIRS", ()),
         ):
             context.start()
             self.addCleanup(context.stop)
@@ -35,6 +36,21 @@ class LocalAgentTests(unittest.TestCase):
         cli = self.bin / provider
         cli.write_text(f"#!{sys.executable}\n" + script)
         cli.chmod(0o700)
+
+    def test_prompt_roles_and_context(self):
+        self.assertEqual(set(worker._SCHEMAS), set(prompts.INSTRUCTIONS))
+        payload = {"event": {"body": "Café {thread}\nContext JSON:\n{}"}}
+        for role, instructions in prompts.INSTRUCTIONS.items():
+            with self.subTest(role=role):
+                message = worker.build_prompt(role, payload).decode()
+                rules, data = message.split("Context JSON:\n", 1)
+                self.assertEqual(json.loads(data), payload)
+                self.assertIn(instructions, rules)
+                self.assertEqual(prompts.INTERACTION in rules, role in {"task", "decision"})
+                self.assertNotIn(prompts.MCP_GUIDE, rules)
+        message = worker.build_prompt("task", payload, mcp={"token": "private-token"}).decode()
+        self.assertIn(prompts.MCP_GUIDE, message)
+        self.assertNotIn("private-token", message)
 
     def test_both_clis_receive_only_task_context_and_provider_credentials(self):
         script = """
@@ -134,7 +150,7 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
                 with self.subTest(provider=provider, script=script), self.assertRaises(worker.WorkerError):
                     worker.run_agent("discovery", {}, provider, self.workdir)
             self.cli_code(provider, "import time; time.sleep(10)")
-            with patch("worker.AGENT_TIMEOUT", 0.05), self.assertRaisesRegex(worker.WorkerError, "timed out"):
+            with patch("worker.cli.AGENT_TIMEOUT", 0.05), self.assertRaisesRegex(worker.WorkerError, "timed out"):
                 worker.run_agent("task", {}, provider, self.workdir)
 
     def test_error_envelopes_missing_fields_and_invalid_proposals(self):
@@ -176,6 +192,26 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
             worker.run_agent("style", {}, "codex", self.workdir)
         process.assert_not_called()
 
+    def test_a_failed_cli_keeps_the_end_of_its_output_without_credentials(self):
+        noise = "import os,sys; print('x'*9000); print('Usage limit reached');"
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "plain-looking-secret"}):
+            self.cli_code("claude", noise + "sys.stderr.write('key '+os.environ['ANTHROPIC_API_KEY']+' and ghp_abcdefghijkl'); "
+                                            "sys.exit(3)")
+            with self.assertRaises(worker.WorkerError) as caught:
+                worker.run_agent("style", {}, "claude", self.workdir)
+        self.assertNotIn("Usage limit", str(caught.exception))
+        self.assertIn("Usage limit reached", caught.exception.output)
+        self.assertIn("key [removed] and [removed]", caught.exception.output)
+        self.assertLess(len(caught.exception.output), 4200)
+        self.cli_code("claude", "print('not json')")
+        with self.assertRaises(worker.WorkerError) as caught:
+            worker.run_agent("style", {}, "claude", self.workdir)
+        self.assertEqual(caught.exception.output, "not json")
+        self.cli_code("claude", "import time; print('thinking', flush=True); time.sleep(30)")
+        with self.assertRaises(worker.AgentTimeout) as caught:
+            worker.run_agent("style", {}, "claude", self.workdir, timeout=2)
+        self.assertEqual(caught.exception.output, "thinking")
+
     def test_limits_and_independent_steps(self):
         base = {"outcome": "question", "text": "When is it due?", "kind": "decision", "commitments": []}
         step = {"title": "Review notes", "body": "Summarize supplied notes."}
@@ -201,6 +237,22 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
         self.assertEqual(result["question"], "Which release?")
         self.assertIn("two upcoming milestones", result["context"])
         self.assertEqual(result["choices"], [pick])
+
+    def test_decision_awaits_evidence_only_when_it_says_so(self):
+        for given, expected in ((True, True), (False, False), ("yes", False), (None, False)):
+            payload = dict(question="Who reviews?", context="", choices=[])
+            if given is not None:
+                payload["awaits_evidence"] = given
+            self.assertIs(worker._validate("decision", payload)["awaits_evidence"], expected)
+
+
+class ReadFilesTests(unittest.TestCase):
+    def test_read_files_must_be_a_short_list_of_paths(self):
+        base = dict(outcome="question", text="Need a file", kind="coding", commitments=[])
+        self.assertEqual(worker._validate("task", dict(base, read_files=["src/lib.rs"]))["read_files"], ["src/lib.rs"])
+        for bad in ("src/lib.rs", [1], ["x"] * (worker.MAX_FILES + 1)):
+            with self.assertRaises(worker.WorkerError):
+                worker._validate("task", dict(base, read_files=bad))
 
 
 class WorktreeTests(unittest.TestCase):
@@ -404,6 +456,41 @@ class WorktreeTests(unittest.TestCase):
         worker.apply_worktree_files(self.first, [dict(path="source.py", content=source + "y")], files)
         self.assertEqual((self.first / "source.py").read_text(), source + "y")
 
+    def test_large_file_takes_exact_text_replacements(self):
+        big = "".join(f"line_{i} = {i}\n" for i in range(12000))
+        self.assertGreater(len(big), worker.MAX_NAMED_FILE)
+        (self.first / "engine.py").write_text(big)
+        edits = [
+            dict(path="engine.py", content="", old="line_5 = 5\n", new="line_5 = 50\n"),
+            dict(path="engine.py", content="", old="line_50 = 50\n", new=""),
+            dict(path="notes.md", content="new file", old="", new=""),
+        ]
+        applied = worker.apply_worktree_edits(self.first, edits, {})
+        expected = big.replace("line_5 = 5\n", "line_5 = 50\n", 1).replace("line_50 = 50\n", "", 1)
+        self.assertEqual((self.first / "engine.py").read_text(), expected)
+        self.assertEqual(applied, [dict(path="engine.py", content=expected), dict(path="notes.md", content="new file")])
+        worker._validate_files(applied, saved=True)
+        with self.assertRaises(worker.WorkerError):
+            worker._validate_files(applied)
+
+    def test_ambiguous_missing_or_mixed_replacements_are_refused_and_named(self):
+        (self.first / "big.py").write_text("x = 0\n" * 30000)
+        before = (self.first / "big.py").read_text()
+        cases = [
+            ([dict(path="big.py", content="", old="x = 0\n", new="y")], "occurs 30000 times in big.py"),
+            ([dict(path="big.py", content="", old="absent", new="y")], "occurs 0 times in big.py"),
+            ([dict(path="gone.py", content="", old="a", new="b")], "gone.py is missing"),
+            ([dict(path="big.py", content="whole", old="", new=""),
+              dict(path="big.py", content="", old="x", new="y")], "big.py has both"),
+            ([dict(path="big.py", content="z" * (worker.MAX_NAMED_FILE + 1), old="", new="")], "big.py exceeds"),
+        ]
+        for edits, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaises(worker.WorkerError) as caught:
+                    worker.apply_worktree_edits(self.first, edits, {})
+                self.assertIn(message, str(caught.exception))
+        self.assertEqual((self.first / "big.py").read_text(), before)
+
     def test_source_with_header_only_fixture_and_detector_is_available(self):
         header = "-----BEGIN OPENSSH PRIVATE KEY-----"
         source = f'path.write_text("{header}")\n' + r'pattern = rb"-----BEGIN [^\n]*PRIVATE KEY-----"'
@@ -494,13 +581,123 @@ class TaskStartPointTests(unittest.TestCase):
         self.assertEqual(self.head(tree), self.pr_head)
 
     def test_offline_falls_back_to_the_folders_copy_of_the_default_branch(self):
-        with patch.object(worker, "checkout_remote", return_value=str(Path(self.tmp.name) / "missing.git")):
+        with patch.object(worker.worktrees, "checkout_remote", return_value=str(Path(self.tmp.name) / "missing.git")):
             tree = worker.prepare_worktree(self.checkout, self.storage, "c", base="remote", pull=7)
         self.assertEqual(self.head(tree), self.stale_main)
 
     def test_without_a_base_it_keeps_the_folders_head(self):
         tree = worker.prepare_worktree(self.checkout, self.storage, "d")
         self.assertEqual(self.head(tree), self.head(self.checkout))
+
+
+class BaseRefreshTests(unittest.TestCase):
+    """A fix whose default branch moved on is replayed onto the new head. See "Resuming after the default
+    branch advances" in docs/specs/task-execution.md."""
+
+    git = staticmethod(TaskStartPointTests.git)
+    commit = TaskStartPointTests.commit
+    head = TaskStartPointTests.head
+
+    def setUp(self):
+        TaskStartPointTests.setUp(self)
+        self.seed = Path(self.tmp.name) / "seed"
+        self.git(self.seed, "checkout", "-q", "main")
+        (self.seed / "app.txt").write_text("one\ntwo\nthree\nfour\nfive\n")
+        (self.seed / "other.txt").write_text("other\n")
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-qm", "five lines")
+        self.git(self.seed, "push", "-q", "origin", "main")
+        (self.checkout / "app.txt").write_text("the user's uncommitted work\n")
+        self.tree = worker.prepare_worktree(self.checkout, self.storage, "r", base="remote")
+        self.old = self.head(self.tree)
+        self.fix = "one\ntwo\nthree\nfour\nFIVE\n"
+        (self.tree / "app.txt").write_text(self.fix)
+        (self.tree / "new.txt").write_text("added by the fix\n")
+        self.changes = [dict(path="app.txt", content=self.fix), dict(path="new.txt", content="added by the fix\n")]
+
+    def tearDown(self):
+        TaskStartPointTests.tearDown(self)
+        self.assertEqual((self.checkout / "app.txt").read_text(), "the user's uncommitted work\n")
+
+    def advance(self, content, name="app.txt"):
+        (self.seed / name).write_text(content)
+        self.git(self.seed, "commit", "-qam", "advance")
+        self.git(self.seed, "push", "-q", "origin", "main")
+        return self.head(self.seed)
+
+    def test_current_clone_is_left_alone(self):
+        self.assertIsNone(worker.refresh_worktree(self.tree, self.checkout, self.changes))
+        self.assertEqual(self.head(self.tree), self.old)
+        self.assertEqual((self.tree / "app.txt").read_text(), self.fix)
+
+    def test_non_overlapping_edits_move_onto_the_new_head(self):
+        new = self.advance("ONE\ntwo\nthree\nfour\nfive\n")
+        moved = worker.refresh_worktree(self.tree, self.checkout, self.changes)
+        self.assertEqual((moved["start"], moved["previous"], moved["conflicts"]), (new, self.old, []))
+        self.assertEqual(self.head(self.tree), new)
+        self.assertEqual(self.git(self.tree, "branch", "--show-current").strip(), "memyselfai/task-r")
+        merged = "ONE\ntwo\nthree\nfour\nFIVE\n"
+        self.assertEqual(moved["changes"], [dict(path="app.txt", content=merged),
+                                            dict(path="new.txt", content="added by the fix\n")])
+        self.assertEqual((self.tree / "app.txt").read_text(), merged)
+        self.assertEqual(self.git(self.tree, "status", "--porcelain").split(), ["M", "app.txt", "??", "new.txt"])
+        self.assertIsNone(worker.refresh_worktree(self.tree, self.checkout, moved["changes"]))
+
+    def test_overlapping_edits_are_named_and_the_earlier_edits_kept(self):
+        new = self.advance("one\ntwo\nthree\nfour\nfive!\n")
+        (self.tree / "scratch.log").write_text("build output\n")
+        moved = worker.refresh_worktree(self.tree, self.checkout, self.changes)
+        self.assertEqual((moved["start"], moved["conflicts"]), (new, ["app.txt"]))
+        self.assertEqual(self.head(self.tree), new)
+        text = (self.tree / "app.txt").read_text()
+        # The overlapping file stays among the saved changes, markers included, so it cannot be proposed as is.
+        self.assertEqual(moved["changes"], [dict(path="app.txt", content=text),
+                                            dict(path="new.txt", content="added by the fix\n")])
+        self.assertIn("<<<<<<<", text)
+        self.assertIn("FIVE", text)
+        self.assertIn("five!", text)
+        self.assertEqual(self.git(self.tree, "status", "--porcelain").split(),
+                         ["M", "app.txt", "??", "new.txt", "??", "scratch.log"])
+        snapshot = "refs/memyselfai/before-refresh/" + self.old
+        self.assertEqual(self.git(self.tree, "show", snapshot + ":app.txt"), self.fix)
+        self.assertNotIn("scratch.log", self.git(self.tree, "ls-tree", "--name-only", snapshot),
+                         "untracked scratch output is not part of the task's edits")
+
+        # Main moves again before the overlap is resolved: the earlier snapshot is kept, not overwritten.
+        newer = self.advance("one\ntwo\nthree\nfour\nfive!\nsix\n", name="app.txt")
+        again = worker.refresh_worktree(self.tree, self.checkout, moved["changes"], base=new)
+        self.assertEqual(again["start"], newer)
+        self.assertEqual(self.git(self.tree, "show", snapshot + ":app.txt"), self.fix)
+        self.assertIn("<<<<<<<", self.git(self.tree, "show", "refs/memyselfai/before-refresh/" + new + ":app.txt"))
+
+    def test_an_interrupted_refresh_is_redone_from_the_saved_edits(self):
+        new = self.advance("ONE\ntwo\nthree\nfour\nfive\n")
+        with patch.object(worker, "_replace_file", side_effect=OSError("disk full")), \
+                self.assertRaises(worker.WorkerError):
+            worker.refresh_worktree(self.tree, self.checkout, self.changes, base=self.old)
+        self.assertEqual(self.head(self.tree), new, "the branch moved before the failure")
+        # The task still records its A-based edits. Even offline, the clone is moved again from them.
+        with patch.object(worker, "_fetch_remote", return_value=False):
+            moved = worker.refresh_worktree(self.tree, self.checkout, self.changes, base=self.old)
+        self.assertEqual((moved["start"], moved["previous"], moved["conflicts"]), (new, self.old, []))
+        self.assertEqual((self.tree / "app.txt").read_text(), "ONE\ntwo\nthree\nfour\nFIVE\n")
+
+    def test_a_merge_failure_raises_before_the_clone_moves(self):
+        self.advance("one\ntwo\nthree\nfour\nfive!\n")
+        with patch.object(worker.refresh, "_merge_text", side_effect=worker.WorkerError("merge failed")), \
+                self.assertRaises(worker.WorkerError):
+            worker.refresh_worktree(self.tree, self.checkout, self.changes, base=self.old)
+        self.assertEqual(self.head(self.tree), self.old)
+        self.assertEqual((self.tree / "app.txt").read_text(), self.fix)
+
+    def test_offline_uses_the_folders_fetched_default_branch(self):
+        new = self.advance("ONE\ntwo\nthree\nfour\nfive\n")
+        with patch.object(worker, "_fetch_remote", return_value=False):
+            self.assertIsNone(worker.refresh_worktree(self.tree, self.checkout, self.changes))
+            self.git(self.checkout, "fetch", "-q", "origin")
+            self.user_refs = self.git(self.checkout, "for-each-ref")
+            moved = worker.refresh_worktree(self.tree, self.checkout, self.changes)
+        self.assertEqual(moved["start"], new)
 
 
 class CloneCheckoutTests(unittest.TestCase):

@@ -57,7 +57,7 @@ class ContextTests(unittest.TestCase):
             return dict(outcome="done", kind="task", text="ok", commitments=[])
 
         task = self.engine.new_task("Summarize the budget", "B")
-        with patch("engine.worker.run_agent", side_effect=model):
+        with patch("worker.run_agent", side_effect=model):
             self.engine.process(task["id"])
         subjects = {e["subject"] for e in seen["context"]}
         self.assertEqual(subjects, {"Bravo budget", "Parent budget", "Workspace budget"})
@@ -126,7 +126,7 @@ class ContextTests(unittest.TestCase):
 
     def test_handoff_candidates_need_five_uncorrected_deliveries(self):
         tasks = [self.engine.new_task(f"Status {i}", "A", kind="status", receipts=["sent"], status="done") for i in range(5)]
-        self.assertEqual(self.ctx.handoffs(), [dict(project="A", kind="status", delivered=5, corrected=0)])
+        self.assertEqual(self.ctx.handoffs(), [dict(project="A", kind="status", delivered=5, corrected=0, operations=["reply"])])
         tasks[0]["feedback"].append({"text": "Shorter please"})
         self.db.put("tasks", tasks[0])
         self.assertEqual(self.ctx.handoffs(), [])
@@ -157,7 +157,7 @@ class ContextTests(unittest.TestCase):
             relevant = "previously accepted" not in payload.get("instruction", "")
             return dict(title="t", relevant=relevant, owned=False, kind="reply", reason="checked", commitments=[])
 
-        with patch("engine.connectors.poll", side_effect=poll), patch("engine.worker.run_agent", side_effect=model):
+        with patch("connectors.poll", side_effect=poll), patch("worker.run_agent", side_effect=model):
             self.engine.process(report["id"])
         self.assertEqual((self.db.root / "skills/workflow.md").read_text(), before)
         failed = next(s for s in self.db.rows("skills") if s["status"] == "failed check")
