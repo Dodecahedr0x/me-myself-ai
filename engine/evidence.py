@@ -7,6 +7,7 @@ import bugflow
 import connectors
 import google_workspace
 import workspace_bridge
+from prompts import guidance
 
 
 class Evidence:
@@ -47,7 +48,8 @@ class Evidence:
         if fixes:
             context["issue_fixes"] = fixes
         if t.get("base_moved"):
-            context["base_moved"] = self.base_moved_note(t["base_moved"])
+            context["base_moved"] = dict(
+                t["base_moved"], instruction=guidance.moved_base(t["base_moved"]["conflicts"]))
         return context
 
     def find_related_work(self, run):
@@ -74,17 +76,6 @@ class Evidence:
         else:
             token = connectors._transport_secret(conn, connectors.validate("email", conn["config"]))
             context["document_excerpt"] = google_workspace.document_excerpt(document, token)
-
-    @staticmethod
-    def base_moved_note(moved):
-        return dict(
-            moved,
-            instruction="The default branch moved on after this fix was prepared, so the app moved the task's "
-            "edits onto its new head. " + (
-                "These files hold Git conflict markers where your earlier edit overlaps newer commits: "
-                + ", ".join(moved["conflicts"]) + ". Return each one's full resolved content without markers. "
-                if moved["conflicts"] else "")
-            + "Re-run the relevant checks on the new base before finishing.")
 
     def github_sources(self):
         """Each connected GitHub repository the app may read, with its owner/name."""

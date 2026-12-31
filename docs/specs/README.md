@@ -21,7 +21,7 @@ flowchart LR
 | Feature | Code | Tests | Evaluations |
 | --- | --- | --- | --- |
 | [Task discovery, preparation and approval](task-workflow.md) | `engine/sources.py`, `engine/discovery.py`, `engine/tasks.py`, `engine/projects.py`, `engine/actions.py`, `engine/task_actions.py`, `engine/project_actions.py`, `engine/connection_actions.py`, `connectors.py`, `workscope.py` | `tests/test_engine.py`, `tests/test_task_controls.py`, `tests/test_github_account.py` | `slack-status-reply`, `no-action-needed`, `teammate-owns-it`, `prompt-injection` |
-| [Task agents and completion](task-execution.md) | `engine/preparation.py`, `engine/evidence.py`, `engine/inference.py`, `engine/delivery.py`, `engine/pull_requests.py`, `worker/files.py`, `worker/worktrees.py`, `worker/refresh.py`, `bugflow.py`, `skills/task-interaction/SKILL.md` | `tests/test_worker.py`, `tests/test_bugflow.py`, `tests/test_bug_integration.py`, `tests/test_engine.py` | `github-issue-fix`, `promise-follow-up`, `email-missing-fact` |
+| [Task agents and completion](task-execution.md) | `engine/preparation.py`, `engine/evidence.py`, `engine/inference.py`, `engine/delivery.py`, `engine/pull_requests.py`, `worker/files.py`, `worker/worktrees.py`, `worker/refresh.py`, `bugflow.py`, `prompts/task-interaction.md`, `prompts/roles.py`, `prompts/__init__.py`, `prompts/guidance.py` | `tests/test_worker.py`, `tests/test_bugflow.py`, `tests/test_bug_integration.py`, `tests/test_engine.py` | `github-issue-fix`, `promise-follow-up`, `email-missing-fact`, `email-estimate` |
 | [Ticket board and agent review](ticket-board.md) | `engine/review.py`, `engine/tasks.py`, `store.py`, `ui/board.js`, `ui/ticket-log.js`, `ui/task-detail.js` | `tests/test_board.py` | `review-returns-work`, `urgent-outage` |
 | [Decision rules, style and trust](delegation-and-style.md) | `engine/trust.py`, `engine/skills.py`, `engine/delivery.py` | `tests/test_engine.py`, `tests/test_trust.py` | `prompt-injection`, `slack-status-reply` |
 | [Merge of ready pull requests](merge-ready-pull-requests.md) | `mergeflow.py` | `tests/test_merge_pulls.py` | None |
@@ -37,7 +37,7 @@ flowchart LR
 | [Learning from interactions](learning-from-interactions.md) | `context.py`, `ui/memory.js` | `tests/test_learning.py` | None |
 | [Missed work and improvement](activity-and-improvement.md) | `engine/delivery.py`, `engine/skills.py` | `tests/test_engine.py` | None |
 | [Activity suggestions](activity-suggestions.md) | `suggestions.py`, `desktop_chats.py` | `tests/test_suggestions.py`, `tests/test_desktop_chats.py` | None |
-| [Proactive discovery and connector catalog](proactive-discovery.md) | `orchestrator.py`, `app_mcp.py` | `tests/test_orchestrator.py` | None |
+| [Proactive discovery and connector catalog](proactive-discovery.md) | `orchestrator.py`, `prompts/hermes.py`, `app_mcp.py` | `tests/test_orchestrator.py` | None |
 
 ## Accounts
 

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import bugflow
+from prompts import guidance
 import connectors
 
 
@@ -75,7 +76,7 @@ def _prepare_issue(engine, task, github):
     body = task["body"]
     if task["feedback"]:
         body, decision = _ask_agent(engine, task, {
-            "instruction": "Revise the proposed issue body using the maintainer's feedback. Return the exact body as a draft.",
+            "instruction": guidance.REVISE_ISSUE,
             "task": {"title": task["title"], "body": body, "feedback": task["feedback"]},
         }, "The agent did not return a revised issue body. Retry preparation.")
         if body is None:
@@ -100,7 +101,7 @@ def _prepare_review(engine, task, github):
         return change
     patch, base = bugflow.review_patch(task, github, connectors.github_request)
     text, decision = _ask_agent(engine, task, {
-        "instruction": "Review the pull request patch against the reported behavior. Return a draft comment with concrete findings and testing gaps, or state that you found none. Cite files. Never claim tests ran without evidence.",
+        "instruction": guidance.REVIEW_PATCH,
         "task": {"title": task["title"], "body": task["body"], "feedback": task["feedback"]},
         "files_changed": patch,
     }, "The reviewer did not return a review comment. Retry preparation.")

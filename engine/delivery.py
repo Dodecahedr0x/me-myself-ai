@@ -8,6 +8,7 @@ import google_workspace
 import mergeflow
 import workspace_bridge
 from store import uid
+from prompts import guidance
 
 from .common import unpromoted
 
@@ -124,7 +125,7 @@ class Delivery:
                 event=candidate["raw"],
                 miss_report=t["body"],
                 proposed_workflow=workflow,
-                instruction="Classify this example using the proposed workflow.",
+                instruction=guidance.CLASSIFY,
             ),
             candidate["project"],
             t["id"],
@@ -162,7 +163,7 @@ class Delivery:
                 dict(
                     event=example["raw"],
                     proposed_workflow=workflow,
-                    instruction="Classify this previously accepted example using the proposed workflow.",
+                    instruction=guidance.RECHECK,
                 ),
                 example["project"],
                 t["id"],

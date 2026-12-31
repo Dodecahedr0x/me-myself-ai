@@ -150,7 +150,7 @@ def app_archive(source):
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         for path in sorted(source.glob("*.py")):
             tar.add(path, arcname=path.name)
-        for folder in ("engine", "worker", "ui", "vendor", "deploy", "skills"):
+        for folder in ("engine", "worker", "ui", "vendor", "deploy", "prompts"):
             if (source / folder).is_dir():
                 tar.add(source / folder, arcname=folder,
                         filter=lambda info: None if "/." in "/" + info.name or "__pycache__" in info.name else info)

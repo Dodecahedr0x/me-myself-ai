@@ -96,10 +96,10 @@
       ]
     },
     {
-      "name": "The promise becomes a task for 18 January",
+      "name": "The promise becomes a task for 18 January at 17:00 UTC",
       "follow_up_due": [
-        1800230400,
-        1800316799
+        1800291600,
+        1800291600
       ]
     }
   ]

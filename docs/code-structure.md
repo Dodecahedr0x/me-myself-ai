@@ -40,13 +40,17 @@ flowchart TD
 
 To add a dashboard operation, write a small handler and add it to the table of its module, for example `TASK_CHANGES` in `task_actions.py`. The table decides whether the operation runs inside the dispatch lock and transaction.
 
+## Prompts
+
+`prompts/` holds every text that the app gives to an agent. `roles.py` has the instructions for each role, `guidance.py` the instructions for one step, and `hermes.py` the text for the orchestrator. Do not write prompt text in other modules.
+
 ## The worker
 
 `worker/` runs one agent or one command. Other modules use only the names that `worker/__init__.py` exports.
 
 | Module | Responsibility |
 | --- | --- |
-| `contract.py`, `validation.py` | The instructions and response schema of each role, and the checks on each response, path and edit. |
+| `contract.py`, `validation.py` | The response schema of each role, and the checks on each response, path and edit. |
 | `cli.py`, `processes.py` | Runs Claude Code or Codex, and stops running processes when the app quits. |
 | `sandbox.py` | Runs a task command without network and outside the user's files. |
 | `git.py`, `worktrees.py`, `refresh.py`, `files.py`, `handover.py` | Git access, task worktrees, moving a fix to a new base, file context and edits, and moving a worktree to another instance. |
@@ -71,4 +75,4 @@ Put each value from the workspace through `esc` before it goes into HTML.
 - Put code in the module that owns the responsibility. Add a module when a new responsibility appears, not when a file gets long.
 - Choose between operations with a table of handlers, not a chain of `if op ==`.
 - Give each step of a long function a name that a reader understands without opening it. Aim for a cyclomatic complexity of at most 10 and a cognitive complexity of at most 15. A flat list of checks may be a little over.
-- `engine/` and `worker/` are copied by `scripts/build-app.sh`, `Dockerfile`, `deploy/install-vps.sh` and `vps_setup.py`. A new folder must be added to all four.
+- `engine/`, `worker/` and `prompts/` are copied by `scripts/build-app.sh`, `Dockerfile`, `deploy/install-vps.sh` and `vps_setup.py`. A new folder must be added to all four.

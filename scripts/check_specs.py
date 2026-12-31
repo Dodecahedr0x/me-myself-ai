@@ -165,7 +165,7 @@ def check_coverage(root):
     sources = [*root.glob("*.py"), *root.glob("engine/*.py"), *root.glob("worker/*.py"),
                *root.glob("desktop/*.swift"), *root.glob("desktop/*.py"), *root.glob("ui/*.js"),
                *root.glob("ui/*.html"), *root.glob("ui/*.css"), *root.glob("scripts/*"), *root.glob("deploy/*.sh"),
-               *root.glob("evals/*.py"), *root.glob("skills/*/SKILL.md"), *root.glob("tests/test_*"),
+               *root.glob("evals/*.py"), *root.glob("prompts/*"), *root.glob("tests/test_*"),
                *root.glob(".github/workflows/*.yml")]
     for source in sorted(sources):
         name = source.relative_to(root).as_posix()
@@ -178,7 +178,8 @@ def check_references(root):
     for path in [root / "README.md", root / "AGENTS.md", *root.glob("docs/*.md")]:
         yield from ((path, line, message) for line, message in check_links(path, path.read_text(encoding="utf-8")))
     headings = {spec.name: anchors(spec) for spec in specifications(root)}
-    for path in [*root.glob("*.py"), *root.glob("engine/*.py"), *root.glob("worker/*.py"), *root.glob("tests/*.py"),
+    for path in [*root.glob("*.py"), *root.glob("engine/*.py"), *root.glob("worker/*.py"), *root.glob("prompts/*.py"),
+                 *root.glob("tests/*.py"),
                  *root.glob("ui/*.js"), *root.glob("desktop/*.swift")]:
         if ".min." in path.name:
             continue

@@ -281,7 +281,8 @@ class VpsSetupTest(unittest.TestCase):
         import tarfile
         names = tarfile.open(fileobj=io.BytesIO(vps_setup.app_archive(ROOT))).getnames()
         for name in ("server.py", "engine/__init__.py", "worker/__init__.py", "vps_setup.py", "deploy/install-vps.sh", "ui/app.js",
-                     "skills/task-interaction/SKILL.md"):
+                     "prompts/__init__.py", "prompts/roles.py", "prompts/hermes.py",
+                     "prompts/guidance.py", "prompts/task-interaction.md"):
             self.assertIn(name, names)
         self.assertFalse(any("__pycache__" in n or n.startswith("tests") for n in names))
 

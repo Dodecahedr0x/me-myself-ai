@@ -6,6 +6,7 @@ import re
 import bugflow
 import connectors
 import worker
+from prompts import guidance
 
 from .common import digest, required
 
@@ -282,8 +283,7 @@ class Preparation:
             self.save_partial_files(run, out)
             out = self.infer("task", dict(asked, state_question=dict(
                 asked=out["text"][:1000],
-                note="The user is not asked this. Decide from issue_fixes and the other evidence. "
-                     "No fix in the evidence means there is none yet.")), t["project"], t["id"])
+                note=guidance.STATE_QUESTION)), t["project"], t["id"])
         return out
 
     def save_partial_files(self, run, out):
@@ -513,7 +513,7 @@ class Preparation:
         notice = self.infer(
             "task",
             {
-                "instruction": "Prepare a short reporter notification in approved style using the verified PR URL. Preserve any reporter mention. Make every change in task.required_changes. Return a draft or a clarification question.",
+                "instruction": guidance.REPORTER,
                 "verified_message": canonical,
                 "task": t,
                 "event": e["raw"],

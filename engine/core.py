@@ -15,11 +15,12 @@ import vps_setup
 import worker
 import workscope
 from context import Context
+from prompts import guidance
 from signin import SignIns
 from store import Store
 from suggestions import Suggestions
 
-from .common import SOURCE_ROOT, BASE_SKILL, MISSING_APP_FILE, SyncedSecrets, digest
+from .common import SOURCE_ROOT, MISSING_APP_FILE, SyncedSecrets, digest
 from .actions import Actions
 from .capacity import Capacity
 from .checkouts import Checkouts
@@ -115,7 +116,7 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Che
         settings = self.db.get("config", "settings")
         if not settings:
             self.db.put("config", {"id": "settings", "dry": True, "provider": worker.default_provider()})
-            self.skill("workflow", BASE_SKILL, True, record=False)
+            self.skill("workflow", guidance.BASE_SKILL, True, record=False)
         elif "provider" not in settings:
             settings.pop("model", None)
             settings["provider"] = worker.default_provider()

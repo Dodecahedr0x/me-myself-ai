@@ -256,8 +256,15 @@ class Run:
         if operations != expected:
             return f"writes are {operations}"
 
+    def _written_text(self):
+        return "\n".join(w["text"] for w in self.sources.writes)
+
+    def _omits(self, _t, pattern):
+        if re.search(pattern, self._written_text(), re.I):
+            return "The reply includes excluded information."
+
     def _says(self, _t, pattern):
-        text = "\n".join(w["text"] for w in self.sources.writes)
+        text = self._written_text()
         if not re.search(pattern, text, re.I):
             return f"text is {text[:600]!r}"
 
@@ -282,8 +289,8 @@ class Run:
         return self.hidden_test(code)
 
     # In this order, because the first problem is the one in the report.
-    EXAMINERS = {"status": _status, "priority": _priority, "writes": _writes, "says": _says, "asks": _asks,
-                 "follow_up_due": _follow_up_due, "reviews": _reviews, "python": _python}
+    EXAMINERS = {"status": _status, "priority": _priority, "writes": _writes, "omits": _omits, "says": _says,
+                 "asks": _asks, "follow_up_due": _follow_up_due, "reviews": _reviews, "python": _python}
 
     def hidden_test(self, code):
         """Run a test that the agent did not see on the published files, in the sandbox for agent commands."""

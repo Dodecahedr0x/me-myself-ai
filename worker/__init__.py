@@ -8,11 +8,13 @@ import shutil  # noqa: F401
 import subprocess  # noqa: F401
 import sys  # noqa: F401
 
+from prompts import INSTRUCTIONS  # noqa: F401
+
 from .cli import (  # noqa: F401
-    DESKTOP_CLI_DIRS, MCP_GUIDE, MCP_NAME, PROVIDERS, _executable, build_prompt, cli_inventory, default_provider,
+    DESKTOP_CLI_DIRS, MCP_NAME, PROVIDERS, _executable, build_prompt, cli_inventory, default_provider,
     run_agent,
 )
-from .contract import INSTRUCTIONS, _SCHEMAS  # noqa: F401
+from .contract import _SCHEMAS  # noqa: F401
 from .errors import AgentTimeout, CheckoutTimeout, CommandBudgetSpent, WorkerError, WorkerStopped  # noqa: F401
 from .files import (  # noqa: F401
     _replace_file, apply_worktree_edits, apply_worktree_files, worktree_context,
