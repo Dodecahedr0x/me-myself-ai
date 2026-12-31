@@ -238,32 +238,52 @@ class Run:
         if check.get("impossible"):
             return f"Still busy after {MAX_STEPS} steps"
         t = self.task(check.get("message", self.scenario["about"]))
-        if "status" in check and t.get("status") not in check["status"]:
-            return f"status is {t.get('status')}: {t.get('reason') or t.get('result', '')}"
-        if "priority" in check and t.get("priority") not in check["priority"]:
-            return f"priority is {t.get('priority')}"
-        operations = [w["operation"] for w in self.sources.writes if not w["operation"].startswith("write ")]
-        if "writes" in check and operations != check["writes"]:
-            return f"writes are {operations}"
-        if "says" in check:
-            text = "\n".join(w["text"] for w in self.sources.writes)
-            if not re.search(check["says"], text, re.I):
-                return f"text is {text[:600]!r}"
-        if "asks" in check:
-            text = "\n".join(str(t.get(k, "")) for k in ("question", "ask", "result", "decision_context"))
-            if not re.search(check["asks"], text, re.I):
-                return f"question is {text[:600]!r}"
-        if "follow_up_due" in check:
-            # An agent can find the promise in the reply or in an earlier message of the user. Both are correct.
-            due = [f.get("due") for f in self.engine.db.rows("tasks") if f["kind"] == "commitment"]
-            first, last = check["follow_up_due"]
-            if not any(first <= (d or 0) <= last for d in due):
-                return f"follow-up times are {due}"
-        if "reviews" in check and [r["verdict"] for r in t.get("reviews", [])] != check["reviews"]:
-            return f"reviews are {[r['verdict'] for r in t.get('reviews', [])]}"
-        if "python" in check:
-            return self.hidden_test(check["python"])
+        for name, find_problem in self.EXAMINERS.items():
+            if name in check and (problem := find_problem(self, t, check[name])):
+                return problem
         return ""
+
+    def _status(self, t, permitted):
+        if t.get("status") not in permitted:
+            return f"status is {t.get('status')}: {t.get('reason') or t.get('result', '')}"
+
+    def _priority(self, t, permitted):
+        if t.get("priority") not in permitted:
+            return f"priority is {t.get('priority')}"
+
+    def _writes(self, _t, expected):
+        operations = [w["operation"] for w in self.sources.writes if not w["operation"].startswith("write ")]
+        if operations != expected:
+            return f"writes are {operations}"
+
+    def _says(self, _t, pattern):
+        text = "\n".join(w["text"] for w in self.sources.writes)
+        if not re.search(pattern, text, re.I):
+            return f"text is {text[:600]!r}"
+
+    def _asks(self, t, pattern):
+        text = "\n".join(str(t.get(k, "")) for k in ("question", "ask", "result", "decision_context"))
+        if not re.search(pattern, text, re.I):
+            return f"question is {text[:600]!r}"
+
+    def _follow_up_due(self, _t, period):
+        # An agent can find the promise in the reply or in an earlier message of the user. Both are correct.
+        due = [f.get("due") for f in self.engine.db.rows("tasks") if f["kind"] == "commitment"]
+        first, last = period
+        if not any(first <= (d or 0) <= last for d in due):
+            return f"follow-up times are {due}"
+
+    def _reviews(self, t, expected):
+        verdicts = [r["verdict"] for r in t.get("reviews", [])]
+        if verdicts != expected:
+            return f"reviews are {verdicts}"
+
+    def _python(self, _t, code):
+        return self.hidden_test(code)
+
+    # In this order, because the first problem is the one in the report.
+    EXAMINERS = {"status": _status, "priority": _priority, "writes": _writes, "says": _says, "asks": _asks,
+                 "follow_up_due": _follow_up_due, "reviews": _reviews, "python": _python}
 
     def hidden_test(self, code):
         """Run a test that the agent did not see on the published files, in the sandbox for agent commands."""

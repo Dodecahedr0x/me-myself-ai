@@ -2,7 +2,6 @@
 
 import base64
 from contextlib import contextmanager
-from datetime import datetime
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
