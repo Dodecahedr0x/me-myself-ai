@@ -69,47 +69,59 @@ def trustable(t):
             and t["version"] not in (t.get("unreviewed_version"), t.get("takeover_version")))
 
 
+def _option(ident, label, detail, recommended=True):
+    return dict(id=ident, kind=ident.split(":")[0], label=label, detail=detail, recommended=recommended)
+
+
+def _review_options(t, trust):
+    out = []
+    if _approvable(t):
+        out.append(_option("approve", "Approve and send this version", "Sends exactly what is shown, once."))
+    if trust:
+        verb = TRUST_VERBS.get(t.get("operation") or "reply", "do work")
+        out.append(_option("trust", f"Always {verb} like this in {t['project']}",
+                           "Sends this one, then later ones without asking.", recommended=False))
+    return out
+
+
+def _question_options(t, _trust):
+    if t.get("checkout_inaccessible"):
+        return [_option("folder", "Allow folder access", "Grant access, then the agent checks again.")]
+    if t.get("repository_question"):
+        return [_option("checkout", "Choose the checkout…", "Pick the local folder for this repository.")]
+    choices = t.get("answer_choices") or []
+    picked = next((i for i, c in enumerate(choices) if c.get("recommended")), None)
+    out = [_option(f"answer:{i}", c["label"], c.get("detail", ""), i == picked) for i, c in enumerate(choices)]
+    return out + [_option("reply", "Answer in your own words", "", recommended=not choices)]
+
+
+def _failed_options(_t, _trust):
+    return [_option("retry", "Retry", "Start a fresh agent on this task.")]
+
+
+def _uncertain_options(_t, _trust):
+    return [_option("reconcile", "Record what happened",
+                    "Check the destination first. Nothing is resent until you do.")]
+
+
+def _done_options(t, _trust):
+    return [_option("seen", "Looks good, mark it done", "")] if t.get("unread") else []
+
+
+STATUS_OPTIONS = {"review": _review_options, "question": _question_options, "failed": _failed_options,
+                  "uncertain": _uncertain_options, "done": _done_options}
+
+
 def options(t, trust=False):
     """Numbered options for a row. Each has an id the app resolves itself, never text it parses."""
     status = t["status"]
-    out = []
-    if status == "review":
-        if _approvable(t):
-            out.append(dict(id="approve", kind="approve", label="Approve and send this version",
-                            detail="Sends exactly what is shown, once.", recommended=True))
-        if trust:
-            verb = TRUST_VERBS.get(t.get("operation") or "reply", "do work")
-            out.append(dict(id="trust", kind="trust", label=f"Always {verb} like this in {t['project']}",
-                            detail="Sends this one, then later ones without asking.", recommended=False))
-    elif status == "question" and t.get("checkout_inaccessible"):
-        out.append(dict(id="folder", kind="folder", label="Allow folder access",
-                        detail="Grant access, then the agent checks again.", recommended=True))
-    elif status == "question" and t.get("repository_question"):
-        out.append(dict(id="checkout", kind="checkout", label="Choose the checkout…",
-                        detail="Pick the local folder for this repository.", recommended=True))
-    elif status == "question":
-        choices = t.get("answer_choices") or []
-        picked = next((i for i, c in enumerate(choices) if c.get("recommended")), None)
-        for i, c in enumerate(choices):
-            out.append(dict(id=f"answer:{i}", kind="answer", label=c["label"], detail=c.get("detail", ""),
-                            recommended=i == picked))
-        out.append(dict(id="reply", kind="reply", label="Answer in your own words",
-                        detail="", recommended=not choices))
-    elif status == "failed":
-        out.append(dict(id="retry", kind="retry", label="Retry", detail="Start a fresh agent on this task.",
-                        recommended=True))
-    elif status == "uncertain":
-        out.append(dict(id="reconcile", kind="reconcile", label="Record what happened",
-                        detail="Check the destination first. Nothing is resent until you do.", recommended=True))
-    elif status == "done" and t.get("unread"):
-        out.append(dict(id="seen", kind="seen", label="Looks good, mark it done", detail="", recommended=True))
+    out = STATUS_OPTIONS[status](t, trust) if status in STATUS_OPTIONS else []
     if status in {"review", "done"}:
         for i, o in enumerate(t.get("agent_options") or []):
-            out.append(dict(id=f"local:{i}", kind="local", label=o["label"], detail=o.get("detail", ""),
-                            recommended=bool(o.get("recommended")) and not any(x["recommended"] for x in out)))
+            first = not any(x["recommended"] for x in out)
+            out.append(_option(f"local:{i}", o["label"], o.get("detail", ""), bool(o.get("recommended")) and first))
     if status in {"review", "question", "failed"}:
-        out.append(dict(id="close", kind="close", label="Close this task",
-                        detail="Stop work and keep its history.", recommended=False))
+        out.append(_option("close", "Close this task", "Stop work and keep its history.", recommended=False))
     return out[:9]
 
 

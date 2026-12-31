@@ -22,7 +22,7 @@ import time
 from urllib.parse import quote
 
 import connectors
-from google_workspace import utc
+from google_workspace import instant, utc
 
 ARCHIVE = Path(__file__).parent / "vendor/google-workspace/darwin-v0.0.8.tar.gz"
 SHA256 = "ca53101fd8b355d7710ffc28d55b4f558df621861ff8cdb9e5e426987f290e80"
@@ -106,27 +106,32 @@ class Client:
         self.seq += 1
         self.write(dict(id=self.seq, method=method, params=params))
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.cancel and self.cancel.is_set():
-                raise ValueError("Google sign-in cancelled.")
-            if b"\n" not in self.pending:
-                if not self.selector.select(0.25):
-                    continue
-                data = os.read(self.proc.stdout.fileno(), 65536)
-                if not data:
-                    raise ValueError("The Google connector stopped. Reopen the connection and try again.")
-                self.pending += data
-                if len(self.pending) > 32 * 1024 * 1024:
-                    raise ValueError("The Google response was too large.")
-                continue
-            line, self.pending = self.pending.split(b"\n", 1)
-            msg = json.loads(line)
+        while True:
+            msg = json.loads(self._next_line(deadline))
             if msg.get("id") != self.seq or "method" in msg:
                 continue
             if "error" in msg:
                 raise ValueError("The Google connector declined the request.")
             return msg["result"]
+
+    def _next_line(self, deadline):
+        while time.monotonic() < deadline:
+            if self.cancel and self.cancel.is_set():
+                raise ValueError("Google sign-in cancelled.")
+            if b"\n" in self.pending:
+                line, self.pending = self.pending.split(b"\n", 1)
+                return line
+            if self.selector.select(0.25):
+                self._receive()
         raise ValueError("Google did not respond in time. Try connecting again.")
+
+    def _receive(self):
+        data = os.read(self.proc.stdout.fileno(), 65536)
+        if not data:
+            raise ValueError("The Google connector stopped. Reopen the connection and try again.")
+        self.pending += data
+        if len(self.pending) > 32 * 1024 * 1024:
+            raise ValueError("The Google response was too large.")
 
     def call(self, name, args, timeout=45):
         r = self.request("tools/call", dict(name=name, arguments=args), timeout)
@@ -143,48 +148,78 @@ class Client:
         return result
 
 
-@contextmanager
-def session(root, ident, cancel=None):
-    folder = profile_path(root, ident)
+def _node():
     bundled = Path(__file__).resolve().parent.parent / "Helpers/workspace-node"
-    node = (
-        str(bundled)
-        if bundled.is_file()
-        else shutil.which("node")
-        or next(
-            (str(p) for p in (Path("/opt/homebrew/bin/node"), Path("/usr/local/bin/node")) if p.is_file()),
-            None,
-        )
-    )
+    if bundled.is_file():
+        return str(bundled)
+    usual = (Path("/opt/homebrew/bin/node"), Path("/usr/local/bin/node"))
+    node = shutil.which("node") or next((str(p) for p in usual if p.is_file()), None)
     if not node:
         raise ValueError("The Google Workspace connector needs Node.js 20 or later on this Mac.")
+    return node
+
+
+# Settings of the user's shell that would change how the connector signs in or runs.
+_WITHHELD = {
+    "WORKSPACE_CLIENT_ID",
+    "WORKSPACE_CLOUD_FUNCTION_URL",
+    "WORKSPACE_FEATURE_OVERRIDES",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "BROWSER",
+    "OAUTH_CALLBACK_HOST",
+    "DEBUG",
+    "SSH_CONNECTION",
+    "DEBIAN_FRONTEND",
+}
+
+
+def _environment(signing_in):
+    env = {k: v for k, v in os.environ.items() if k not in _WITHHELD}
+    env["GEMINI_CLI_WORKSPACE_FORCE_FILE_STORAGE"] = "true"
+    if signing_in:
+        env.pop("CI", None)
+    else:
+        env["CI"] = "1"
+    return env
+
+
+def _initialize(client):
+    client.request(
+        "initialize",
+        dict(
+            protocolVersion="2024-11-05",
+            clientInfo=dict(name="MeMyselfAI", version="1"),
+            capabilities={},
+        ),
+        15,
+    )
+    client.write(dict(method="notifications/initialized"))
+
+
+def _stop(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    proc.stdin.close()
+    proc.stdout.close()
+
+
+@contextmanager
+def session(root, ident, cancel=None):
+    """A running connector for one saved profile. Pass `cancel` only while the user signs in."""
+    folder = profile_path(root, ident)
+    node = _node()
     with _LOCKS[hash(str(folder)) % len(_LOCKS)]:
         if not (folder / "dist/index.js").is_file():
             raise ValueError("Reconnect the Google account to restore its profile.")
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k
-            not in {
-                "WORKSPACE_CLIENT_ID",
-                "WORKSPACE_CLOUD_FUNCTION_URL",
-                "WORKSPACE_FEATURE_OVERRIDES",
-                "NODE_OPTIONS",
-                "NODE_PATH",
-                "BROWSER",
-                "OAUTH_CALLBACK_HOST",
-                "DEBUG",
-                "SSH_CONNECTION",
-                "DEBIAN_FRONTEND",
-            }
-        }
-        env["GEMINI_CLI_WORKSPACE_FORCE_FILE_STORAGE"] = "true"
-        if cancel is not None:
-            env.pop("CI", None)
-        else:
-            env["CI"] = "1"
-            if not (folder / "gemini-cli-workspace-token.json").is_file():
-                raise ValueError("Reconnect this Google account.")
+        signing_in = cancel is not None
+        env = _environment(signing_in)
+        if not signing_in and not (folder / "gemini-cli-workspace-token.json").is_file():
+            raise ValueError("Reconnect this Google account.")
         master = folder / ".gemini-cli-workspace-master-key"
         key = bytes.fromhex(connectors._secret("workspace-key:" + ident))
         if len(key) != 32:
@@ -204,27 +239,11 @@ def session(root, ident, cancel=None):
             )
             client = Client(proc, cancel)
             try:
-                client.request(
-                    "initialize",
-                    dict(
-                        protocolVersion="2024-11-05",
-                        clientInfo=dict(name="MeMyselfAI", version="1"),
-                        capabilities={},
-                    ),
-                    15,
-                )
-                client.write(dict(method="notifications/initialized"))
+                _initialize(client)
                 yield client
             finally:
                 client.selector.close()
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                proc.stdin.close()
-                proc.stdout.close()
+                _stop(proc)
         finally:
             master.unlink(missing_ok=True)
 
@@ -336,33 +355,29 @@ def messages(client, email, start, end):
         )
 
 
-def resources(client, service, email, start, end):
-    if service == "Drive":
-        rows = pages(
-            client,
-            "drive_search",
-            dict(
-                query=f"trashed = false and modifiedTime >= '{utc(start)}' and modifiedTime <= '{utc(end)}'",
-                pageSize=100,
-            ),
-            "files",
-        )
-    elif service == "Calendar":
-        rows = client.call(
-            "calendar_listEvents", dict(calendarId="primary", timeMin=utc(start), timeMax=utc(end))
-        )
-        if not isinstance(rows, list):
-            raise ValueError("Google returned an incomplete calendar listing.")
-    else:
-        raise ValueError("Unsupported Workspace connector service.")
+def _drive_files(client, start, end):
+    query = f"trashed = false and modifiedTime >= '{utc(start)}' and modifiedTime <= '{utc(end)}'"
+    for r in pages(client, "drive_search", dict(query=query, pageSize=100), "files"):
+        yield r, instant(r["modifiedTime"]).timestamp()
+
+
+def _calendar_events(client, start, end):
+    rows = client.call(
+        "calendar_listEvents", dict(calendarId="primary", timeMin=utc(start), timeMax=utc(end))
+    )
+    if not isinstance(rows, list):
+        raise ValueError("Google returned an incomplete calendar listing.")
     for r in rows:
-        if service == "Drive":
-            stamp = datetime.fromisoformat(r["modifiedTime"].replace("Z", "+00:00")).timestamp()
-        else:
-            if re.fullmatch(r"MeMyselfAI task [a-f0-9]{64}", r.get("description") or ""):
-                continue
-            dt = r["start"].get("dateTime") or r["start"].get("date")
-            stamp = datetime.fromisoformat(dt.replace("Z", "+00:00")).timestamp()
+        if re.fullmatch(r"MeMyselfAI task [a-f0-9]{64}", r.get("description") or ""):
+            continue
+        yield r, instant(r["start"].get("dateTime") or r["start"].get("date")).timestamp()
+
+
+def resources(client, service, email, start, end):
+    listings = {"Drive": _drive_files, "Calendar": _calendar_events}
+    if service not in listings:
+        raise ValueError("Unsupported Workspace connector service.")
+    for r, stamp in listings[service](client, start, end):
         if not start <= stamp <= end:
             continue
         title = r.get("name") or r.get("summary") or "Untitled"
@@ -444,6 +459,14 @@ def calendar_payload(body):
     )
 
 
+def _is_reviewed_event(event, body):
+    return event.get("summary") == body["summary"] and all(
+        event.get(field, {}).get("dateTime")
+        and instant(event[field]["dateTime"]) == instant(body[field]["dateTime"])
+        for field in ("start", "end")
+    )
+
+
 def create_event(root, conn, task):
     body = json.loads(task["draft"])
     if (
@@ -466,12 +489,7 @@ def create_event(root, conn, task):
         for existing in events:
             if existing.get("description") != body["description"]:
                 continue
-            if existing.get("summary") != body["summary"] or any(
-                not existing.get(field, {}).get("dateTime")
-                or datetime.fromisoformat(existing[field]["dateTime"].replace("Z", "+00:00"))
-                != datetime.fromisoformat(body[field]["dateTime"].replace("Z", "+00:00"))
-                for field in ("start", "end")
-            ):
+            if not _is_reviewed_event(existing, body):
                 raise connectors.Rejected(
                     "An event with this task reference already exists with different details."
                 )
