@@ -125,7 +125,7 @@ def _named_paths(hints, listed, omissions):
     return named
 
 
-def _context_file(root, path, limit, inventory, admitted):
+def _context_file(root, path, limit, room, inventory, admitted):
     """The file's bytes, or None when it does not exist. An editable file is noted in the inventory, if one is
     open, even when the context has no room for it."""
     parts = _parts(path)
@@ -136,7 +136,10 @@ def _context_file(root, path, limit, inventory, admitted):
             inventory.append(path)
         if not admitted:
             raise WorkerError("File context limit reached.")
-        return _read_file(parent, parts[-1], limit)
+        raw = _read_file(parent, parts[-1], limit)
+    if len(raw) > room:
+        raise WorkerError("File context byte limit reached.")
+    return raw
 
 
 def _note_omission(path, exc, omissions):
@@ -161,13 +164,10 @@ def worktree_context(worktree, hints="", omissions=None, available=None) -> dict
         if not admitted and not requested and inventory is None:
             break
         try:
-            raw = _context_file(root, path, limit, inventory, admitted)
-            if raw is None:
-                continue
-            if total + len(raw) > budget:
-                raise WorkerError("File context byte limit reached.")
-            context[path] = raw.decode("utf-8")
-            total += len(raw)
+            raw = _context_file(root, path, limit, budget - total, inventory, admitted)
+            if raw is not None:
+                context[path] = raw.decode("utf-8")
+                total += len(raw)
         except (UnicodeError, WorkerError, OSError) as exc:
             if requested:
                 _note_omission(path, exc, omissions)

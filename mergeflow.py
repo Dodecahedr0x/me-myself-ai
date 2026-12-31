@@ -30,6 +30,23 @@ def _approved_by(conn, number, login, head, api):
     return bool(mine) and mine[-1]["state"] == "APPROVED" and mine[-1].get("commit_id") == head
 
 
+def _not_open(pr):
+    """Why a pull request is not up for merging at all, or an empty string."""
+    if pr.get("state") != "open":
+        return "Merged on GitHub" if pr.get("merged") else "Closed on GitHub"
+    return "Not ready to merge: " + NOT_READY["draft"] if pr.get("draft") else ""
+
+
+def _not_mergeable(pr):
+    """The ("wait", reason) or ("retire", reason) verdict while GitHub does not report it ready, else None."""
+    state = pr.get("mergeable_state")
+    if state in (None, "unknown") or pr.get("mergeable") is None:
+        return "wait", "Waiting for GitHub to calculate mergeability"
+    if state not in READY_STATES or pr.get("mergeable") is not True:
+        return "retire", "Not ready to merge: " + NOT_READY.get(state, f"GitHub reports it {state}")
+    return None
+
+
 def proposal(conn, number, login, api):
     """Decide whether the account can merge this pull request now.
 
@@ -39,10 +56,9 @@ def proposal(conn, number, login, api):
     pr = api(conn, "GET", f"pulls/{number}")
     if pr.get("number") != number:
         raise Rejected("GitHub returned a different pull request.")
-    if pr.get("state") != "open":
-        return "retire", "Merged on GitHub" if pr.get("merged") else "Closed on GitHub"
-    if pr.get("draft"):
-        return "retire", "Not ready to merge: " + NOT_READY["draft"]
+    unavailable = _not_open(pr)
+    if unavailable:
+        return "retire", unavailable
     settings = api(conn, "GET", "")
     permissions = settings.get("permissions") or {}
     if not any(permissions.get(k) for k in ("admin", "maintain", "push")):
@@ -51,11 +67,9 @@ def proposal(conn, number, login, api):
     author = (pr.get("user") or {}).get("login", "")
     if author.casefold() != login.casefold() and not _approved_by(conn, number, login, head, api):
         return "retire", "You have not approved its latest commit"
-    state = pr.get("mergeable_state")
-    if state in (None, "unknown") or pr.get("mergeable") is None:
-        return "wait", "Waiting for GitHub to calculate mergeability"
-    if state not in READY_STATES or pr.get("mergeable") is not True:
-        return "retire", "Not ready to merge: " + NOT_READY.get(state, f"GitHub reports it {state}")
+    verdict = _not_mergeable(pr)
+    if verdict:
+        return verdict
     method = next(((m, words) for key, m, words in METHODS if settings.get(key, key == "allow_merge_commit")), None)
     if not method:
         return "retire", "The repository allows no merge method"
@@ -77,8 +91,8 @@ def proposal(conn, number, login, api):
     )
 
 
-def merge(t, conn, api, identity):
-    """Merge the approved pull request at its pinned commit. Rejected means nothing merged."""
+def _verify_unchanged(t, conn, api, identity):
+    """The account, the pull request and its commit are still the approved ones, and it is ready to merge."""
     p = t["payload"]
     repo, number = conn["config"]["repository"], p["number"]
     try:
@@ -93,6 +107,13 @@ def merge(t, conn, api, identity):
         raise
     except Exception:
         raise Rejected("Could not verify the GitHub account and pull request before merging.") from None
+
+
+def merge(t, conn, api, identity):
+    """Merge the approved pull request at its pinned commit. Rejected means nothing merged."""
+    _verify_unchanged(t, conn, api, identity)
+    p = t["payload"]
+    number = p["number"]
     try:
         result = api(conn, "PUT", f"pulls/{number}/merge", dict(sha=p["sha"], merge_method=p["merge_method"]))
     except RuntimeError as exc:
