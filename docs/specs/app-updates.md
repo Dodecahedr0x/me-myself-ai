@@ -51,6 +51,7 @@ An installed copy looks for an update at these times:
 - 30 seconds after launch.
 - Every six hours after that.
 - When the user selects **Check for Updates…** in the app menu or in the menu bar menu.
+- When the user selects **Check for updates** in Settings → General.
 
 The copy reads `https://api.github.com/repos/Dodecahedr0x/me-myself-ai/releases/latest` over HTTPS without credentials. That endpoint does not include drafts and prereleases.
 
@@ -67,6 +68,12 @@ The sidebar of the dashboard shows the version of the app below the name. The ap
 - The reason that the last update failed.
 
 After a failed automatic check, the app tries again at the next interval. A failure never stops the services.
+
+### The row in Settings
+
+In the Mac app, **Settings → General** has an **App updates** row. It shows the same line as the menu bar menu, and it has **Check for updates**. The row changes when the updater changes, without a reload.
+
+The page asks the app through the WebKit message handler `appUpdate`. The message `status` returns the line. The message `check` starts a check and returns the line. The app answers only the main frame of its own dashboard. In a browser there is no handler, and the row is not there.
 
 ### The toast
 
@@ -176,6 +183,8 @@ For tests, the environment variable `MEMYSELFAI_UPDATE_FEED` replaces the URL of
 11. A copy signed with the certificate refuses an update that has an ad-hoc signature or a different certificate. The installed copy stays unchanged and the menu shows why.
 12. An ad-hoc copy, such as 0.5.1, accepts the first signed release.
 13. If a release tag is pushed without the signing secrets, its workflow fails and publishes nothing.
+
+14. In the Mac app, **Settings → General** shows the **App updates** row. **Check for updates** moves the row to “checking for updates…” and then to the result. A build from `build/` shows “updates only from Applications”. In a browser, the row is not there.
 
 ## Open questions
 

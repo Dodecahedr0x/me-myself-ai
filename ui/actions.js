@@ -142,6 +142,7 @@ const projectActions={
   "remove-repository"(el) { el.closest(".repository-picker").remove(); rememberForm(); },
   "choose-repository":el=>void chooseRepository(el),
   "folder-access":(el,{t})=>folderAccess(t),
+  "check-updates":()=>void askUpdater("check"),
   "allow-folder":el=>void checkFolder(el),
   "check-folder":el=>void checkFolder(el),
   "open-folder-settings":()=>void request("/api/action",{op:"open_folder_settings"}).catch(e=>showError(e.message)),

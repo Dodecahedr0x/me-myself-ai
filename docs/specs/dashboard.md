@@ -198,7 +198,7 @@ Each control is on its tab and saves when the user changes it. The user does not
 | **Trust** (`#policies`) | Two radio cards, **Dry mode** and **Live mode**. Each card tells what can leave without the user. Below them is the list of what the user trusts. |
 | **Agents** | The task agent, agent review and the orchestrator. See the list below. |
 | **Instances** | This instance and each paired instance, with Rename, Add checkout, Add instance, Join and Remove. If there is a paired instance, “This instance's share” also shows **Tasks on this instance** and **Agent slots**. |
-| **General** | A **Notify me** switch for [notifications](#notifications), folder access, and the ignore list with its counts. The user can also load the sample workspace and do app testing. |
+| **General** | A **Notify me** switch for [notifications](#notifications), folder access, and the ignore list with its counts. The user can also load the sample workspace and do app testing. In the Mac app, a row shows the version and looks for [updates](app-updates.md#the-row-in-settings). |
 
 The **Agents** tab has these parts:
 

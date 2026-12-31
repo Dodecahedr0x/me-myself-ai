@@ -102,7 +102,7 @@ async function pairingCode() {
 const settingsIntro={
   agents:"The command-line agents that prepare tasks, and the assistant that finds them, on this instance.",
   instances:"Machines that share this workspace and its work.",
-  general:"Notifications, folder permissions, ignored work, sample data and app testing."
+  general:"Notifications, folder permissions, ignored work, sample data, app updates and app testing."
 };
 function settingsTab() {
   const tab=new URLSearchParams(location.hash.split("?")[1]).get("tab");
@@ -149,8 +149,26 @@ function generalTab() {
   return entry("inbox","Notifications","A macOS notification when a task newly needs you, and when a task your assistant started finishes. Click one to open its task.",switchField("set-notifications",state.settings.notifications!==false,"Notify me"))+
     entry("projects","Folder access","Check a repository folder or update its macOS permission.",button("Manage folder access","folder-access",null))+
     entry("projects","Ignore list",ignored+" ignored",button("Edit ignore list","ignorelist",null))+
-    entry("stack","Sample workspace","Add fixture tasks and activity to explore the app.",button("Load sample","demo",null))+appTesting();
+    entry("stack","Sample workspace","Add fixture tasks and activity to explore the app.",button("Load sample","demo",null))+appUpdateRow()+appTesting();
 }
+// The Mac app reports the status line of its updater here. A browser has no updater. See docs/specs/app-updates.md.
+let appUpdateLine="", appUpdateAsked=false;
+const appUpdater=()=>window.webkit?.messageHandlers?.appUpdate;
+const appUpdateEntry=()=>entry("sync","App updates",appUpdateLine||"Reading the version…",button("Check for updates","check-updates",null));
+function appUpdateRow() {
+  if (!appUpdater()) return "";
+  if (!appUpdateAsked) { appUpdateAsked=true; void askUpdater("status"); }
+  return '<div id="app-update">'+appUpdateEntry()+'</div>';
+}
+async function askUpdater(command) {
+  try { window.appUpdateChanged(await appUpdater().postMessage(command)); }
+  catch(e) { notify(e.message||"The updater is unavailable."); }
+}
+window.appUpdateChanged=line=>{
+  appUpdateLine=String(line||"");
+  const row=$("#app-update");
+  if (row) setIfChanged(row,appUpdateEntry());
+};
 function settingsPage() {
   const tab=settingsTab();
   return '<div class="settings-panel"><p class="settings-intro">'+esc(settingsIntro[tab])+'</p>'+{agents:agentsTab,instances:instancesTab,general:generalTab}[tab]()+'</div>';

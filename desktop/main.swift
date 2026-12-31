@@ -47,6 +47,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         updater.onChange = { [weak self] text, working in
             guard let self = self else { return }
             self.updateItem.title = text
+            self.showUpdate(text)
             // Only a check the user asked for shows a toast; it follows that check until it ends.
             if self.toast.isShown { self.toast.show(text, working: working, over: self.window) }
         }
@@ -57,6 +58,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseRepository")
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "appUpdate")
         view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -442,17 +444,39 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             && url.user == nil && url.password == nil
     }
 
-    // WebKit hides absolute filesystem paths. Return the directory selected in this sheet.
+    /// The dashboard page itself, not a frame in it and not a page from elsewhere.
+    private func isDashboard(_ message: WKScriptMessage) -> Bool {
+        guard message.webView === view, message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url else { return false }
+        return sameOrigin(url)
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
-        guard message.name == "chooseRepository", message.webView === view,
-              message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, sameOrigin(url),
-              window.attachedSheet == nil else {
+        guard isDashboard(message) else {
+            replyHandler(nil, "This page can't use the Mac app.")
+            return
+        }
+        switch message.name {
+        case "appUpdate":
+            // "status" only reads the line. See docs/specs/app-updates.md.
+            if message.body as? String == "check" { updater.check() }
+            replyHandler(updater.line, nil)
+        case "chooseRepository":
+            chooseRepository(from: message.body as? String, replyHandler: replyHandler)
+        default:
+            replyHandler(nil, "Unknown request.")
+        }
+    }
+
+    // WebKit hides absolute filesystem paths. Return the directory selected in this sheet.
+    private func chooseRepository(from checkout: String?, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard window.attachedSheet == nil else {
             replyHandler(nil, "The folder picker is unavailable.")
             return
         }
         let panel = NSOpenPanel()
-        if let checkout = message.body as? String, checkout.hasPrefix("/") {
+        if let checkout = checkout, checkout.hasPrefix("/") {
             panel.directoryURL = URL(fileURLWithPath: checkout, isDirectory: true)
             panel.message = "Choose the registered repository folder to check access for MeMyselfAI."
         }
@@ -513,6 +537,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if service?.isRunning == true { webView.reload() }
+    }
+
+    /// Settings → General shows the updater's line as it changes.
+    private func showUpdate(_ text: String) {
+        guard let url = view?.url, sameOrigin(url) else { return }
+        view.callAsyncJavaScript("window.appUpdateChanged?.(line)", arguments: ["line": text], in: nil, in: .page)
     }
 
     @objc private func checkForUpdates() {
