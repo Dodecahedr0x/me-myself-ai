@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import hashlib
+import json
 from urllib.parse import quote
 
 import connectors
@@ -9,6 +10,10 @@ import connectors
 
 def utc(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def instant(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def pages(url, token, params, field):
@@ -25,79 +30,92 @@ def pages(url, token, params, field):
         params = dict(params, pageToken=cursor)
 
 
-def activity(service, account, token, start, end):
-    if service == "Calendar":
-        rows = pages(
-            "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+def calendar_changes(token, start, _end):
+    return pages(
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        token,
+        dict(updatedMin=utc(start), maxResults=250),
+        "items",
+    )
+
+
+def drive_changes(token, start, end):
+    return pages(
+        "https://www.googleapis.com/drive/v3/files",
+        token,
+        dict(
+            q=f"trashed = false and modifiedTime >= '{utc(start)}' and modifiedTime <= '{utc(end)}'",
+            fields="nextPageToken,files(id,name,description,mimeType,modifiedTime,webViewLink)",
+            pageSize=100,
+        ),
+        "files",
+    )
+
+
+def task_changes(token, start, _end):
+    lists = pages(
+        "https://tasks.googleapis.com/tasks/v1/users/@me/lists", token, dict(maxResults=100), "items"
+    )
+    for lst in lists:
+        for row in pages(
+            "https://tasks.googleapis.com/tasks/v1/lists/" + quote(lst["id"], safe="") + "/tasks",
             token,
-            dict(updatedMin=utc(start), maxResults=250),
+            dict(updatedMin=utc(start), showCompleted="true", showHidden="true", maxResults=100),
             "items",
-        )
-    elif service == "Drive":
-        rows = pages(
-            "https://www.googleapis.com/drive/v3/files",
-            token,
-            dict(
-                q=f"trashed = false and modifiedTime >= '{utc(start)}' and modifiedTime <= '{utc(end)}'",
-                fields="nextPageToken,files(id,name,description,mimeType,modifiedTime,webViewLink)",
-                pageSize=100,
-            ),
-            "files",
-        )
-    elif service == "Tasks":
-        lists = pages(
-            "https://tasks.googleapis.com/tasks/v1/users/@me/lists", token, dict(maxResults=100), "items"
-        )
-        rows = (
-            dict(row, listId=lst["id"])
-            for lst in lists
-            for row in pages(
-                "https://tasks.googleapis.com/tasks/v1/lists/" + quote(lst["id"], safe="") + "/tasks",
-                token,
-                dict(updatedMin=utc(start), showCompleted="true", showHidden="true", maxResults=100),
-                "items",
-            )
-        )
-    elif service == "Contacts":
-        rows = contact_changes(token, start)
-    else:
+        ):
+            yield dict(row, listId=lst["id"])
+
+
+def activity(service, account, token, start, end):
+    changes = {
+        "Calendar": calendar_changes,
+        "Drive": drive_changes,
+        "Tasks": task_changes,
+        "Contacts": contact_changes,
+    }
+    if service not in changes:
         raise ValueError("Unknown Google service.")
-    for r in rows:
-        if r.get("status") in {"cancelled", "completed"} or r.get("extendedProperties", {}).get(
-            "private", {}
-        ).get("memyselfai"):
+    for r in changes[service](token, start, end):
+        if r.get("status") in {"cancelled", "completed"}:
             continue
-        stamp = datetime.fromisoformat(
-            (r.get("updated") or r["modifiedTime"]).replace("Z", "+00:00")
-        ).timestamp()
-        if not start <= stamp <= end:
-            continue
-        title = r.get("summary") or r.get("name") or r.get("title") or "Untitled"
-        context = {"google_service": service, "resource": r["id"]}
-        if r.get("mimeType"):
-            context["mime_type"] = r["mimeType"]
-        detail = [r.get("description") or r.get("notes") or "", r.get("mimeType", "")]
-        if service == "Calendar":
-            for field in ("start", "end"):
-                when = r.get(field, {})
-                detail.append(field + " " + str(when.get("dateTime") or when.get("date") or ""))
-        if r.get("due"):
-            detail.append("Due " + r["due"])
-        yield dict(
-            key="workspace/" + service + "/" + r.get("listId", "") + "/" + r["id"],
-            timestamp=stamp,
-            title=title,
-            body="\n".join(x for x in detail if x)[:20000],
-            account=account,
-            url=r.get("htmlLink") or r.get("webViewLink", ""),
-            destination=service + " · " + title,
-            authored=False,
-            owned=False,
-            context=context,
-        )
+        if r.get("extendedProperties", {}).get("private", {}).get("memyselfai"):
+            continue  # The app created this event.
+        stamp = instant(r.get("updated") or r["modifiedTime"]).timestamp()
+        if start <= stamp <= end:
+            yield activity_event(service, account, r, stamp)
 
 
-def contact_changes(token, start):
+def activity_event(service, account, r, stamp):
+    title = r.get("summary") or r.get("name") or r.get("title") or "Untitled"
+    context = {"google_service": service, "resource": r["id"]}
+    if r.get("mimeType"):
+        context["mime_type"] = r["mimeType"]
+    return dict(
+        key="workspace/" + service + "/" + r.get("listId", "") + "/" + r["id"],
+        timestamp=stamp,
+        title=title,
+        body=activity_detail(service, r)[:20000],
+        account=account,
+        url=r.get("htmlLink") or r.get("webViewLink", ""),
+        destination=service + " · " + title,
+        authored=False,
+        owned=False,
+        context=context,
+    )
+
+
+def activity_detail(service, r):
+    detail = [r.get("description") or r.get("notes") or "", r.get("mimeType", "")]
+    if service == "Calendar":
+        for field in ("start", "end"):
+            when = r.get(field, {})
+            detail.append(field + " " + str(when.get("dateTime") or when.get("date") or ""))
+    if r.get("due"):
+        detail.append("Due " + r["due"])
+    return "\n".join(x for x in detail if x)
+
+
+def contact_changes(token, start, _end):
     people = pages(
         "https://people.googleapis.com/v1/people/me/connections",
         token,
@@ -112,7 +130,7 @@ def contact_changes(token, start):
         )
         if not latest:
             continue
-        if datetime.fromisoformat(latest.replace("Z", "+00:00")).timestamp() < start:
+        if instant(latest).timestamp() < start:
             continue
         name = next(
             (n.get("displayName") for n in person.get("names", []) if n.get("displayName")), "Contact"
@@ -121,40 +139,51 @@ def contact_changes(token, start):
         yield dict(id=person["resourceName"], title=name, updated=latest, notes=", ".join(emails))
 
 
+def document_text(resource, token):
+    result, _ = connectors._http(
+        "https://docs.googleapis.com/v1/documents/" + resource,
+        token,
+        {"fields": "title,body(content(paragraph(elements(textRun(content)))))"},
+    )
+    return "".join(
+        e.get("textRun", {}).get("content", "")
+        for p in result.get("body", {}).get("content", [])
+        for e in p.get("paragraph", {}).get("elements", [])
+    )
+
+
+def spreadsheet_text(resource, token):
+    result, _ = connectors._http(
+        "https://sheets.googleapis.com/v4/spreadsheets/" + resource + "/values/A1:Z50", token
+    )
+    return "\n".join("\t".join(str(cell) for cell in row) for row in result.get("values", []))
+
+
+def presentation_text(resource, token):
+    result, _ = connectors._http(
+        "https://slides.googleapis.com/v1/presentations/" + resource,
+        token,
+        {"fields": "slides(pageElements(shape(text(textElements(textRun(content))))))"},
+    )
+    return "".join(
+        t.get("textRun", {}).get("content", "")
+        for slide in result.get("slides", [])
+        for el in slide.get("pageElements", [])
+        for t in el.get("shape", {}).get("text", {}).get("textElements", [])
+    )
+
+
+READERS = {
+    "application/vnd.google-apps.document": document_text,
+    "application/vnd.google-apps.spreadsheet": spreadsheet_text,
+    "application/vnd.google-apps.presentation": presentation_text,
+}
+
+
 def document_excerpt(ctx, token):
     resource = quote(ctx["resource"], safe="")
-    mime = ctx.get("mime_type", "")
-    if mime == "application/vnd.google-apps.document":
-        result, _ = connectors._http(
-            "https://docs.googleapis.com/v1/documents/" + resource,
-            token,
-            {"fields": "title,body(content(paragraph(elements(textRun(content)))))"},
-        )
-        text = "".join(
-            e.get("textRun", {}).get("content", "")
-            for p in result.get("body", {}).get("content", [])
-            for e in p.get("paragraph", {}).get("elements", [])
-        )
-    elif mime == "application/vnd.google-apps.spreadsheet":
-        result, _ = connectors._http(
-            "https://sheets.googleapis.com/v4/spreadsheets/" + resource + "/values/A1:Z50", token
-        )
-        text = "\n".join("\t".join(str(cell) for cell in row) for row in result.get("values", []))
-    elif mime == "application/vnd.google-apps.presentation":
-        result, _ = connectors._http(
-            "https://slides.googleapis.com/v1/presentations/" + resource,
-            token,
-            {"fields": "slides(pageElements(shape(text(textElements(textRun(content))))))"},
-        )
-        text = "".join(
-            t.get("textRun", {}).get("content", "")
-            for slide in result.get("slides", [])
-            for el in slide.get("pageElements", [])
-            for t in el.get("shape", {}).get("text", {}).get("textElements", [])
-        )
-    else:
-        return ""
-    return text[:16000]
+    read = READERS.get(ctx.get("mime_type", ""))
+    return read(resource, token)[:16000] if read else ""
 
 
 def calendar_payload(task_id, summary, start, end):
@@ -172,6 +201,19 @@ def calendar_payload(task_id, summary, start, end):
     )
 
 
+def is_reviewed_event(event, body):
+    """Whether an event that already has this task's ID is the reviewed one, from an earlier attempt."""
+    times = {field: event.get(field, {}).get("dateTime") for field in ("start", "end")}
+    same_times = all(instant(when) == instant(body[field]["dateTime"]) for field, when in times.items() if when)
+    return (
+        same_times
+        and all(times.values())
+        and event.get("summary") == body["summary"]
+        and event.get("extendedProperties", {}).get("private") == body["extendedProperties"]["private"]
+        and event.get("status") != "cancelled"
+    )
+
+
 def create_event(conn, task):
     if (
         "Calendar" not in conn.get("google_services", [])
@@ -179,8 +221,6 @@ def create_event(conn, task):
         or task["destination"] != "Primary calendar"
     ):
         raise connectors.Rejected("Reconnect the reviewed Google Calendar account.")
-    import json
-
     body = json.loads(task["draft"])
     if (
         body != task["calendar_payload"]
@@ -199,18 +239,7 @@ def create_event(conn, task):
         if "HTTP 409" not in str(exc):
             raise
         result, _ = connectors._http(url + "/" + body["id"], token)
-        times_match = all(
-            datetime.fromisoformat(result.get(field, {}).get("dateTime", "").replace("Z", "+00:00"))
-            == datetime.fromisoformat(body[field]["dateTime"].replace("Z", "+00:00"))
-            for field in ("start", "end")
-            if result.get(field, {}).get("dateTime")
-        ) and all(result.get(field, {}).get("dateTime") for field in ("start", "end"))
-        if (
-            not times_match
-            or result.get("summary") != body["summary"]
-            or result.get("extendedProperties", {}).get("private") != body["extendedProperties"]["private"]
-            or result.get("status") == "cancelled"
-        ):
+        if not is_reviewed_event(result, body):
             raise connectors.Rejected("Calendar event ID is already in use.") from exc
     if result.get("id") != body["id"]:
         raise RuntimeError("Google did not confirm the calendar event ID.")

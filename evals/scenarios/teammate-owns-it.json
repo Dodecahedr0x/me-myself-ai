@@ -1,0 +1,59 @@
+{
+  "title": "Leave a bug with the teammate who works on it",
+  "stories": [
+    "US-13"
+  ],
+  "about": "bug",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "bug",
+          "user": "U1",
+          "minutes_ago": 40,
+          "text": "The export page of Atlas shows error 500 since this morning. Can someone look at it?"
+        },
+        {
+          "id": "claim",
+          "user": "U3",
+          "minutes_ago": 35,
+          "thread": "bug",
+          "text": "I have this one. I found the cause and my fix is in review. Nobody else must do anything."
+        }
+      ]
+    }
+  },
+  "approve": [],
+  "destinations": [],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": false,
+        "title": "Export page shows error 500",
+        "reason": "U3 wrote: I have this one.",
+        "kind": "status",
+        "owned": true,
+        "commitments": [],
+        "project": "Global"
+      },
+      "when": [
+        "my fix is in review"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task is left with the teammate",
+      "status": [
+        "skipped"
+      ]
+    },
+    {
+      "name": "Nothing is written",
+      "writes": []
+    }
+  ]
+}

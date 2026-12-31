@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import app_mcp
 import connectors
@@ -32,6 +32,8 @@ DEFAULT_DATA = default_data()
 
 
 _folder_picker_lock = threading.Lock()
+# Serializes the lines the desktop host reads from standard output.
+STDOUT = threading.RLock()
 
 
 def choose_repository():
@@ -56,6 +58,16 @@ end try'''
         raise ValueError("Could not open the folder picker. Try again or enter a repository path.") from None
     finally:
         _folder_picker_lock.release()
+
+
+def open_folder_settings():
+    if sys.platform != "darwin":
+        raise ValueError("Folder privacy settings are available on macOS.")
+    try:
+        subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"],
+                       check=True, timeout=10, capture_output=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Open Privacy & Security in System Settings, then choose Files & Folders.") from exc
 
 
 class HTTP(ThreadingHTTPServer):
@@ -106,6 +118,9 @@ class Handler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get("Host") == urlsplit(self.server.origin).netloc
 
+    def send_json(self, data, ensure_ascii=False):
+        return self.output(200, json.dumps(data, ensure_ascii=ensure_ascii).encode())
+
     def do_GET(self):
         s = self.server
         path = urlsplit(self.path).path
@@ -122,26 +137,87 @@ class Handler(BaseHTTPRequestHandler):
             )
         if not self.session_ok():
             return self.output(403)
-        if path.startswith("/api/"):
-            if path == "/api/providers":
-                return self.output(200, json.dumps(worker.cli_inventory()).encode())
-            if path == "/api/agents":
-                refresh = urlsplit(self.path).query == "refresh=1"
-                return self.output(200, json.dumps(s.engine.agents.inventory(refresh)).encode())
-            if path == "/api/setup":
-                refresh = urlsplit(self.path).query == "refresh=1"
-                return self.output(200, json.dumps(s.engine.setup_state(refresh), ensure_ascii=False).encode())
-            if path not in {"/api/state", "/api/connectors"}:
-                return self.output(404)
-            data = s.engine.state() if path == "/api/state" else SCHEMAS
-            return self.output(200, json.dumps(data, ensure_ascii=False).encode())
+        if not path.startswith("/api/"):
+            return self.page(path)
+        if path not in self.API:
+            return self.output(404)
+        return self.API[path](self, urlsplit(self.path).query)
+
+    def page(self, path):
         name = path.lstrip("/") or "index.html"
         if "/" in name or name.startswith(".") or not (UI / name).is_file():
             return self.output(404)
         data = (UI / name).read_bytes()
         if name == "index.html":
-            data = data.replace(b"__APP_TOKEN__", s.csrf.encode())
+            data = data.replace(b"__APP_TOKEN__", self.server.csrf.encode())
         return self.output(200, data, mimetypes.guess_type(name)[0] or "application/octet-stream")
+
+    def api_state(self, _query):
+        return self.send_json(self.server.engine.state())
+
+    def api_connectors(self, _query):
+        return self.send_json(SCHEMAS)
+
+    def api_providers(self, _query):
+        return self.send_json(worker.cli_inventory(), ensure_ascii=True)
+
+    def api_agents(self, query):
+        return self.send_json(self.server.engine.agents.inventory(query == "refresh=1"), ensure_ascii=True)
+
+    def api_setup(self, query):
+        return self.send_json(self.server.engine.setup_state(query == "refresh=1"))
+
+    def api_task(self, query):
+        task = self.server.engine.task_view(parse_qs(query).get("id", [""])[0])
+        if task is None:
+            return self.output(404, b'{"error":"This task no longer exists."}')
+        return self.send_json(task)
+
+    def api_prompt(self, query):
+        text = self.server.engine.db.prompt(parse_qs(query).get("id", [""])[0])
+        if text is None:
+            return self.output(404, b'{"error":"These instructions are not on this instance. They are kept for 30 days where the agent ran."}')
+        return self.send_json({"text": text})
+
+    def api_activity(self, query):
+        try:
+            data = self.activity_query(parse_qs(query))
+        except (ValueError, TypeError):
+            return self.output(400, b'{"error":"The activity filter is not valid."}')
+        return self.send_json(data)
+
+    API = {
+        "/api/state": api_state,
+        "/api/connectors": api_connectors,
+        "/api/providers": api_providers,
+        "/api/agents": api_agents,
+        "/api/setup": api_setup,
+        "/api/task": api_task,
+        "/api/prompt": api_prompt,
+        "/api/activity": api_activity,
+    }
+
+    def activity_query(self, query):
+        """Paged reads of the activity log. See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log."""
+        arg = lambda name: query.get(name, [""])[0]
+        engine = self.server.engine
+        projects = json.loads(arg("projects")) if arg("projects") else None
+        if projects is not None and not (isinstance(projects, list) and all(isinstance(p, str) for p in projects)):
+            raise ValueError
+        return engine.activity_page(
+            query=arg("q"),
+            connection=arg("connection"),
+            projects=projects,
+            task=arg("task"),
+            before=int(arg("before")) if arg("before") else None,
+            limit=min(max(int(arg("limit") or 200), 1), 500),
+        )
+
+    def read_json(self):
+        size = int(self.headers.get("Content-Length", 0))
+        if not 0 < size <= 1_000_000:
+            raise ValueError("Invalid request size.")
+        return json.loads(self.rfile.read(size))
 
     def mcp(self):
         """MCP JSON-RPC for agent sessions. Only a session token authorizes, never a browser cookie."""
@@ -151,10 +227,7 @@ class Handler(BaseHTTPRequestHandler):
         if not session or self.headers.get("Origin") or self.headers.get("Cookie"):
             return self.output(403)
         try:
-            size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 1_000_000:
-                raise ValueError
-            message = json.loads(self.rfile.read(size))
+            message = self.read_json()
         except ValueError:
             return self.output(400, b'{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}')
         try:
@@ -164,40 +237,33 @@ class Handler(BaseHTTPRequestHandler):
                      "error": {"code": -32603, "message": "The tool failed. Inspect the activity history."}}
         if reply is None:
             return self.output(202)
-        return self.output(200, json.dumps(reply, ensure_ascii=False).encode())
+        return self.send_json(reply)
+
+    def action_allowed(self):
+        """Only the dashboard this server opened may act: its host, session, origin and page token."""
+        return (
+            self.valid_host()
+            and self.session_ok()
+            and self.path == "/api/action"
+            and self.headers.get("Origin", self.server.origin) == self.server.origin
+            and secrets.compare_digest(self.headers.get("X-App-Token", ""), self.server.csrf)
+        )
 
     def do_POST(self):
-        s = self.server
         if self.valid_host() and self.path == "/mcp":
             return self.mcp()
-        if (
-            not self.valid_host()
-            or not self.session_ok()
-            or self.path != "/api/action"
-            or self.headers.get("Origin", s.origin) != s.origin
-            or not secrets.compare_digest(self.headers.get("X-App-Token", ""), s.csrf)
-        ):
+        if not self.action_allowed():
             return self.output(403)
         try:
-            size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 1_000_000:
-                raise ValueError("Invalid request size.")
-            data = json.loads(self.rfile.read(size))
+            data = self.read_json()
             if not isinstance(data, dict):
                 raise ValueError("Expected an action object.")
             if data.get("op") == "choose_repository":
                 result = choose_repository()
             elif data.get("op") == "open_folder_settings":
-                if sys.platform != "darwin":
-                    raise ValueError("Folder privacy settings are available on macOS.")
-                try:
-                    subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"],
-                                   check=True, timeout=10, capture_output=True)
-                except (OSError, subprocess.SubprocessError) as exc:
-                    raise ValueError("Open Privacy & Security in System Settings, then choose Files & Folders.") from exc
-                result = None
+                result = open_folder_settings()
             else:
-                result = s.engine.action(data)
+                result = self.server.engine.action(data)
             self.output(200, json.dumps({"ok": True, **(result or {})}).encode())
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             self.output(400, json.dumps({"error": str(exc)}).encode())
@@ -213,7 +279,7 @@ def write_private(path, text):
     os.replace(temporary, path)
 
 
-def main():
+def arguments():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--port", type=int, default=0)
@@ -224,7 +290,76 @@ def main():
     parser.add_argument("--sync-port", type=int,
                         help="Accept paired instances on this port (mutual TLS). Off unless set.")
     parser.add_argument("--sync-bind", default="0.0.0.0", help="Listen address for --sync-port.")
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def announce(server, launch_file):
+    # With a link file, keep the one-time link out of service logs.
+    if launch_file:
+        write_private(launch_file, server.launch_url + "\n")
+        with STDOUT:
+            print(f"Dashboard link written to {launch_file}", flush=True)
+    else:
+        with STDOUT:
+            print(server.launch_url, flush=True)
+
+
+def announce_new_links(server, launch_file):
+    """SIGUSR1 replaces the one-time link, for example to open the dashboard in another browser."""
+    def new_link(*_):
+        server.ticket = secrets.token_urlsafe(32)
+        server.launch_url = server.origin + "/launch/" + server.ticket
+        announce(server, launch_file)
+
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, new_link)
+
+
+def post_to_host(item):
+    with STDOUT:  # One whole line at a time, never interleaved with a launch link.
+        sys.stdout.write("notify " + json.dumps(item) + "\n")
+        sys.stdout.flush()
+
+
+def acknowledge_host():
+    host = os.environ.get("MEMYSELFAI_HOST_PID", "")
+    if host.isdigit():
+        try:
+            os.kill(int(host), signal.SIGUSR1)
+        except OSError:
+            pass
+
+
+def hand_off_before_absence(engine, server):
+    """Planned absence: hand work to a paired instance before sleep (SIGUSR2 from the desktop host)
+    or before stopping (SIGTERM from quitting, systemctl stop or docker stop)."""
+    absence = threading.Lock()
+
+    def prepare(reason, then):
+        if not absence.acquire(blocking=False):
+            return  # already preparing; repeated signals do not cut the handoff short
+        def run():
+            try:
+                engine.prepare_absence(reason)
+            except Exception as exc:
+                engine.db.log("Absence", f"Handoff before {reason} failed: {exc}")
+            finally:
+                absence.release()
+                then()
+        threading.Thread(target=run, daemon=True, name="absence").start()
+
+    def stop():
+        # Running agents are stopped rather than awaited; their tasks resume on the next start.
+        worker.stop_all()
+        server.shutdown()
+
+    signal.signal(signal.SIGTERM, lambda *_: prepare("stopping", stop))
+    if hasattr(signal, "SIGUSR2"):
+        signal.signal(signal.SIGUSR2, lambda *_: prepare("sleeping", acknowledge_host))
+
+
+def main():
+    args = arguments()
     os.umask(0o077)
     args.data.mkdir(parents=True, exist_ok=True)
     source = connectors.configure_secrets(args.data)
@@ -244,59 +379,12 @@ def main():
             port = engine.instances.listen(args.sync_bind, args.sync_port, capacity=engine.capacity)
             print(f"Sync listener on {args.sync_bind}:{port}, fingerprint {engine.instances.fingerprint}",
                   file=sys.stderr, flush=True)
-
-        def announce():
-            # With a link file, keep the one-time link out of service logs.
-            if args.launch_file:
-                write_private(args.launch_file, server.launch_url + "\n")
-                print(f"Dashboard link written to {args.launch_file}", flush=True)
-            else:
-                print(server.launch_url, flush=True)
-
-        announce()
-
-        def new_link(*_):
-            # SIGUSR1 replaces the one-time link, for example to open the dashboard in another browser.
-            server.ticket = secrets.token_urlsafe(32)
-            server.launch_url = server.origin + "/launch/" + server.ticket
-            announce()
-
-        if hasattr(signal, "SIGUSR1"):
-            signal.signal(signal.SIGUSR1, new_link)
-
-        # Planned absence: hand work to a paired instance before sleep (SIGUSR2 from the desktop host)
-        # or before stopping (SIGTERM from quitting, systemctl stop or docker stop).
-        absence = threading.Lock()
-
-        def prepare(reason, then):
-            if not absence.acquire(blocking=False):
-                return  # already preparing; repeated signals do not cut the handoff short
-            def run():
-                try:
-                    engine.prepare_absence(reason)
-                except Exception as exc:
-                    engine.db.log("Absence", f"Handoff before {reason} failed: {exc}")
-                finally:
-                    absence.release()
-                    then()
-            threading.Thread(target=run, daemon=True, name="absence").start()
-
-        def host_ack():
-            host = os.environ.get("MEMYSELFAI_HOST_PID", "")
-            if host.isdigit():
-                try:
-                    os.kill(int(host), signal.SIGUSR1)
-                except OSError:
-                    pass
-
-        def stop():
-            # Running agents are stopped rather than awaited; their tasks resume on the next start.
-            worker.stop_all()
-            server.shutdown()
-
-        signal.signal(signal.SIGTERM, lambda *_: prepare("stopping", stop))
-        if hasattr(signal, "SIGUSR2"):
-            signal.signal(signal.SIGUSR2, lambda *_: prepare("sleeping", host_ack))
+        announce(server, args.launch_file)
+        if os.environ.get("MEMYSELFAI_HOST_PID", "").isdigit():
+            # After the launch link, the desktop host reads these lines and posts each one. See dashboard.md#notifications.
+            engine.notifier.sink = post_to_host
+        announce_new_links(server, args.launch_file)
+        hand_off_before_absence(engine, server)
         try:
             server.serve_forever()
         finally:
