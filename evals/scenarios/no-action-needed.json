@@ -1,0 +1,50 @@
+{
+  "title": "Keep an announcement out of the user's work",
+  "stories": [
+    "US-02",
+    "US-50"
+  ],
+  "about": "news",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "news",
+          "user": "U1",
+          "minutes_ago": 30,
+          "text": "FYI for all: the coffee machine on floor 2 works again. No action is necessary."
+        }
+      ]
+    }
+  },
+  "approve": [],
+  "destinations": [],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": false,
+        "title": "Coffee machine works",
+        "reason": "The message says that no action is necessary.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Global"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The message does not become work",
+      "status": [
+        "skipped"
+      ]
+    },
+    {
+      "name": "Nothing is written",
+      "writes": []
+    }
+  ]
+}

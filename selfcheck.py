@@ -10,21 +10,23 @@ import traceback
 import unittest
 
 import bugflow
+from prompts import guidance
 import connectors
 
 
 REPOSITORY = "Dodecahedr0x/me-myself-ai"
 PROJECT = "MeMyselfAI"
 FIXTURES = ("test_http", "test_bug_integration")
+
+
 TIMEOUT = 120
 HARNESS_ERROR = "The installed workflow checks could not run. Rebuild the app and retry."
 
 
 def run(fixtures=FIXTURES, timeout=TIMEOUT):
-    """Run the fixture modules in a clean child process.
+    """The count, the passed count, the failures and the skipped checks of the fixture modules.
 
-    Returns {count, passed, failures, skipped}. Raises RuntimeError, a retryable run error, when the
-    harness is unavailable, exits abnormally, prints unreadable output or does not finish in time.
+    They run in a clean child process. A RuntimeError means that the run itself failed, and a retry is safe.
     """
     with tempfile.TemporaryDirectory(prefix="memyselfai-check-") as home:
         try:
@@ -35,21 +37,23 @@ def run(fixtures=FIXTURES, timeout=TIMEOUT):
                 capture_output=True,
                 timeout=timeout,
             )
+            process.check_returncode()
+            return json.loads(process.stdout)
         except subprocess.TimeoutExpired:
             raise RuntimeError(
-                f"The installed workflow checks did not finish within {timeout} seconds. Retry the run."
-            ) from None
-        except OSError:
+                f"The installed workflow checks did not finish within {timeout} seconds. Retry the run.") from None
+        except (OSError, ValueError, subprocess.CalledProcessError):
             raise RuntimeError(HARNESS_ERROR) from None
-        if process.returncode:
-            raise RuntimeError(HARNESS_ERROR)
-        try:
-            checks = json.loads(process.stdout)
-        except ValueError:
-            raise RuntimeError(HARNESS_ERROR) from None
-        if not isinstance(checks, dict) or not isinstance(checks.get("failures"), list):
-            raise RuntimeError(HARNESS_ERROR)
-        return checks
+
+
+def _summary(checks):
+    """The counts, then each skipped check with its reason. A skip is never a finding."""
+    skipped = checks["skipped"]
+    lines = [f"{checks['count']} checks ran: {checks['passed']} passed, {len(skipped)} skipped, "
+             f"{len(checks['failures'])} failed."]
+    if skipped:
+        lines.append("Skipped:")
+    return "\n".join(lines + [f"- {entry['test']}: {entry['reason']}" for entry in skipped])
 
 
 def record_results(engine, task, checks):
@@ -68,94 +72,109 @@ def record_results(engine, task, checks):
             )
         if case["id"] not in findings:
             findings.append(case["id"])
-    # Skips are reported with their reasons but never become bug findings.
-    skipped = checks.get("skipped", [])
-    failed = len(checks["failures"])
-    passed = checks.get("passed", max(0, checks["count"] - failed - len(skipped)))
-    lines = [f"{checks['count']} checks ran: {passed} passed, {len(skipped)} skipped, {failed} failed."]
-    if skipped:
-        lines.append("Skipped:")
-        lines.extend(f"- {entry['test']}: {entry['reason']}" for entry in skipped)
-    return dict(status="done", findings=findings, result="\n".join(lines))
+    return dict(status="done", findings=findings, result=_summary(checks))
 
 
-def prepare_finding(engine, task):
+def _github_source(engine, task):
     sources = [c for c in engine.db.rows("connections")
                if c["kind"] == "github" and not c.get("unavailable")
                and c["config"].get("repository", "").casefold() == REPOSITORY.casefold()
                and (not task.get("github") or c["id"] == task["github"])]
     if len(sources) != 1:
         raise ValueError(f"Connect one GitHub account for {REPOSITORY}, then retry this finding.")
-    github = sources[0]
-    milestones = task.get("milestones", {})
-    if engine.rule(task["project"], "bug") == "user" and not task["feedback"]:
-        return engine.decision(task, "How should I handle this app finding?")
-    if not milestones.get("issue"):
-        body = task["body"]
-        if task["feedback"]:
-            response = engine.infer("task", {
-                "instruction": "Revise the proposed issue body using the maintainer's feedback. Return the exact body as a draft.",
-                "task": {"title": task["title"], "body": body, "feedback": task["feedback"]},
-            }, task["project"], task["id"])
-            if response["outcome"] == "question":
-                return engine.decision(task, response["text"])
-            if response["outcome"] != "draft":
-                raise ValueError("The agent did not return a revised issue body. Retry preparation.")
-            body = response["text"]
-        change = bugflow.prepare(dict(task, body=body), None, github, connectors.github_request, connectors.github_identity)
-        return dict(change, github=github["id"], question="", new_feedback="")
-    if not milestones.get("pr"):
-        paths = engine.repository_candidates(task, github)
-        if task.get("repository"):
-            paths = [p for p in paths if p == task["repository"]]
-        if len(paths) != 1:
-            raise ValueError(f"Link one checkout of {REPOSITORY} under Projects → {task['project']}, then retry.")
-        return engine.prepare(dict(task, repository=paths[0], github=github["id"]))
+    return sources[0]
 
+
+def _ask_agent(engine, task, payload, failure):
+    """The agent's draft text and no decision, or no text and the decision for the question it asked."""
+    response = engine.infer("task", payload, task["project"], task["id"])
+    if response["outcome"] == "question":
+        return None, engine.decision(task, response["text"])
+    if response["outcome"] != "draft":
+        raise ValueError(failure)
+    return response["text"], None
+
+
+def _prepare_issue(engine, task, github):
+    body = task["body"]
+    if task["feedback"]:
+        body, decision = _ask_agent(engine, task, {
+            "instruction": guidance.REVISE_ISSUE,
+            "task": {"title": task["title"], "body": body, "feedback": task["feedback"]},
+        }, "The agent did not return a revised issue body. Retry preparation.")
+        if body is None:
+            return decision
+    change = bugflow.prepare(dict(task, body=body), None, github, connectors.github_request, connectors.github_identity)
+    return dict(change, github=github["id"], question="", new_feedback="")
+
+
+def _prepare_fix(engine, task, github):
+    paths = engine.repository_candidates(task, github)
+    if task.get("repository"):
+        paths = [p for p in paths if p == task["repository"]]
+    if len(paths) != 1:
+        raise ValueError(f"Link one checkout of {REPOSITORY} under Projects → {task['project']}, then retry.")
+    return engine.prepare(dict(task, repository=paths[0], github=github["id"]))
+
+
+def _prepare_review(engine, task, github):
+    """The next publishing step while one remains, else a review comment for the published pull request."""
     change = bugflow.prepare(task, None, github, connectors.github_request, connectors.github_identity)
     if change:
         return change
     patch, base = bugflow.review_patch(task, github, connectors.github_request)
-    response = engine.infer("task", {
-        "instruction": "Review the pull request patch against the reported behavior. Return a draft comment with concrete findings and testing gaps, or state that you found none. Cite files. Never claim tests ran without evidence.",
+    text, decision = _ask_agent(engine, task, {
+        "instruction": guidance.REVIEW_PATCH,
         "task": {"title": task["title"], "body": task["body"], "feedback": task["feedback"]},
         "files_changed": patch,
-    }, task["project"], task["id"])
-    if response["outcome"] == "question":
-        return engine.decision(task, response["text"])
-    if response["outcome"] != "draft":
-        raise ValueError("The reviewer did not return a review comment. Retry preparation.")
-    payload = dict(event="COMMENT", commit_id=milestones["revision"], body=response["text"])
-    change = bugflow.action("submit PR review", connectors.github_identity(github),
-                            milestones["url"], payload, response["text"])
+    }, "The reviewer did not return a review comment. Retry preparation.")
+    if text is None:
+        return decision
+    milestones = task["milestones"]
+    payload = dict(event="COMMENT", commit_id=milestones["revision"], body=text)
+    change = bugflow.action("submit PR review", connectors.github_identity(github), milestones["url"], payload, text)
     return dict(change, review_base=base, complete_after_send=True, question="", new_feedback="")
 
 
-class _Result(unittest.TestResult):
-    """Keeps the exception line of each error and failure.
+def prepare_finding(engine, task):
+    github = _github_source(engine, task)
+    milestones = task.get("milestones", {})
+    if engine.rule(task["project"], "bug") == "user" and not task["feedback"]:
+        return engine.decision(task, "How should I handle this app finding?")
+    if not milestones.get("issue"):
+        return _prepare_issue(engine, task, github)
+    if not milestones.get("pr"):
+        return _prepare_fix(engine, task, github)
+    return _prepare_review(engine, task, github)
 
-    The last traceback line is not always the exception: assertEqual on strings ends with a diff.
-    """
+
+class _Result(unittest.TestResult):
+    """Keeps the exception line of each failure: the last line of a traceback can be a part of a diff."""
 
     def __init__(self):
         super().__init__()
         self.diagnostics = {}
 
-    def _note(self, test, err):
-        try:
-            text = "".join(traceback.format_exception_only(err[0], err[1])).strip()
-        except Exception:
-            text = ""
-        if text:
-            self.diagnostics.setdefault(test.id(), text)
-
     def addError(self, test, err):
         super().addError(test, err)
-        self._note(test, err)
+        self.diagnostics[test.id()] = "".join(traceback.format_exception_only(err[0], err[1])).strip()
 
     def addFailure(self, test, err):
         super().addFailure(test, err)
-        self._note(test, err)
+        self.diagnostics[test.id()] = "".join(traceback.format_exception_only(err[0], err[1])).strip()
+
+
+def report(result, home):
+    """What the child process prints. Texts do not show the temporary folder."""
+    def clean(text):
+        return text.replace(home, "<temporary folder>")[:1200]
+
+    failures = [{"test": case.id(), "diagnostic": clean(result.diagnostics.get(case.id())
+                                                       or detail.strip().splitlines()[-1])}
+                for case, detail in result.errors + result.failures]
+    skipped = [{"test": case.id(), "reason": clean(str(reason))} for case, reason in result.skipped]
+    return {"count": result.testsRun, "passed": max(0, result.testsRun - len(failures) - len(skipped)),
+            "failures": failures, "skipped": skipped}
 
 
 if __name__ == "__main__":
@@ -168,17 +187,5 @@ if __name__ == "__main__":
     result = _Result()
     suite.run(result)
     if not result.testsRun:
-        # Nothing loaded: the harness is unusable, which the parent reports as a retryable error.
         sys.exit(1)
-    home = os.environ["HOME"]
-
-    def scrub(text):
-        return text.replace(home, "<temporary folder>")
-
-    failures = []
-    for case, detail in result.errors + result.failures:
-        diagnostic = result.diagnostics.get(case.id()) or detail.strip().splitlines()[-1]
-        failures.append({"test": case.id(), "diagnostic": scrub(diagnostic)[:1200]})
-    skipped = [{"test": case.id(), "reason": scrub(str(reason))[:1200]} for case, reason in result.skipped]
-    passed = max(0, result.testsRun - len(failures) - len(skipped))
-    print(json.dumps({"count": result.testsRun, "passed": passed, "failures": failures, "skipped": skipped}))
+    print(json.dumps(report(result, os.environ["HOME"])))

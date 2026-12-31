@@ -41,6 +41,12 @@ class WorkScope:
         if not self.active:
             return
         projects = db.rows("projects")
+        self._include_descendants(projects)
+        self._include_checkouts(projects)
+        self.references = self._reference_pattern()
+
+    def _include_descendants(self, projects):
+        """Ignoring a project ignores every project below it."""
         parents = {p["name"]: p.get("parent") for p in projects}
         for name in parents:
             current = name
@@ -48,18 +54,27 @@ class WorkScope:
                 current = parents.get(current)
             if current:
                 self.projects.add(name)
+
+    def _include_checkouts(self, projects):
+        """Extend the ignored paths and slugs to every registered checkout of the same repositories."""
+        ignored = [p for p in projects if p["name"] in self.projects]
         registered = {Path(path) for p in projects for path in p["repos"]}
-        self.paths.update(Path(path) for p in projects if p["name"] in self.projects for path in p["repos"])
+        self.paths.update(Path(path) for p in ignored for path in p["repos"])
         origins = {p: bugflow.checkout_repository(str(p)) for p in registered | self.paths}
         self.slugs.update(origins[p] for p in self.paths if origins[p])
         # Folders registered on another instance do not exist here. Their recorded origins still identify them.
-        self.slugs.update(info["origin"].split("/", 1)[1] for p in projects if p["name"] in self.projects
+        self.slugs.update(info["origin"].split("/", 1)[1] for p in ignored
                           for info in (p.get("origins") or {}).values()
                           if info.get("origin", "").startswith("github.com/"))
         self.paths.update(p for p in registered if origins[p] in self.slugs)
+
+    def _reference_pattern(self):
+        """Matches a mention of an ignored repository or path in text; None when there is nothing to look for."""
         identities = self.slugs | {str(p) for p in self.paths}
-        self.references = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, identities)) +
-                                     r")(?:\.git)?(?=$|[^\w.-]|\.(?:\s|$))", re.I) if identities else None
+        if not identities:
+            return None
+        return re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, identities)) +
+                          r")(?:\.git)?(?=$|[^\w.-]|\.(?:\s|$))", re.I)
 
     def path(self, value):
         if not value or not self.paths:
@@ -78,33 +93,32 @@ class WorkScope:
             return False
         raw = row.get("raw", row)
         repo = raw.get("context", {}).get("repository") or row.get("repository") or ""
-        if row.get("source") == "File" and row.get("folder") and self.path(Path(row["folder"]) / row["title"]):
-            return True
-        if (row.get("project") in self.projects or repo.casefold() in self.slugs or self.path(repo)
+        return (self._in_ignored_folder(row) or self._in_ignored_repository(row, repo)
+                or bool(check_text and not repo and self._mentions_ignored(raw))
+                or any(self.connection(self.db.get("connections", row[k]))
+                       for k in ("connection", "github") if row.get(k)))
+
+    def _in_ignored_folder(self, row):
+        return bool(row.get("source") == "File" and row.get("folder")
+                    and self.path(Path(row["folder"]) / row["title"]))
+
+    def _in_ignored_repository(self, row, repo):
+        return (row.get("project") in self.projects or repo.casefold() in self.slugs or self.path(repo)
                 or (row.get("github_repository") or "").casefold() in self.slugs
-                or self.path(row.get("folder")) or row.get("milestones", {}).get("repository", "").casefold() in self.slugs):
-            return True
-        if check_text and not repo and self.references and any(
-            self.references.search(raw.get(k) or "") for k in ("title", "body", "url", "destination", "detail")
-        ):
-            return True
-        return any(self.connection(self.db.get("connections", row[k])) for k in ("connection", "github") if row.get(k))
+                or self.path(row.get("folder"))
+                or row.get("milestones", {}).get("repository", "").casefold() in self.slugs)
+
+    def _mentions_ignored(self, raw):
+        return bool(self.references) and any(
+            self.references.search(raw.get(k) or "") for k in ("title", "body", "url", "destination", "detail"))
 
     def task(self, task):
+        """Whether a task, or any task it was made from, works on something ignored."""
         if not self.active:
             return False
         seen = set()
         while task:
-            if (task.get("special") in {"app_finding", "self_check"}
-                    and selfcheck.REPOSITORY.casefold() in self.slugs):
-                return True
-            event = self.db.get("events", task["event"]) if task.get("event") else None
-            source_repo = event and event["raw"].get("context", {}).get("repository")
-            if self.matches(task, check_text=not source_repo) or self.matches(event):
-                return True
-            if any(self.matches(row) for row in task.get("evidence", [])):
-                return True
-            if task.get("worktree") and not task.get("repository") and self.checkout(task["worktree"]):
+            if self._task_itself(task):
                 return True
             parent = task.get("parent")
             if not parent or parent in seen:
@@ -112,3 +126,14 @@ class WorkScope:
             seen.add(parent)
             task = self.db.get("tasks", parent)
         return False
+
+    def _task_itself(self, task):
+        if task.get("special") in {"app_finding", "self_check"} and selfcheck.REPOSITORY.casefold() in self.slugs:
+            return True
+        event = self.db.get("events", task["event"]) if task.get("event") else None
+        source_repo = event and event["raw"].get("context", {}).get("repository")
+        if self.matches(task, check_text=not source_repo) or self.matches(event):
+            return True
+        if any(self.matches(row) for row in task.get("evidence", [])):
+            return True
+        return bool(task.get("worktree") and not task.get("repository") and self.checkout(task["worktree"]))

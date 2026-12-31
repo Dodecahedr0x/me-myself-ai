@@ -15,20 +15,44 @@ _TOKEN_ARGS = ["auth", "token", "--hostname", "github.com"]
 _RECOVERY = "Try again or use manual setup with a GitHub personal access token."
 
 
-def _run(command, env, cancel, deadline, progress=None):
-    if cancel.is_set():
-        raise RuntimeError("GitHub sign-in was cancelled.")
+def _start(command, env, prompts):
     try:
-        proc = subprocess.Popen(
+        return subprocess.Popen(
             command,
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE if progress else subprocess.DEVNULL,
+            stderr=subprocess.PIPE if prompts else subprocess.DEVNULL,
             start_new_session=True,
         )
     except OSError:
         raise RuntimeError("Could not start GitHub CLI. " + _RECOVERY) from None
+
+
+def _stop(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.communicate()
+
+
+def _show_code(prompts, progress):
+    """Pass on the one-time code once GitHub CLI has printed it. Returns whether it has."""
+    code = _DEVICE_CODE.search(prompts)
+    if code:
+        progress(
+            url=DEVICE_URL,
+            code=code[1].decode("ascii"),
+            message="Enter this one-time code on GitHub to finish signing in.",
+        )
+    return bool(code)
+
+
+def _run(command, env, cancel, deadline, progress=None):
+    if cancel.is_set():
+        raise RuntimeError("GitHub sign-in was cancelled.")
+    proc = _start(command, env, prompts=progress)
     try:
         shown = False
         while True:
@@ -43,23 +67,12 @@ def _run(command, env, cancel, deadline, progress=None):
             if time.monotonic() >= deadline:
                 raise RuntimeError("GitHub sign-in timed out. " + _RECOVERY)
             if progress and prompts and not shown:
-                code = _DEVICE_CODE.search(prompts)
-                if code:
-                    progress(
-                        url=DEVICE_URL,
-                        code=code[1].decode("ascii"),
-                        message="Enter this one-time code on GitHub to finish signing in.",
-                    )
-                    shown = True
+                shown = _show_code(prompts, progress)
             if finished:
                 return proc.returncode, output.decode("utf-8", errors="replace").strip()
     finally:
         if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
+            _stop(proc)
 
 
 def _cli():

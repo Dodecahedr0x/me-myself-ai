@@ -1,11 +1,14 @@
 """Transactional local storage for the desktop service."""
 
+import collections
 import contextlib
 import json
+import shutil
 import sqlite3
 import threading
 import time
 import uuid
+import zlib
 from pathlib import Path
 
 
@@ -18,6 +21,8 @@ class Store:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = threading.RLock()
+        # Counts writes per bucket, so readers can tell that nothing changed. See `revision`.
+        self.writes = collections.Counter()
         # Set by sync.Sync: journals writes to synced data once the instance has a peer.
         self.observer = None
         self.conn = sqlite3.connect(
@@ -29,6 +34,13 @@ class Store:
         )
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY, at REAL, kind TEXT, project TEXT, task TEXT, detail TEXT)"
+        )
+        self.conn.execute("CREATE TABLE IF NOT EXISTS prompts (id TEXT PRIMARY KEY, task TEXT, at REAL, data BLOB)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS prompts_task ON prompts(task, at)")
+
+        # Every ownership check looks up an item's handoffs. See docs/specs/performance.md.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS handoffs_item ON records(json_extract(data,'$.item')) WHERE bucket='handoffs'"
         )
 
         with self.atomic():
@@ -49,7 +61,26 @@ class Store:
             except BaseException:
                 if outer:
                     self.conn.rollback()
+                    self.writes[""] += 1  # whatever was read inside the transaction is void
                 raise
+
+    def revision(self, bucket):
+        """Changes whenever a row in the bucket may have changed."""
+        return self.writes[""], self.writes[bucket]
+
+    def shrink(self, least=20_000_000):
+        """Give freed space back to the disk once it is a quarter of the file. Everything waits meanwhile.
+        Returns the bytes given back. See docs/specs/performance.md#storage-cleanup."""
+        with self.lock:
+            pages, free, size = (self.conn.execute("PRAGMA " + name).fetchone()[0]
+                                 for name in ("page_count", "freelist_count", "page_size"))
+            # VACUUM writes a full copy to the log and then to the file.
+            if self.conn.in_transaction or free * size < least or free * 4 < pages \
+                    or shutil.disk_usage(self.root).free < 3 * (pages - free) * size:
+                return 0
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            return (pages - self.conn.execute("PRAGMA page_count").fetchone()[0]) * size
 
     def get(self, bucket, key):
         with self.lock:
@@ -69,6 +100,7 @@ class Store:
 
     def put(self, bucket, row):
         with self.atomic():
+            self.writes[bucket] += 1
             old = self.get(bucket, row["id"]) if self.observer else None
             self.conn.execute(
                 "INSERT INTO records VALUES (?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET data=excluded.data",
@@ -79,6 +111,7 @@ class Store:
 
     def delete(self, bucket, key):
         with self.atomic():
+            self.writes[bucket] += 1
             old = self.get(bucket, key) if self.observer else None
             self.conn.execute("DELETE FROM records WHERE bucket=? AND id=?", (bucket, key))
             if self.observer and old is not None:
@@ -93,6 +126,25 @@ class Store:
             )
             if self.observer:
                 self.observer.record_activity(row)
+
+    # What each agent was told, for the ticket log. See docs/specs/ticket-board.md#saved-instructions.
+    # Kept on this instance only: never journalled for sync, and pruned as new ones arrive.
+    PROMPTS_PER_TASK = 20
+    PROMPT_DAYS = 30
+
+    def save_prompt(self, ident, task, text):
+        now = time.time()
+        with self.atomic():
+            self.conn.execute("INSERT OR REPLACE INTO prompts VALUES (?,?,?,?)", (ident, task, now, zlib.compress(text)))
+            self.conn.execute("DELETE FROM prompts WHERE at<?", (now - self.PROMPT_DAYS * 86400,))
+            self.conn.execute(
+                "DELETE FROM prompts WHERE task=? AND id NOT IN (SELECT id FROM prompts WHERE task=? ORDER BY at DESC LIMIT ?)",
+                (task, task, self.PROMPTS_PER_TASK))
+
+    def prompt(self, ident):
+        with self.lock:
+            row = self.conn.execute("SELECT data FROM prompts WHERE id=?", (ident,)).fetchone()
+        return zlib.decompress(row[0]).decode() if row else None
 
     def dashboard_tasks(self, task_id=None):
         """Attach the original source independently of the current delivery target."""
@@ -115,7 +167,7 @@ class Store:
             tasks = []
             for data, kind, service, account, repository, channel, label, workspace in rows:
                 task = json.loads(data)
-                if kind or service or account or repository or channel:
+                if any((kind, service, account, repository, channel)):
                     task["origin"] = dict(
                         source=service or kind,
                         account=account,
@@ -159,10 +211,8 @@ class Store:
 
         return source
 
-    def activity_page(self, query="", connection="", projects=None, task="", before=None, limit=200, parents=None):
-        """Newest events first, filtered like the Activity view; `more` says whether older matches exist."""
-        parents = parents or {}
-        term = (query or "").strip().lower()
+    @staticmethod
+    def _activity_query(task, before, projects):
         where, args = [], []
         if task:
             where.append("task=?")
@@ -171,24 +221,33 @@ class Store:
             where.append("seq<?")
             args.append(int(before))
         if projects is not None:
-            if not projects:
-                return dict(events=[], more=False)
             where.append("coalesce(project,'') IN (%s)" % ",".join("?" * len(projects)))
             args.extend(str(p) for p in projects)
         sql = "SELECT seq,at,kind,project,task,detail,connection FROM activity"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY seq DESC"
+        return sql + " ORDER BY seq DESC", args
+
+    def activity_page(self, query="", connection="", projects=None, task="", before=None, limit=200, parents=None):
+        """Newest events first, filtered like the Activity view; `more` says whether older matches exist."""
+        if projects is not None and not projects:
+            return dict(events=[], more=False)
+        parents = parents or {}
+        term = (query or "").strip().lower()
+
+        def matches(event):
+            if connection and event["connection"] != connection:
+                return False
+            return not term or any(term in str(event[k] or "").lower() for k in ("kind", "detail", "project"))
+
         events = []
         with self.reader() as conn:
             source = self._sources(conn)
-            for row in conn.execute(sql, args):
+            for row in conn.execute(*self._activity_query(task, before, projects)):
                 event = dict(zip(self.ACTIVITY_COLUMNS, row))
                 found = source(event["connection"], event["task"])
                 event["connection"] = parents.get(found, found)
-                if connection and event["connection"] != connection:
-                    continue
-                if term and not any(term in str(event[k] or "").lower() for k in ("kind", "detail", "project")):
+                if not matches(event):
                     continue
                 if len(events) == limit:
                     return dict(events=events, more=True, **self._discovery(conn, task))
@@ -203,30 +262,6 @@ class Store:
             "SELECT detail FROM activity WHERE task=? AND kind='Discovery' ORDER BY seq LIMIT 1", (str(task),)
         ).fetchone()
         return dict(discovery=row[0] if row else None)
-
-    def activity_report(self, since, parents=None):
-        """Event counts per 15-minute slot and tallies by connection, project and kind since `since`."""
-        parents = parents or {}
-        slot = 900
-        with self.reader() as conn:
-            counts = {
-                int(n): c
-                for n, c in conn.execute(
-                    "SELECT CAST((at-?)/? AS INTEGER),count(*) FROM activity WHERE at>=? GROUP BY 1",
-                    (since, slot, since),
-                )
-            }
-            source = self._sources(conn)
-            by = dict(connection={}, project={}, kind={})
-            for task, connection, kind, project, n in conn.execute(
-                "SELECT task,connection,kind,project,count(*) FROM activity WHERE at>=? GROUP BY 1,2,3,4", (since,)
-            ):
-                found = source(connection, task)
-                for key, value in (("connection", parents.get(found, found)), ("project", project), ("kind", kind)):
-                    if key == "project" and not value:
-                        continue
-                    by[key][value or ""] = by[key].get(value or "", 0) + n
-        return dict(since=since, slot=slot, counts=counts, total=sum(counts.values()), **{"by_" + k: v for k, v in by.items()})
 
     def activity_meta(self, parents=None):
         """Latest event per task, projects and connections in the log, read incrementally."""
@@ -253,9 +288,8 @@ class Store:
 
     def history(self):
         with self.lock:
-            cols = ("id", "at", "kind", "project", "task", "detail", "connection")
             return [
-                dict(zip(cols, row))
+                dict(zip(self.ACTIVITY_COLUMNS, row))
                 for row in self.conn.execute(
                     """SELECT a.seq,a.at,a.kind,a.project,a.task,a.detail,
                               coalesce(nullif(a.connection,''),json_extract(e.data,'$.connection'),json_extract(t.data,'$.source_connection'),'')

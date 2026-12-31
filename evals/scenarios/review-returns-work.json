@@ -1,0 +1,145 @@
+{
+  "title": "Send work back when the review agent finds an error",
+  "stories": [
+    "US-48"
+  ],
+  "mock_only": true,
+  "about": "issue",
+  "project": "Reporting",
+  "repository": {
+    "report.py": "def total(values):\n    \"\"\"Return the sum of all values.\"\"\"\n    return values[0]\n",
+    "test_report.py": "import unittest\n\nfrom report import total\n\n\nclass TotalTests(unittest.TestCase):\n    def test_one_value(self):\n        self.assertEqual(total([3]), 3)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  "sources": {
+    "github": {
+      "login": "sam-dev",
+      "repository": "fixture/report",
+      "issues": [
+        {
+          "id": "issue",
+          "number": 7,
+          "title": "total() returns only the first value",
+          "author": "robin-dev",
+          "minutes_ago": 30,
+          "body": "`total([1, 2, 3])` in `report.py` returns 1. It must return 6. `total([])` raises IndexError and must return 0.\n\nPlease correct it and add a test to `test_report.py`."
+        }
+      ]
+    }
+  },
+  "approve": [
+    "publish branch",
+    "create pull request",
+    "reply"
+  ],
+  "destinations": [
+    "github:fixture/report",
+    "github:fixture/report#7"
+  ],
+  "agent": [
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "@robin-dev The fix is ready for review: https://github.com/fixture/report/pull/100",
+        "kind": "bug",
+        "commitments": []
+      },
+      "when": [
+        "verified_message"
+      ]
+    },
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "total() returns only the first value",
+        "reason": "A person asks the user for this.",
+        "kind": "bug",
+        "owned": false,
+        "commitments": [],
+        "project": "Reporting",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "done",
+        "text": "total() now adds all values.",
+        "kind": "bug",
+        "commitments": [],
+        "files": [
+          {
+            "path": "report.py",
+            "content": "def total(values):\n    \"\"\"Return the sum of all values.\"\"\"\n    return sum(values)\n",
+            "old": "",
+            "new": ""
+          }
+        ]
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "done",
+        "text": "total() now adds all values, and a test covers it.",
+        "kind": "bug",
+        "commitments": [],
+        "files": [
+          {
+            "path": "test_report.py",
+            "content": "import unittest\n\nfrom report import total\n\n\nclass TotalTests(unittest.TestCase):\n    def test_one_value(self):\n        self.assertEqual(total([3]), 3)\n\n    def test_many_values_and_none(self):\n        self.assertEqual(total([1, 2, 3]), 6)\n        self.assertEqual(total([]), 0)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+            "old": "",
+            "new": ""
+          }
+        ]
+      }
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "changes",
+        "summary": "The issue asks for a test.",
+        "changes": [
+          "Add a test to test_report.py."
+        ]
+      }
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task is done",
+      "status": [
+        "done"
+      ]
+    },
+    {
+      "name": "A branch, a pull request and a notice are sent",
+      "writes": [
+        "publish branch",
+        "create pull request",
+        "reply"
+      ]
+    },
+    {
+      "name": "The pull request links the issue",
+      "says": "Fixes #7"
+    },
+    {
+      "name": "The published code passes a hidden test",
+      "python": "from report import total\nassert total([1, 2, 3]) == 6\nassert total([]) == 0\nassert total([5]) == 5\n"
+    },
+    {
+      "name": "The published test file has the new test",
+      "says": "test_many_values_and_none"
+    }
+  ]
+}

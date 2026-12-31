@@ -67,6 +67,19 @@ class DesktopHTTPTests(TestCase):
         req.do_GET()
         self.assertEqual(req.output.call_args.args[0], 404)
 
+    def test_saved_instructions_need_a_session_and_say_when_they_are_elsewhere(self):
+        outside = self.request("/api/prompt?id=a")
+        outside.do_GET()
+        self.assertEqual(outside.output.call_args.args[0], 403)
+        req = self.request("/api/prompt?id=a", Cookie="memyself_session=session")
+        req.server.engine.db.prompt.return_value = "Do it"
+        req.do_GET()
+        self.assertEqual(req.output.call_args.args, (200, b'{"text": "Do it"}'))
+        req.server.engine.db.prompt.return_value = None
+        req.do_GET()
+        self.assertEqual(req.output.call_args.args[0], 404)
+        self.assertIn(b"not on this instance", req.output.call_args.args[1])
+
     def test_valid_mutation_is_handled_once(self):
         body = b'{"op":"sync"}'
         req = self.request(

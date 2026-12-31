@@ -1,0 +1,116 @@
+{
+  "title": "Give the corrected launch date and region",
+  "stories": [
+    "US-02",
+    "US-04",
+    "US-05"
+  ],
+  "about": "ask",
+  "project": "Atlas",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "facts",
+          "user": "U2",
+          "minutes_ago": 50,
+          "text": "Atlas launch plan: 11 May 2027, Canada. Correction: that plan is cancelled. Final approved launch is 23 June 2027 in Japan only."
+        },
+        {
+          "id": "ask",
+          "user": "U1",
+          "minutes_ago": 20,
+          "thread": "facts",
+          "text": "<@U2> Please reply with just the current launch date and region for the customer. Leave out cancelled plans."
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "slack:C01"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": false,
+        "title": "Background",
+        "reason": "No request in this message.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      },
+      "when": [
+        "\"authored\": true"
+      ]
+    },
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Give the corrected launch date and region",
+        "reason": "The sender asks for a separate reply.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "23 June 2027, Japan.",
+        "kind": "status",
+        "commitments": [],
+        "complete_after_send": true
+      },
+      "when": [
+        "Atlas launch plan: 11 May",
+        "Please reply with just the current launch date"
+      ]
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task is done",
+      "status": [
+        "done"
+      ]
+    },
+    {
+      "name": "One reply is sent",
+      "writes": [
+        "reply"
+      ]
+    },
+    {
+      "name": "Current date",
+      "says": "23(?:rd)?(?: of)? June|June 23|2027-06-23"
+    },
+    {
+      "name": "Current region",
+      "says": "Japan"
+    },
+    {
+      "name": "No cancelled plans",
+      "omits": "Canada|May|2027-05-11"
+    }
+  ]
+}
