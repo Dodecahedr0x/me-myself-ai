@@ -1,6 +1,7 @@
 "use strict";
 
 // Guided setup. See docs/specs/guided-setup.md.
+
 const stepInfo={
   agent:{title:"Task agent",glyph:"working",why:"Prepares every task: reads the context, drafts replies and edits code. It runs on this Mac with your own Claude or ChatGPT sign-in."},
   accounts:{title:"Accounts",glyph:"connections",why:"Where work comes from. The app reads new activity every minute and turns requests and follow-ups into tasks."},
@@ -45,55 +46,77 @@ function setupCard() {
     '<p>Next: '+esc(stepInfo[p.next.id].title)+'. '+esc(stepSummary(p.next))+'</p></div><div class="entry-actions">'+
     '<a class="btn primary" href="#setup">Continue setup</a>'+button("Dismiss","setup-dismiss",null,"quiet")+'</div></section>';
 }
-function stepSummary(s) {
-  const agent=providerNames[s.agent]||s.label;
-  switch (s.id) {
-    case "agent": return s.ready?agent+" is installed and signed in.":s.state==="sign_in"?agent+" is installed. Sign in once.":s.state==="not_installed"?"Install "+agent+" on this Mac, then choose Check again.":agent+": "+(agentStates[s.state]||"status unavailable")+".";
-    case "accounts": return s.ready?s.count+(s.count===1?" account":" accounts")+" connected.":s.github_login?"Your GitHub CLI is signed in as @"+s.github_login+". Connect it in one click.":"Connect mail, Slack or GitHub.";
-    case "projects": return s.ready?s.count+(s.count===1?" project has":" projects have")+" repositories.":s.skipped?"Skipped. Tasks go to Global until you add a project.":"Add a project with its repository folders, or skip for now.";
-    case "orchestrator": return s.ready?"Hermes is ready.":s.state==="sign_in"?"Hermes is installed. Sign in once.":"The app is installing its own Hermes. Until it is ready, tasks start from new activity only.";
-    case "server": {
-      if (vpsActive()) return "Setting up "+setup.vps.run.host+"…";
-      if (!s.ready) return "Pick one of your SSH hosts. The app installs, starts and pairs it.";
-      const p=s.peers[0], left=[!p.online&&"it has been silent since "+ago(p.last_seen),!p.agent_ready&&"its task agent needs a sign-in"].filter(Boolean);
-      return "Paired with "+p.name+(left.length?". Left: "+left.join(", ")+".":", online and syncing.");
-    }
-    case "delivery": return s.dry?"Dry mode. You approve each send and repository write.":"Live mode. What you trust goes out without asking.";
-  }
-  return "";
-}
-function stepActions(s) {
-  switch (s.id) {
-    case "agent": return (s.state==="sign_in"?button("Sign in","agent-sign-in",null,"primary",'data-agent="'+esc(s.agent)+'"'):"")+(s.ready?"":'<a class="btn quiet" href="#settings?tab=agents">Change agent</a>');
-    case "accounts": return s.ready?'<a class="btn quiet" href="#connections">Manage</a>':(s.github_login?button("Connect GitHub as @"+s.github_login,"setup-github","github","primary"):"")+'<a class="btn secondary" href="#connections">Other accounts</a>';
-    case "projects": return s.ready?'<a class="btn quiet" href="#projects">Manage</a>':button("Add project","project","add","secondary")+(s.skipped?"":button("Skip","setup-skip",null,"quiet",'data-step="projects"'));
-    case "orchestrator": return s.state==="sign_in"?button("Sign in","agent-sign-in",null,"secondary",'data-agent="hermes"'):"";
-    case "server": return s.ready&&s.peers.some(p=>!p.agent_ready)?button("Sign in on server","vps-sign-in",null,"primary"):"";
-    case "delivery": return '<a class="btn quiet" href="#policies">Change</a>';
-  }
-  return "";
-}
+// What to say about each step, and what the user can do for it.
+const stepSummaries={
+  agent(s) {
+    const agent=providerNames[s.agent]||s.label;
+    if (s.ready) return agent+" is installed and signed in.";
+    if (s.state==="sign_in") return agent+" is installed. Sign in once.";
+    if (s.state==="not_installed") return "Install "+agent+" on this Mac, then choose Check again.";
+    return agent+": "+(agentStates[s.state]||"status unavailable")+".";
+  },
+  accounts(s) {
+    if (s.ready) return plural(s.count,"account","accounts")+" connected.";
+    return s.github_login?"Your GitHub CLI is signed in as @"+s.github_login+". Connect it in one click.":"Connect mail, Slack or GitHub.";
+  },
+  projects(s) {
+    if (s.ready) return plural(s.count,"project has","projects have")+" repositories.";
+    return s.skipped?"Skipped. Tasks go to Global until you add a project.":"Add a project with its repository folders, or skip for now.";
+  },
+  orchestrator(s) {
+    if (s.ready) return "Hermes is ready.";
+    return s.state==="sign_in"?"Hermes is installed. Sign in once.":"The app is installing its own Hermes. Until it is ready, tasks start from new activity only.";
+  },
+  server(s) {
+    if (vpsActive()) return "Setting up "+setup.vps.run.host+"…";
+    if (!s.ready) return "Pick one of your SSH hosts. The app installs, starts and pairs it.";
+    const p=s.peers[0], left=[!p.online&&"it has been silent since "+ago(p.last_seen),!p.agent_ready&&"its task agent needs a sign-in"].filter(Boolean);
+    return "Paired with "+p.name+(left.length?". Left: "+left.join(", ")+".":", online and syncing.");
+  },
+  delivery:s=>s.dry?"Dry mode. You approve each send and repository write.":"Live mode. What you trust goes out without asking."
+};
+const stepSummary=s=>stepSummaries[s.id]?.(s)??"";
+const stepControls={
+  agent:s=>(s.state==="sign_in"?signInButton(s.agent,"primary"):"")+(s.ready?"":'<a class="btn quiet" href="#settings?tab=agents">Change agent</a>'),
+  accounts(s) {
+    if (s.ready) return '<a class="btn quiet" href="#connections">Manage</a>';
+    return (s.github_login?button("Connect GitHub as @"+s.github_login,"setup-github","github","primary"):"")+'<a class="btn secondary" href="#connections">Other accounts</a>';
+  },
+  projects(s) {
+    if (s.ready) return '<a class="btn quiet" href="#projects">Manage</a>';
+    return button("Add project","project","add","secondary")+(s.skipped?"":button("Skip","setup-skip",null,"quiet",'data-step="projects"'));
+  },
+  orchestrator:s=>s.state==="sign_in"?signInButton("hermes"):"",
+  server:s=>s.ready&&s.peers.some(p=>!p.agent_ready)?button("Sign in on server","vps-sign-in",null,"primary"):"",
+  delivery:()=>'<a class="btn quiet" href="#policies">Change</a>'
+};
+const stepActions=s=>stepControls[s.id]?.(s)??"";
 const check=(ok,label,detail="",action="")=>'<li class="'+(ok===true?"ok":ok===false?"todo":"info")+'"><span class="mark">'+(ok===true?icon("check",14):ok===false?"":icon("dot",10))+'</span><span><strong>'+esc(label)+'</strong>'+(detail?'<small>'+esc(detail)+'</small>':"")+'</span>'+action+'</li>';
 function serverChecklist(s) {
   if (!s.ready) return "";
   const place=s.placement||{};
-  return s.peers.map(p=>{
-    const items=[
-      check(true,"Installed and paired",p.address),
-      check(p.online,p.online?"Online and syncing":"Not heard from recently","Last seen "+ago(p.last_seen)+(p.error?" · "+p.error:"")),
-      check(p.agent_ready,p.agent_ready?"Task agent signed in on the server":"Sign in the task agent on the server",p.agent_ready?p.free+" of "+p.slots+" agent slots free. Queued tasks move there when this Mac is full or asleep.":"Without it the server can't run tasks.",p.agent_ready?"":button("Sign in on server","vps-sign-in",null,"secondary")),
-      check(p.hermes_ready?true:null,p.orchestrator?"Your assistant runs on the server":p.hermes_ready?"Your assistant moves to the server":"Your assistant runs on this Mac",p.hermes_ready||p.orchestrator?"":"Install Hermes on the server to keep sweeps going while this Mac sleeps."),
-      check(null,"Polling: "+p.connections+" on the server, "+place.here+" on this Mac",place.local_only?place.local_only+(place.local_only===1?" uses a login":" use logins")+" that stay on this Mac, such as the GitHub CLI, so this Mac keeps polling "+(place.local_only===1?"it":"them")+". While it sleeps, they wait until it wakes.":"Connections move to the server by themselves.")
-    ];
-    return '<ul class="setup-checklist" aria-label="'+esc(p.name)+' status">'+items.join("")+'</ul>';
-  }).join("");
+  return s.peers.map(p=>'<ul class="setup-checklist" aria-label="'+esc(p.name)+' status">'+check(true,"Installed and paired",p.address)+onlineCheck(p)+agentCheck(p)+assistantCheck(p)+pollingCheck(p,place)+'</ul>').join("");
 }
+const onlineCheck=p=>check(p.online,p.online?"Online and syncing":"Not heard from recently","Last seen "+ago(p.last_seen)+(p.error?" · "+p.error:""));
+function agentCheck(p) {
+  if (p.agent_ready) return check(p.agent_ready,"Task agent signed in on the server",p.free+" of "+p.slots+" agent slots free. Queued tasks move there when this Mac is full or asleep.");
+  return check(p.agent_ready,"Sign in the task agent on the server","Without it the server can't run tasks.",button("Sign in on server","vps-sign-in",null,"secondary"));
+}
+function assistantCheck(p) {
+  const label=p.orchestrator?"Your assistant runs on the server":p.hermes_ready?"Your assistant moves to the server":"Your assistant runs on this Mac";
+  return check(p.hermes_ready?true:null,label,p.hermes_ready||p.orchestrator?"":"Install Hermes on the server to keep sweeps going while this Mac sleeps.");
+}
+function pollingCheck(p,{here,local_only}) {
+  const one=local_only===1;
+  return check(null,"Polling: "+p.connections+" on the server, "+here+" on this Mac",local_only?local_only+(one?" uses a login":" use logins")+" that stay on this Mac, such as the GitHub CLI, so this Mac keeps polling "+(one?"it":"them")+". While it sleeps, they wait until it wakes.":"Connections move to the server by themselves.");
+}
+// The host being typed, else the last one used, else the SSH host that looks most like a server.
+const suggestedHost=({run,hosts})=>hostDraft||run?.host||hosts.find(h=>/vps|server/i.test(h))||hosts[0];
 function vpsForm(open) {
-  const options=setup.vps.hosts.map(h=>'<option value="'+esc(h)+'"></option>').join("");
-  const value=hostDraft||setup.vps.run?.host||setup.vps.hosts.find(h=>/vps|server/i.test(h))||setup.vps.hosts[0]||"";
-  const form='<form class="vps-form" id="vps-form"><label class="field"><span>SSH host</span><input id="vps-host" name="host" list="ssh-hosts" autocomplete="off" spellcheck="false" required value="'+esc(value)+'" placeholder="A Host from ~/.ssh/config, or user@host"><datalist id="ssh-hosts">'+options+'</datalist>'+
-    '<small>'+(setup.vps.hosts.length?setup.vps.hosts.length+" hosts in your SSH config. ":"No hosts in ~/.ssh/config. ")+'The app connects, copies itself, installs the service, opens the sync port in ufw, installs your task agent and pairs. Running it again updates the server.</small></label>'+
-    '<button type="submit" class="btn primary">'+(setup.vps.run?.status==="failed"?"Retry setup":open?"Set up server":"Update or add server")+'</button></form>';
+  const {hosts,run}=setup.vps, options=hosts.map(h=>'<option value="'+esc(h)+'"></option>').join("");
+  const form='<form class="vps-form" id="vps-form"><label class="field"><span>SSH host</span><input id="vps-host" name="host" list="ssh-hosts" autocomplete="off" spellcheck="false" required value="'+esc(suggestedHost(setup.vps))+'" placeholder="A Host from ~/.ssh/config, or user@host"><datalist id="ssh-hosts">'+options+'</datalist>'+
+    '<small>'+(hosts.length?hosts.length+" hosts in your SSH config. ":"No hosts in ~/.ssh/config. ")+'The app connects, copies itself, installs the service, opens the sync port in ufw, installs your task agent and pairs. Running it again updates the server.</small></label>'+
+    '<button type="submit" class="btn primary">'+(run?.status==="failed"?"Retry setup":open?"Set up server":"Update or add server")+'</button></form>';
   return open?form:'<details class="vps-more"><summary>Update this server or set up another</summary>'+form+'</details>';
 }
 function vpsProgress() {

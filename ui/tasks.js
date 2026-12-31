@@ -1,20 +1,23 @@
 "use strict";
 
 // What every view says about a task, and the task list.
+
 const filters = {open:"Open",all:"All tasks",attention:"Needs you",backlog:"Backlog",progress:"In progress",completed:"Done",closed:"Closed",inactive:"Not promoted, skipped & dismissed"};
 function taskRepository(t) {
   const evidence=t.evidence?.[0];
   return t.origin?.repository || t.github_repository || t.repository || evidence?.repository || (evidence?.source==="Git" && evidence.folder);
 }
-function taskContext(t) {
+function taskSource(t) {
   const origin = t.origin || {};
-  const evidence = t.evidence?.[0];
-  const provider = origin.source || evidence?.source || t.source || "Local";
+  const provider = origin.source || t.evidence?.[0]?.source || t.source || "Local";
   const name = provider.toLowerCase() === "github" ? "GitHub" : titleCase(provider);
   const identity = [origin.workspace, origin.channel || origin.account].filter(Boolean).join(" · ");
-  const source = [name, identity].filter(Boolean).join(" · ");
-  const repository = taskRepository(t);
-  return [["Project", t.project], ["Repository", repository], ["Source", source, {name,identity}], ["On", ownerLabel(t)]].filter(([, value])=>value);
+  return {name,identity};
+}
+function taskContext(t) {
+  const from = taskSource(t);
+  const source = [from.name, from.identity].filter(Boolean).join(" · ");
+  return [["Project", t.project], ["Repository", taskRepository(t)], ["Source", source, from], ["On", ownerLabel(t)]].filter(([, value])=>value);
 }
 function ownerLabel(t) { return t.owner?t.owner+(t.owner_here?" (here)":""):""; }
 function sourceIdentity({name,identity}) { return sourceMark(name)+(identity?" "+esc(identity):""); }
@@ -51,37 +54,45 @@ function taskActionNames(t) {
 }
 function answerChoices(t, detailed=false) {
   if (t.status!=="question") return "";
-  if (!t.answer_choices?.length || t.checkout_inaccessible) {
-    if (detailed || !t.answer_choices && !t.checkout_inaccessible) return "";
-    const attrs='data-id="'+esc(t.id)+'"';
-    const control=t.checkout_inaccessible?button("Allow folder access","folder-access","projects","secondary",attrs):
-      t.repository_question?button("Choose checkout…","pick-checkout","projects","secondary",attrs+' data-version="'+esc(t.version)+'"'):
-      button("Write an answer…","answer","reply","secondary",attrs);
-    return '<div class="queue-answers">'+control+'</div>';
-  }
+  if (!t.answer_choices?.length || t.checkout_inaccessible) return detailed?"":answerControl(t);
   const choices=t.answer_choices.map((choice,index)=>{
-    const attrs='data-id="'+esc(t.id)+'" data-choice="'+index+'" data-version="'+esc(t.version)+'"';
+    const attrs=dataId(t.id)+' data-choice="'+index+'" data-version="'+esc(t.version)+'"';
     const pick=button(choice.label,"pick-answer",null,"secondary",attrs);
     return detailed?'<div>'+pick+'<p>'+esc(choice.detail)+'</p></div>':pick;
   }).join("");
   return '<div class="'+(detailed?"answer-details":"queue-answers")+'" role="group" aria-label="Suggested answers">'+choices+'</div>';
 }
-function rows(tasks) {
-  return tasks.map(t=>{
-    const branch=t.operation==="publish branch"&&structuredDraft(t), outline=t.operation==="publish branch"&&t.draft_outline;
-    const proposal=Array.isArray(branch?.files)?"Publish "+branch.files.length+" changed files: "+branch.message:outline?"Publish "+outline.files+" changed files: "+outline.message:t.draft;
-    const preview = (t.status==="review"?proposal:t.status==="question"?t.question:"") || t.result || t.reason || t.body || "";
-    const shortcuts=taskActionNames(t).map(action=>{
-      const [label,glyph,key]=taskShortcuts[action];
-      return '<button type="button" class="iconbtn" data-action="'+action+'" data-id="'+esc(t.id)+'" aria-label="'+esc(label+" · "+t.title)+'" aria-keyshortcuts="'+key+'" title="'+label+' ('+key+')">'+icon(glyph,16)+'</button>';
-    }).join("");
-    return '<div class="task-entry"><div class="task-row'+(groups.attention.includes(t.status)?' needs-attention':'')+'">'+
-      '<div class="row-title"><button type="button" class="task-open" data-action="detail" data-id="'+esc(t.id)+'"><strong>'+esc(t.title)+'</strong></button>'+contextLine(t,true)+'<small'+(t.status==="question" && t.answer_choices?' class="queue-question"':"")+'>'+esc(plain(preview).slice(0,200))+'</small>'+answerChoices(t)+'<span class="row-mobile">'+esc(relativeDate(t.created))+'</span></div>'+
-      status(t.status)+'<time class="task-age" title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div><div class="row-shortcuts">'+shortcuts+'</div></div>';
+// The one way to answer a question that has no usable suggestions.
+function answerControl(t) {
+  if (!t.answer_choices && !t.checkout_inaccessible) return "";
+  const control=t.checkout_inaccessible?button("Allow folder access","folder-access","projects","secondary",dataId(t.id)):
+    t.repository_question?button("Choose checkout…","pick-checkout","projects","secondary",dataId(t.id)+' data-version="'+esc(t.version)+'"'):
+    button("Write an answer…","answer","reply","secondary",dataId(t.id));
+  return '<div class="queue-answers">'+control+'</div>';
+}
+function proposalPreviewText(t) {
+  if (t.operation!=="publish branch") return t.draft;
+  const branch=structuredDraft(t), outline=t.draft_outline;
+  if (Array.isArray(branch?.files)) return "Publish "+branch.files.length+" changed files: "+branch.message;
+  return outline?"Publish "+outline.files+" changed files: "+outline.message:t.draft;
+}
+function taskPreview(t) {
+  const asked=t.status==="review"?proposalPreviewText(t):t.status==="question"?t.question:"";
+  return plain(asked || t.result || t.reason || t.body || "").slice(0,200);
+}
+function rowShortcuts(t) {
+  return taskActionNames(t).map(action=>{
+    const [label,glyph,key]=taskShortcuts[action];
+    return '<button type="button" class="iconbtn" data-action="'+action+'" '+dataId(t.id)+' aria-label="'+esc(label+" · "+t.title)+'" aria-keyshortcuts="'+key+'" title="'+label+' ('+key+')">'+icon(glyph,16)+'</button>';
   }).join("");
 }
+function taskRow(t) {
+  return '<div class="task-entry"><div class="task-row'+(groups.attention.includes(t.status)?' needs-attention':'')+'">'+
+    '<div class="row-title"><button type="button" class="task-open" data-action="detail" '+dataId(t.id)+'><strong>'+esc(t.title)+'</strong></button>'+contextLine(t,true)+'<small'+(t.status==="question" && t.answer_choices?' class="queue-question"':"")+'>'+esc(taskPreview(t))+'</small>'+answerChoices(t)+'<span class="row-mobile">'+esc(relativeDate(t.created))+'</span></div>'+
+    status(t.status)+'<time class="task-age" title="'+esc(fullDate(t.created))+'">'+esc(relativeDate(t.created))+'</time></div><div class="row-shortcuts">'+rowShortcuts(t)+'</div></div>';
+}
 function taskTable(tasks) {
-  return '<div class="task-heading" aria-hidden="true"><div class="task-columns"><span>Task</span><span>Status</span><span>Created</span></div><span>Actions</span></div>'+rows(tasks);
+  return '<div class="task-heading" aria-hidden="true"><div class="task-columns"><span>Task</span><span>Status</span><span>Created</span></div><span>Actions</span></div>'+tasks.map(taskRow).join("");
 }
 function evidenceList(records) {
   return '<ul class="suggestion-evidence">'+records.map(r=>'<li>'+sourceMark(r.source)+' '+
@@ -93,24 +104,26 @@ function taskSuggestions(showSources = true) {
   if (!data) return "";
   const items=data.pending.map(s=>'<div class="suggested-task"><div><strong>'+esc(s.title)+'</strong>'+contextLine(s)+'<p>'+esc(s.reason)+'</p>'+
     '<details><summary>Supporting activity ('+s.evidence.length+')</summary><p>'+esc(s.body)+'</p>'+evidenceList(s.evidence)+'</details></div><div class="entry-actions">'+
-    button("Start task","suggestion_start",null,"secondary",'data-id="'+esc(s.id)+'"')+
-    button("Dismiss","suggestion_dismiss",null,"quiet",'data-id="'+esc(s.id)+'"')+'</div></div>').join("");
+    button("Start task","suggestion_start",null,"secondary",dataId(s.id))+
+    button("Dismiss","suggestion_dismiss",null,"quiet",dataId(s.id))+'</div></div>').join("");
   const gaps=(data.scan.gaps||[]).map(g=>'<p class="form-error">'+esc(g)+'</p>').join("");
   return section("Suggested tasks",button("Check activity","suggestion_scan","sync","quiet"),items+gaps||
     empty(data.scan.at?"No new suggestions · "+relativeDate(data.scan.at):"No suggestions yet.",showSources?link("Activity sources","connections"):""));
 }
+const filterStatuses = {...groups,open:[...groups.attention,...groups.progress],closed:["closed"],inactive:["skipped","dismissed"]};
 function taskList() {
-  const statuses = filter==="open" ? [...groups.attention,...groups.progress] : filter==="closed" ? ["closed"] : filter==="inactive" ? ["skipped","dismissed"] : groups[filter];
+  const statuses = filterStatuses[filter];
   const term = query.trim().toLowerCase();
   const items = recent(state.tasks.filter(t=>{
     if ((statuses && !statuses.includes(t.status)) || !inProject(projectFilter,t.project)) return false;
     if (instanceFilter && t.owner!==instanceFilter) return false;
     if (!term) return true;
     const context = taskContext(t).map(([,value])=>value);
-    return [t.title,t.source,t.body,t.status,t.kind,t.repository,...context].some(v=>plain(v).toLowerCase().includes(term));
+    return matchesTerm([t.title,t.source,t.body,t.status,t.kind,t.repository,...context],term);
   }),"created");
   return items.length?taskTable(items):empty(state.tasks.length?"No matching tasks.":"No tasks yet.");
 }
+const drawTaskList = () => setIfChanged($("#task-list"),taskList());
 function tasksPage() {
   return '<div class="filters">'+searchInput("task-search",query,"Search tasks")+projectSelect("task-project",projectFilter)+instanceSelect()+button("Manage ignore list","ignorelist",null,"quiet")+'</div><div class="tabs">'+Object.entries(filters).map(([key,label])=>'<button type="button" data-action="filter" data-filter="'+key+'" aria-pressed="'+(filter===key)+'">'+label+'</button>').join("")+'</div><div id="task-list">'+taskList()+'</div>'+taskSuggestions();
 }
@@ -118,7 +131,7 @@ function runOn(t) {
   const inst=state.instances;
   if (!inst?.peers.length || ["done","dismissed","skipped","sending","uncertain"].includes(t.status)) return "";
   const targets=[...(t.owner && !t.owner_here?[{id:inst.id,name:inst.name+" (here)"}]:[]),...inst.peers.filter(p=>p.trusted&&p.name!==t.owner)];
-  return targets.map(p=>button("Run on "+p.name,"run-on",null,"quiet",'data-id="'+esc(t.id)+'" data-peer="'+esc(p.id)+'"')).join("");
+  return targets.map(p=>button("Run on "+p.name,"run-on",null,"quiet",dataId(t.id)+' data-peer="'+esc(p.id)+'"')).join("");
 }
 const priorityOf=t=>priorityNames[t.priority]?t.priority:"medium";
 function priorityMark(value) {
@@ -151,8 +164,10 @@ function inboxPill(t) {
   const label=kind==="blocked"?"Blocked":pillNames[t.status]||statusNames[t.status]||titleCase(t.status);
   return '<span class="pill '+(kind||(groups.progress.includes(t.status)?"progress":t.status==="done"?"done":"neutral"))+'">'+esc(label)+'</span>';
 }
-function lastEvents() {
-  return new Map(Object.entries(state.activity_meta?.task_last||{}).map(([id,at])=>[id,Number(at)]));
+// When something last happened to each task.
+function lastActivity() {
+  const last=state.activity_meta?.task_last||{};
+  return t=>Object.hasOwn(last,String(t.id)) && Number(last[t.id]) || Number(t.created||0);
 }
 const primaryActions={review_proposal:["Review & approve","inspect"],answer:["Answer","reply"],"folder-access":["Allow folder access","projects"],retry:["Retry","sync"],reconcile:["Record outcome","check"]};
 function taskPrimary(t, names=taskActionNames(t)) {
@@ -161,7 +176,7 @@ function taskPrimary(t, names=taskActionNames(t)) {
 }
 const priorityTag=t=>t.priority && t.priority!=="medium"?'<span class="prio '+esc(t.priority)+'">'+esc(priorityNames[t.priority]||t.priority)+'</span>':"";
 function errorLine(t) {
-  return plain(t.result||t.reason||"The agent stopped without a message.").split("\n").map(s=>s.trim()).find(Boolean)||"Unknown error";
+  return firstLine(t.result||t.reason||"The agent stopped without a message.")||"Unknown error";
 }
 function errorHead(t) {
   const line=errorLine(t), cut=line.search(/[.!?](\s|$)/);
@@ -191,11 +206,12 @@ function laterTimes() {
   const evening=at(0,18), monday=at((8-new Date().getDay())%7||7,9);
   return [["In 3 hours",new Date(Date.now()+3*3600e3)],...(evening>new Date()?[["This evening",evening]]:[]),["Tomorrow morning",at(1,9)],["Next Monday",monday]];
 }
+const laterButton=t=>button("Later","later","clock","quiet",dataId(t.id)+' aria-keyshortcuts="L" title="Put off until later (L)"');
 function openLater(id) {
   const t=findTask(id); if (!t) return;
-  const presets=laterTimes().map(([label,d])=>button(label+" · "+d.toLocaleString(undefined,{weekday:"short",hour:"2-digit",minute:"2-digit"}),"snooze-at",null,"secondary",'data-id="'+esc(id)+'" data-until="'+Math.round(d/1000)+'"')).join("");
+  const presets=laterTimes().map(([label,d])=>button(label+" · "+d.toLocaleString(undefined,{weekday:"short",hour:"2-digit",minute:"2-digit"}),"snooze-at",null,"secondary",dataId(id)+' data-until="'+Math.round(d/1000)+'"')).join("");
   showDialog("later","Put off until later",'<p class="form-intro">'+esc(lineOne(t))+'</p><div class="later-presets">'+presets+'</div>'+
     '<label class="field"><span>Or pick a time</span><input type="datetime-local" id="later-custom"></label>'+
-    (t.snoozed_until?button("Bring it back now","snooze-at",null,"quiet",'data-id="'+esc(id)+'" data-until="0"'):""),{id},
-    '<div class="dialog-footer">'+button("Cancel","close",null,"quiet")+button("Put off","snooze-custom",null,"primary",'data-id="'+esc(id)+'"')+'</div>');
+    (t.snoozed_until?button("Bring it back now","snooze-at",null,"quiet",dataId(id)+' data-until="0"'):""),{id},
+    dialogFooter(button("Cancel","close",null,"quiet")+button("Put off","snooze-custom",null,"primary",dataId(id))));
 }

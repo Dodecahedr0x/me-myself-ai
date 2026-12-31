@@ -1,32 +1,40 @@
 "use strict";
 
 // Connected accounts, signing in to them, and browsing GitHub work.
+
 function connectionsPage() {
-  const hasGoogle = state.connections.some(c=>["google","workspace_connector"].includes(c.auth_method));
-  const accounts = state.connections.map(c=>{
-    const id='data-id="'+esc(c.id)+'"';
-    const browse=c.repositories?button("Browse work","github-work",null,"secondary",id):"";
-    const row=entry(c.google_services?.length?"google":c.kind,c.label||c.identity||titleCase(c.kind),[c.auth_method==="gh_account"?"":c.identity,c.google_services?.join(", ")||(c.auth_method==="slack_workspace"?(c.channel_count||0)+" channels":""),titleCase(c.status),c.owner?"Polled by "+c.owner:"",c.reconnect_to_revoke?"Reconnect to revoke the login "+c.reconnect_to_revoke+" kept":""].filter(Boolean).join(" · "),
-      logLink(c.id)+browse+button("Configure","connect",null,"secondary",id)+button("Disconnect","disconnect",null,"quiet",id));
-    if (!c.repositories) return row;
-    return row+'<details class="github-inventory"><summary>'+c.repositories.length+' repositories</summary>'+c.repositories.map(r=>'<p>'+sourceReference("https://github.com/"+r.name,r.name)+' · '+esc(r.status)+' '+exclusionButton("repository",r.name,{inherited:r.status==="Ignored"})+'</p>').join("")+'</details>';
-  }).join("");
-  const providers = Object.entries(schemas).map(([key,s])=>{
-    const name=key==="email"?"Google":s.label||titleCase(key);
-    const action=key==="email" && hasGoogle?"Add account":"Connect";
-    return entry(key==="email"?"google":key,({email:"Workspace account",slack:"Workspace channels",github:"Repository issues and pull requests"})[key]||name,"",
-      button(action,"connect","add","secondary",'data-kind="'+esc(key)+'" aria-label="'+esc(action==="Connect"?"Connect "+name:"Add "+name+" account")+'"'));
-  }).join("");
-  const local=state.suggestions?.config;
-  const chats=local?Object.entries({claude:"Claude",chatgpt:"ChatGPT"}).map(([provider,name])=>{
-    const active=local.chats?.[provider];
-    const attrs='data-kind="'+provider+'"';
-    return entry("activity",name,active?"Syncing local work sessions"+(active.folder?" and chat exports":""):"Local desktop chats",
-      (active?logLink("desktop:"+provider):"")+button(active?"Configure":"Connect "+name,"chat-settings",null,"secondary",attrs)+(active?button("Disconnect","chat-disconnect",null,"quiet",attrs):""));
-  }).join(""):"";
-  const computer=local?entry("activity","This Mac",[local.folders.length+" watched folders",local.foreground?"Active app sampling on":""].filter(Boolean).join(" · "),
-    logLink("desktop:mac")+button("Choose activity","suggestion-config",null,"secondary")):"";
-  return (accounts?section("Connected accounts","",accounts):"")+section("Available sources","",providers||empty("Source setup unavailable.",button("Retry","reload","sync")))+(computer?section("Local activity","",chats+computer):"");
+  const accounts = state.connections.map(accountRow).join(""), sources = Object.entries(schemas).map(sourceRow).join("");
+  const local = state.suggestions?.config;
+  return (accounts?section("Connected accounts","",accounts):"")+section("Available sources","",sources||empty("Source setup unavailable.",button("Retry","reload","sync")))+
+    (local?section("Local activity","",chatRow("claude","Claude",local)+chatRow("chatgpt","ChatGPT",local)+computerRow(local)):"");
+}
+function accountDetail(c) {
+  const services = c.google_services?.join(", ")||(c.auth_method==="slack_workspace"?(c.channel_count||0)+" channels":"");
+  return [c.auth_method==="gh_account"?"":c.identity,services,titleCase(c.status),c.owner?"Polled by "+c.owner:"",
+    c.reconnect_to_revoke?"Reconnect to revoke the login "+c.reconnect_to_revoke+" kept":""].filter(Boolean).join(" · ");
+}
+function accountRow(c) {
+  const browse = c.repositories?button("Browse work","github-work",null,"secondary",dataId(c.id)):"";
+  const row = entry(c.google_services?.length?"google":c.kind,c.label||c.identity||titleCase(c.kind),accountDetail(c),
+    logLink(c.id)+browse+button("Configure","connect",null,"secondary",dataId(c.id))+button("Disconnect","disconnect",null,"quiet",dataId(c.id)));
+  if (!c.repositories) return row;
+  return row+'<details class="github-inventory"><summary>'+c.repositories.length+' repositories</summary>'+c.repositories.map(r=>'<p>'+sourceReference("https://github.com/"+r.name,r.name)+' · '+esc(r.status)+' '+exclusionButton("repository",r.name,{inherited:r.status==="Ignored"})+'</p>').join("")+'</details>';
+}
+const sourceTitles = {email:"Workspace account",slack:"Workspace channels",github:"Repository issues and pull requests"};
+function sourceRow([key,schema]) {
+  const google = key==="email", name = google?"Google":schema.label||titleCase(key);
+  const another = google && state.connections.some(c=>["google","workspace_connector"].includes(c.auth_method));
+  return entry(google?"google":key,sourceTitles[key]||name,"",
+    button(another?"Add account":"Connect","connect","add","secondary",'data-kind="'+esc(key)+'" aria-label="'+esc(another?"Add "+name+" account":"Connect "+name)+'"'));
+}
+function chatRow(provider,name,local) {
+  const active = local.chats?.[provider], attrs = 'data-kind="'+provider+'"';
+  return entry("activity",name,active?"Syncing local work sessions"+(active.folder?" and chat exports":""):"Local desktop chats",
+    (active?logLink("desktop:"+provider):"")+button(active?"Configure":"Connect "+name,"chat-settings",null,"secondary",attrs)+(active?button("Disconnect","chat-disconnect",null,"quiet",attrs):""));
+}
+function computerRow(local) {
+  return entry("activity","This Mac",[local.folders.length+" watched folders",local.foreground?"Active app sampling on":""].filter(Boolean).join(" · "),
+    logLink("desktop:mac")+button("Choose activity","suggestion-config",null,"secondary"));
 }
 const workViews=[["assigned","Assigned issues"],["issues","My open issues"],["pulls","My open pull requests"],["reviews","Requested reviews"]];
 async function browseGitHub(connection,view="assigned",page=1) {
@@ -36,19 +44,24 @@ async function browseGitHub(connection,view="assigned",page=1) {
   try {
     const data=await request("/api/action",{op:"github_browse",id:connection.id,view,page});
     if (!authOpen(ctx)) return;
-    const monitored=new Set(connection.repositories.filter(r=>r.status!=="Ignored").map(r=>r.name.toLowerCase()));
-    $("#github-results").innerHTML=data.items.map(item=>'<div class="github-item"><div>'+sourceReference(item.url,item.title)+
-      '<small>'+esc(item.repo+"#"+item.number)+'</small></div>'+
-      (monitored.has(item.repo.toLowerCase())?button("Review for work","github-review",null,"quiet",'data-repo="'+esc(item.repo)+'" data-number="'+esc(item.number)+'"'):"")+'</div>').join("")||
-      '<p>No open items in this view.</p>';
-    if (page>1 || data.more || data.total>1000) $("#github-results").insertAdjacentHTML("beforeend",'<div class="github-pages">'+
-      (page>1?button("Previous","github-page",null,"secondary",'data-page="'+(page-1)+'"'):"")+
-      '<span>Page '+page+' of '+Math.max(1,Math.ceil(Math.min(data.total,1000)/25))+'</span>'+
-      (data.more?button("Next","github-page",null,"secondary",'data-page="'+(page+1)+'"'):"")+
-      (data.total>1000?'<small>GitHub search returns the first 1,000 matches.</small>':"")+'</div>');
+    $("#github-results").innerHTML=(githubItems(connection,data.items)||'<p>No open items in this view.</p>')+githubPager(data,page);
   } catch(e) {
-    if (authOpen(ctx)) {$("#github-results").innerHTML=button("Retry","github-page",null,"secondary",'data-page="'+page+'"');showError(e.message);}
+    if (authOpen(ctx)) {$("#github-results").innerHTML=pageButton("Retry",page);showError(e.message);}
   }
+}
+const pageButton=(label,page)=>button(label,"github-page",null,"secondary",'data-page="'+page+'"');
+function githubItems(connection,items) {
+  const monitored=new Set(connection.repositories.filter(r=>r.status!=="Ignored").map(r=>r.name.toLowerCase()));
+  return items.map(item=>'<div class="github-item"><div>'+sourceReference(item.url,item.title)+
+    '<small>'+esc(item.repo+"#"+item.number)+'</small></div>'+
+    (monitored.has(item.repo.toLowerCase())?button("Review for work","github-review",null,"quiet",'data-repo="'+esc(item.repo)+'" data-number="'+esc(item.number)+'"'):"")+'</div>').join("");
+}
+function githubPager(data,page) {
+  if (page<=1 && !data.more && !(data.total>1000)) return "";
+  return '<div class="github-pages">'+(page>1?pageButton("Previous",page-1):"")+
+    '<span>Page '+page+' of '+Math.max(1,Math.ceil(Math.min(data.total,1000)/25))+'</span>'+
+    (data.more?pageButton("Next",page+1):"")+
+    (data.total>1000?'<small>GitHub search returns the first 1,000 matches.</small>':"")+'</div>';
 }
 const signInNames = {github:"GitHub",slack:"Slack",email:"Google"};
 const authRequest = (op,fields) => request("/api/action",{op,...fields});
@@ -91,29 +104,25 @@ function credentialFields(ctx) {
     (ctx.registration.configured?button("Use Slack browser sign-in","browser-signin",null,"quiet"):"");
   authButton("Connect workspace");
 }
-async function openSignIn(kind,connection) {
-  const name=signInNames[kind];
-  const desc={email:"Choose your Google account in your browser and grant access to the services you want to use.",slack:"Connect your Slack workspace.",github:"Connect your GitHub CLI account to discover issues and pull requests across your accessible repositories."};
-  const manual=connection?"Edit connection details":"Enter a token manually";
+const signInIntros={email:"Choose your Google account in your browser and grant access to the services you want to use.",slack:"Connect your Slack workspace.",github:"Connect your GitHub CLI account to discover issues and pull requests across your accessible repositories."};
+function showSignIn(kind,connection) {
+  const manual=connection?.auth_method==="gh_account" || kind==="slack" || kind==="email"?"":
+    button(connection?"Edit connection details":"Enter a token manually","manual",null,"quiet");
   showDialog("signin",(connection?"Reconnect ":"Connect ")+(kind==="email"?"Google":schemas[kind].label),
-    '<form id="auth-form"><p class="auth-intro">'+esc(desc[kind])+'</p><div id="auth-step" aria-live="polite"></div></form>',
-    {kind,connection,stage:"loading"},'<div class="dialog-footer auth-footer">'+(connection?.auth_method==="gh_account" || kind==="slack" || kind==="email"?"":button(manual,"manual",null,"quiet"))+'<button form="auth-form" type="submit" class="btn primary" id="auth-submit" disabled>Checking setup…</button></div>');
+    '<form id="auth-form"><p class="auth-intro">'+esc(signInIntros[kind])+'</p><div id="auth-step" aria-live="polite"></div></form>',
+    {kind,connection,stage:"loading"},'<div class="dialog-footer auth-footer">'+manual+'<button form="auth-form" type="submit" class="btn primary" id="auth-submit" disabled>Checking setup…</button></div>');
+}
+async function openSignIn(kind,connection) {
+  showSignIn(kind,connection);
   const ctx=dialogState;
   try {
     const info=kind==="slack"?await authRequest("auth_info",{kind}):{};
     if (!authOpen(ctx)) return;
     ctx.stage="start";
     ctx.registration=info;
-    if (kind==="slack") {
-      credentialFields(ctx);
-      return;
-    }
-    if (kind==="email") {
-      authButton("Continue with Google");
-      await submitSignIn($("#auth-form"));
-      return;
-    }
-    authButton("Continue with "+name);
+    if (kind==="slack") { credentialFields(ctx); return; }
+    authButton("Continue with "+signInNames[kind]);
+    if (kind==="email") await submitSignIn($("#auth-form"));
   } catch(e) {
     if (authOpen(ctx)) signInFailed(ctx,e.message);
   }
@@ -124,57 +133,55 @@ async function checkSignIn(ctx) {
     const result=await authRequest("auth_status",{flow:ctx.flow});
     if (!authOpen(ctx)) return;
     $("#form-error").hidden=true;
-    if (result.phase==="error") {
-      signInFailed(ctx,result.message||"Sign-in failed.");return;
-    }
-    if (result.phase==="ready") {
-      if (ctx.kind==="slack") {
-        await mutate({op:"auth_finish",flow:ctx.flow},"Slack workspace connected.");
-      } else if (ctx.kind==="github") {
-        await mutate({op:"auth_finish",flow:ctx.flow},"Connected GitHub as @"+result.account+".");
-      } else {
-        await mutate({op:"auth_finish",flow:ctx.flow,value:result.account},"Connected "+result.account+".");
-      }
-      return;
-    }
-    const instructions=ctx.kind==="slack" && result.url
-      ?"In your browser, check the workspace and select Allow. If Slack requires admin approval, request it from your workspace admin, then retry. Return here after approval."
-      :result.message||"Waiting for sign-in. Return here after authorizing access.";
-    setIfChanged($("#auth-step"),'<p>'+esc(instructions)+'</p>'+
-      (result.code?'<p>Device code <strong class="device-code">'+esc(result.code)+'</strong></p>':"")+
-      sourceReference(result.url,"Open "+signInNames[ctx.kind]+" in browser"));
+    if (result.phase==="error") { signInFailed(ctx,result.message||"Sign-in failed."); return; }
+    if (result.phase==="ready") { await finishSignIn(ctx,result.account); return; }
+    showSignInStep(ctx,result);
   } catch(e) {
     if (!authOpen(ctx)) return;
-    if (e.status>=400 && e.status<500 && e.status!==429) {signInFailed(ctx,e.message);return;}
+    if (e.status>=400 && e.status<500 && e.status!==429) { signInFailed(ctx,e.message); return; }
     showError(e.message+" Checking again…");
   }
   ctx.timer=setTimeout(()=>void checkSignIn(ctx),1500);
 }
+function finishSignIn(ctx,account) {
+  const payload={op:"auth_finish",flow:ctx.flow};
+  if (ctx.kind==="slack") return mutate(payload,"Slack workspace connected.");
+  if (ctx.kind==="github") return mutate(payload,"Connected GitHub as @"+account+".");
+  return mutate({...payload,value:account},"Connected "+account+".");
+}
+function showSignInStep(ctx,result) {
+  const instructions=ctx.kind==="slack" && result.url
+    ?"In your browser, check the workspace and select Allow. If Slack requires admin approval, request it from your workspace admin, then retry. Return here after approval."
+    :result.message||"Waiting for sign-in. Return here after authorizing access.";
+  setIfChanged($("#auth-step"),'<p>'+esc(instructions)+'</p>'+
+    (result.code?'<p>Device code <strong class="device-code">'+esc(result.code)+'</strong></p>':"")+
+    sourceReference(result.url,"Open "+signInNames[ctx.kind]+" in browser"));
+}
+function slackCredentials(fields) {
+  const token=fields.refresh_token, renewal=token?.trim()?{refresh_token:token,client_id:fields.client_id?.trim(),client_secret:fields.client_secret}:{};
+  return {method:"slack_token",secret:fields.secret,...renewal};
+}
 async function submitSignIn(form) {
   const ctx=dialogState;
   if ($("#auth-submit").disabled) return;
-  const fields=Object.fromEntries(new FormData(form));
-  if (ctx.stage==="retry") {
-    cancelSignIn(ctx);void openSignIn(ctx.kind,ctx.connection);return;
-  }
+  if (ctx.stage==="retry") { restartSignIn(ctx); return; }
+  const fields=Object.fromEntries(new FormData(form)); // Before the controls are off: a disabled field has no value here.
   const previous=$("#auth-submit").textContent;
   authButton("Starting sign-in…",true);
   const controls=[...form.querySelectorAll("input,textarea,select,button")];
   controls.forEach(el=>el.disabled=true);
   $("#form-error").hidden=true;
   try {
-    const credentials=ctx.stage==="slack_token"?{method:ctx.stage,secret:fields.secret,
-      ...(fields.refresh_token?.trim()?{refresh_token:fields.refresh_token,client_id:fields.client_id?.trim(),client_secret:fields.client_secret}:{} )}:{};
-    const result=await authRequest("auth_start",{kind:ctx.kind,id:ctx.connection?.id,...credentials});
+    const result=await authRequest("auth_start",{kind:ctx.kind,id:ctx.connection?.id,...(ctx.stage==="slack_token"?slackCredentials(fields):{})});
     if (!authOpen(ctx)) {void authRequest("auth_cancel",{flow:result.flow}).catch(()=>{});return;}
     ctx.flow=result.flow;ctx.stage="waiting";$("#auth-step").replaceChildren();
     authButton("Waiting for sign-in…",true);
     await checkSignIn(ctx);
   } catch(e) {
-    if (authOpen(ctx)) {
-      controls.forEach(el=>el.disabled=false);
-      authButton(ctx.stage==="start"?"Continue with "+signInNames[ctx.kind]:previous);
-      showError(e.message);
-    }
+    if (!authOpen(ctx)) return;
+    controls.forEach(el=>el.disabled=false);
+    authButton(ctx.stage==="start"?"Continue with "+signInNames[ctx.kind]:previous);
+    showError(e.message);
   }
 }
+function restartSignIn(ctx) { cancelSignIn(ctx);void openSignIn(ctx.kind,ctx.connection); }

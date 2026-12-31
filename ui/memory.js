@@ -1,6 +1,7 @@
 "use strict";
 
 // What agents know: context, schedules, lessons and style.
+
 const dayNames=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 function timing(s) {
   if (s.once_at) return "Once at "+fullDate(s.once_at);
@@ -18,11 +19,11 @@ function contextPage() {
   const rank = (active,first) => active ? (first?0:1) : 2;
   const schedules = [...(state.schedules||[])].sort((a,b)=>rank(a.status==="active")-rank(b.status==="active")).map(s=>entry("clock",s.title,
     [timing(s),s.project,(s.origin==="inferred"?"Inferred: ":"You asked: ")+s.reason,scheduleState(s)].join(" · "),
-    s.status==="active"?button("Cancel","schedule_cancel",null,"secondary",'data-id="'+esc(s.id)+'"'):"")).join("");
+    s.status==="active"?button("Cancel","schedule_cancel",null,"secondary",dataId(s.id)):"")).join("");
   // Stale entries first (Hermes reviews them next), then active, then retired.
   const entries = [...(state.context||[])].sort((a,b)=>rank(a.status==="active",a.stale)-rank(b.status==="active",b.stale)).map(e=>entry("context",e.subject,
     [titleCase(e.kind),e.project,e.status==="retired"?"Retired: "+(e.retired_reason||""):e.stale?"Stale, withheld from agents until your assistant reviews it":"Review "+compactDate(e.review_at),e.body].join(" · "),
-    e.status==="retired"?button("Restore","context_restore",null,"quiet",'data-id="'+esc(e.id)+'"'):button("Retire","context_retire",null,"secondary",'data-id="'+esc(e.id)+'"'))).join("");
+    e.status==="retired"?button("Restore","context_restore",null,"quiet",dataId(e.id)):button("Retire","context_retire",null,"secondary",dataId(e.id)))).join("");
   return '<div class="policy-note">'+icon("context")+'<span>'+esc(hermes)+'</span></div>'+
     section("Schedules","",schedules||empty("No schedules yet. Ask for recurring work in a task, for example “every Friday, summarize open pull requests”."))+
     section("What agents know","",entries||empty("No context yet."));
@@ -40,7 +41,7 @@ function learnedList() {
     const text=r.action==="updated"?'<p class="learned-before"><span>Was</span> '+esc(r.before)+'</p><p><span>Now</span> '+esc(r.after)+'</p>':r.after?'<p>'+esc(r.after)+'</p>':"";
     const from=(r.tasks||[]).map(t=>'<button type="button" class="text-link" data-action="detail" data-id="'+esc(t.id)+'">'+esc(t.title||"Task")+'</button>').join(", ");
     const meta=[fullDate(r.at),r.project,r.reason].filter(Boolean).map(esc).join(" · ")+(from?' · From '+from:"");
-    const control=r.in_effect?button("Remove","learning_remove",null,"secondary",'data-id="'+esc(r.id)+'"'):"";
+    const control=r.in_effect?button("Remove","learning_remove",null,"secondary",dataId(r.id)):"";
     return '<div class="entry learned-entry"><div class="source-icon">'+icon("learned")+'</div><div class="entry-text"><strong>'+esc(title)+'</strong>'+text+'<small>'+meta+'</small></div><div class="entry-actions">'+control+'</div></div>';
   }).join("");
 }

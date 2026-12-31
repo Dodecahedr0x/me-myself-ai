@@ -1,6 +1,7 @@
 "use strict";
 
 // Helpers every page uses: escaping, icons, dates, names and small pieces of markup.
+
 const $ = selector => document.querySelector(selector);
 const esc = (value = "") => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plain = value => typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
@@ -88,6 +89,16 @@ function setIfChanged(el, html) {
   }
 }
 const recent = (list,key) => [...list].sort((a,b) => Number(b[key]||0)-Number(a[key]||0));
+const dataId = id => 'data-id="'+esc(id)+'"';
+const timeAgo = stamp => '<time title="'+esc(fullDate(stamp))+'">'+esc(relativeDate(stamp))+'</time>';
+const markdown = text => '<div class="markdown-body">'+taskMarkdown.render(text)+'</div>';
+const firstLine = text => plain(text).split("\n").map(s=>s.trim()).find(Boolean)||"";
+const matchesTerm = (values,term) => values.some(v=>plain(v).toLowerCase().includes(term));
+const plural = (n,one,many) => n+" "+(n===1?one:many);
+const toggleIn = (set,key) => { if (!set.delete(key)) set.add(key); };
+function focusAtEnd(area) {
+  area.focus({preventScroll:true}); area.setSelectionRange(area.value.length,area.value.length);
+}
 function empty(message, action = "") {
   return '<div class="empty"><span>'+esc(message)+'</span>'+action+'</div>';
 }
@@ -108,12 +119,15 @@ const preferenceNames={first:"Run here first",overflow:"Overflow only",never:"Ne
 function choice(name,value,checked,title,detail,extra="") {
   return '<label class="choice"><input type="radio" name="'+name+'" value="'+esc(value)+'"'+(checked?" checked":"")+'><span class="choice-text"><strong>'+esc(title)+'</strong>'+(detail?'<small>'+esc(detail)+'</small>':"")+'</span>'+extra+'</label>';
 }
+function switchField(name,on,label) {
+  return '<label class="switch"><input type="checkbox" name="'+name+'" '+(on?"checked":"")+'><span aria-hidden="true"></span>'+label+'</label>';
+}
 const pill=(kind,label)=>'<span class="status '+kind+'"><i></i>'+esc(label)+'</span>';
 const ago=stamp=>{ const text=stamp?relativeDate(stamp):"never"; return text==="Just now"?"just now":text; };
 const priorityNames={urgent:"Urgent",high:"High",medium:"Medium",low:"Low"};
 const priorityChoices=Object.entries(priorityNames);
 const input = (name,label,options = {}) => {
-  const {type="text",value="",required=false,placeholder="",help="",readonly=false}=options;
+  const {type="text",value,required,placeholder,help,readonly}=options;
   const attrs='name="'+esc(name)+'" '+(required?"required ":"")+(readonly?"readonly ":"")+'placeholder="'+esc(placeholder)+'"';
   const field=type==="textarea"?'<textarea '+attrs+' rows="5">'+esc(value)+'</textarea>':'<input '+attrs+' type="'+esc(type)+'" autocomplete="'+(type==="password"?"new-password":"off")+'" value="'+esc(value)+'">';
   return '<label class="field"><span>'+esc(label)+'</span>'+field+(help?'<small>'+esc(help)+'</small>':'')+'</label>';
@@ -122,16 +136,23 @@ function selectField(name,label,choices,current) {
   return '<label class="field"><span>'+esc(label)+'</span><select name="'+esc(name)+'">'+selectOptions(choices,current)+'</select></label>';
 }
 const quote = obj => '<pre class="quote">'+esc(plain(obj))+'</pre>';
+// Only a plain https address becomes a link.
+function webAddress(raw) {
+  try {
+    const url=new URL(raw);
+    return url.protocol==="https:" && !url.username && !url.password?url:null;
+  } catch { return null; }
+}
 function sourceReference(raw,label) {
   if (!raw) return "";
-  let url;
-  try { url=new URL(raw); } catch { return label?"":esc(raw); }
-  if (url.protocol!=="https:" || url.username || url.password) return label?"":esc(raw);
+  const url=webAddress(raw);
+  if (!url) return label?"":esc(raw);
   return '<a class="'+(label?"text-link":"source-link")+'" href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">'+esc(label||raw)+(label?icon("arrow",15):"")+'</a>';
 }
 function facts(items) {
   return '<dl class="facts">'+items.filter(([,v])=>v!=null && v!=="").map(([k,v,source])=>'<div><dt>'+esc(k)+'</dt><dd>'+(source?sourceIdentity(source):esc(plain(v)))+'</dd></div>').join("")+'</dl>';
 }
 function group(label,html) { return '<section class="detail-group"><h3>'+sourceMark(label)+'</h3>'+html+'</section>'; }
+const quoteGroup = (label,value) => present(value)?group(label,quote(value)):"";
 const present=v=>v!=null && v!=="" && (!Array.isArray(v)||v.length>0);
 const typing=el=>el.matches?.("input,textarea,select,[contenteditable]");

@@ -1,39 +1,44 @@
 "use strict";
 
 // One task opened: its card, changes, reply box and full details.
+
 const lastReview=t=>t.reviews?.at(-1);
+const verdictNames={pass:"Passed",changes:"Changes requested",unavailable:"Not reviewed"};
+const verdictName=r=>verdictNames[r.verdict]||r.verdict;
 // What agent review said: the latest verdict and open points, then earlier rounds.
 function reviewNotes(t) {
   if (!t.reviews?.length) return "";
-  const names={pass:"Passed",changes:"Changes requested",unavailable:"Not reviewed"};
-  const note=r=>'<p><strong>'+esc(names[r.verdict]||r.verdict)+'.</strong> '+esc(r.summary)+' <time class="muted" title="'+esc(fullDate(r.at))+'">'+esc(relativeDate(r.at))+'</time></p>'+
+  const note=r=>'<p><strong>'+esc(verdictName(r))+'.</strong> '+esc(r.summary)+' <time class="muted" title="'+esc(fullDate(r.at))+'">'+esc(relativeDate(r.at))+'</time></p>'+
     (r.changes?.length?'<ul>'+r.changes.map(c=>'<li>'+esc(c)+'</li>').join("")+'</ul>':"");
   const earlier=t.reviews.slice(0,-1).reverse();
   return group("Agent review",'<div class="review-notes '+esc(lastReview(t).verdict)+'">'+note(lastReview(t))+'</div>'+
     (earlier.length?'<details><summary>Earlier rounds ('+earlier.length+')</summary><div class="review-notes">'+earlier.map(note).join("")+'</div></details>':""));
 }
 const collapsedCallouts=new Set(), inboxDrafts=new Map(), diffs=new Map(), undoStack=[];
-function inboxCallout(t) {
+const calloutGlyphs={failed:"alert",blocked:"pause",decision:"question"};
+function calloutBox(t,kind,title,body) {
   const id=String(t.id), open=!collapsedCallouts.has(id);
-  const box=(cls,title,body)=>'<div class="callout '+cls+'"><div class="callout-head">'+icon(cls==="failed"?"alert":cls==="blocked"?"pause":"question",20)+'<strong>'+title+'</strong>'+
+  return '<div class="callout '+kind+'"><div class="callout-head">'+icon(calloutGlyphs[kind],20)+'<strong>'+title+'</strong>'+
     '<button type="button" class="iconbtn plain" data-action="callout-toggle" data-id="'+esc(id)+'" aria-expanded="'+open+'" aria-label="'+(open?"Hide":"Show")+' details">'+icon(open?"up":"down",16)+'</button></div>'+(open?'<div class="callout-body">'+body+'</div>':"")+'</div>';
-  if (t.status==="failed") {
-    const text=plain(t.result||t.reason||"The agent stopped without a message.");
-    const head=errorHead(t), rest=text.trim().slice(head.length).trim();
-    return box("failed",esc(head),rest?'<p class="message-text">'+esc(rest)+'</p>':'<p>Retry, or tell the agent how to proceed below.</p>');
-  }
-  if (t.status==="uncertain") return box("blocked","The delivery outcome is uncertain.",'<p>Check '+esc(t.destination||"the destination")+' before recording what happened. Nothing will be resent until you do.</p>');
-  if (t.status==="question" && (t.question_context || t.checkout_inaccessible)) {
-    return box(t.checkout_inaccessible?"blocked":"decision",t.checkout_inaccessible?"The agent can't open the checkout folder.":"Why the agent is asking",
-      '<div class="markdown-body">'+taskMarkdown.render(plain(t.question_context||t.question))+'</div>');
-  }
-  return "";
+}
+function inboxCallout(t) {
+  if (t.status==="failed") return failureCallout(t);
+  if (t.status==="uncertain") return calloutBox(t,"blocked","The delivery outcome is uncertain.",'<p>Check '+esc(t.destination||"the destination")+' before recording what happened. Nothing will be resent until you do.</p>');
+  if (t.status!=="question") return "";
+  const body=()=>markdown(plain(t.question_context||t.question));
+  if (t.checkout_inaccessible) return calloutBox(t,"blocked","The agent can't open the checkout folder.",body());
+  return t.question_context?calloutBox(t,"decision","Why the agent is asking",body()):"";
+}
+function failureCallout(t) {
+  const text=plain(t.result||t.reason||"The agent stopped without a message.");
+  const head=errorHead(t), rest=text.trim().slice(head.length).trim();
+  return calloutBox(t,"failed",esc(head),rest?'<p class="message-text">'+esc(rest)+'</p>':'<p>Retry, or tell the agent how to proceed below.</p>');
 }
 // What the agent did, in its own words when it gave a summary. S hides or shows it.
 function cardSummary(t) {
   const text=t.summary || (t.status==="done"?plain(t.result).slice(0,1600):t.status==="review"?t.reason:"");
   if (!present(text)) return "";
-  return '<section class="card-summary"'+(summaryHidden?" hidden":"")+'><div class="markdown-body">'+taskMarkdown.render(plain(text))+'</div></section>';
+  return '<section class="card-summary"'+(summaryHidden?" hidden":"")+'>'+markdown(plain(text))+'</section>';
 }
 function optionItems(t,options=t.options||[]) {
   const proven=(state.handoffs||[]).find(h=>h.project===t.project && h.kind===String(t.kind).toLowerCase() && h.operations.includes(t.operation||"reply"));
@@ -45,41 +50,52 @@ function optionItems(t,options=t.options||[]) {
 }
 // What a task's card holds, in the inbox and in the board's ticket window: the ask, then the log and details.
 function cardContent(t,options) {
-  const repo=taskRepository(t), reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
-  const results=(present(t.result) && t.status!=="failed"?group("Result & evidence",quote(t.result)):"")+
-    (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"")+
-    (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
-    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
-  const tabs=[
-    ["activity","Log",ticketLog(t)],
-    ["details","Details",facts([...taskContext(t),["Status",statusNames[t.status]||t.status],["Priority",priorityNames[t.priority]||"Medium"],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Version",t.version]])+results],
-    ...(t.worktree?[["changes","Changes",diffBody(t)]]:[]),
-    ...(t.worktree||t.repository?[["files","Files",facts([["Worktree",t.worktree],["Local checkout",t.repository],["Repository",repo]])]]:[]),
-    ["context","Context",(present(reason)?group("Why this surfaced",quote(reason)):"")+(t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"")+
-      (present(t.body)?group("Task context",'<div class="markdown-body">'+taskMarkdown.render(t.body)+'</div>'):"")+(t.evidence?.length?group("Supporting activity",evidenceList(t.evidence)):"") || empty("No context recorded.")]
-  ];
+  const tabs=cardTabs(t);
   if (!tabs.some(([key])=>key===detailTab)) detailTab="activity";
-  // A proposal is never collapsed: E may approve only what is on screen in full.
-  const asks=t.status==="review", notes=reviewNotes(t);
-  const passed=lastReview(t)?.verdict==="pass" && t.unreviewed_version!==t.version;
-  const proposal=asks || present(t.draft) && t.status!=="done" ? proposalCard(t) : "";
-  const middle=(t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"")+
-    (asks?(passed?"":notes)+proposal+options+cardSummary(t)+proposalDetails(t,passed?notes:""):cardSummary(t)+inboxCallout(t)+notes+proposal+options);
-  return {middle,tabs:'<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
+  return {middle:cardAsk(t,options),tabs:'<div class="detail-tabs" role="tablist" aria-label="Task sections">'+tabs.map(([key,label])=>'<button type="button" role="tab" data-action="inbox-tab" data-tab="'+key+'" aria-selected="'+(key===detailTab)+'">'+label+'</button>').join("")+'</div>'+
     '<section class="detail-panel" role="tabpanel">'+tabs.find(([key])=>key===detailTab)[2]+'</section>'};
 }
+function cardTabs(t) {
+  const tabs=[
+    ["activity","Log",ticketLog(t)],
+    ["details","Details",facts([...taskContext(t),["Status",statusNames[t.status]||t.status],["Priority",priorityNames[t.priority]||"Medium"],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Version",t.version]])+
+      (t.status==="failed"?"":resultGroup(t))+milestoneGroup(t)+taskHistory(t)]
+  ];
+  if (t.worktree) tabs.push(["changes","Changes",diffBody(t)]);
+  if (t.worktree||t.repository) tabs.push(["files","Files",facts([["Worktree",t.worktree],["Local checkout",t.repository],["Repository",taskRepository(t)]])]);
+  tabs.push(["context","Context",surfacedGroup(t)+sourceAddress(t)+contextGroups(t) || empty("No context recorded.")]);
+  return tabs;
+}
+function cardAsk(t,options) {
+  const loading=t.truncated?.length?'<p class="section-note" role="status">Loading the full task…</p>':"", notes=reviewNotes(t);
+  if (t.status!=="review") return loading+cardSummary(t)+inboxCallout(t)+notes+(present(t.draft) && t.status!=="done"?proposalCard(t):"")+options;
+  // A proposal is never collapsed: E may approve only what is on screen in full.
+  const passed=lastReview(t)?.verdict==="pass" && t.unreviewed_version!==t.version;
+  return loading+(passed?"":notes)+proposalCard(t)+options+cardSummary(t)+proposalDetails(t,passed?notes:"");
+}
+// Parts of a task shown both on its card and in its full details.
+const resultGroup=t=>quoteGroup("Result & evidence",t.result);
+const milestoneGroup=t=>t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"";
+const surfacedGroup=t=>quoteGroup("Why this surfaced",t.surfaced_reason || taskActivity(t).discovery || t.reason);
+const sourceAddress=t=>t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"";
+const contextGroups=t=>(present(t.body)?group("Task context",markdown(t.body)):"")+(t.evidence?.length?group("Supporting activity",evidenceList(t.evidence)):"");
 function composerState(t) {
   if (!t) return {allowed:false,reason:"Select a task to instruct its agent."};
   const allowed=taskActionNames(t).includes("feedback");
   const answering=t.status==="question" && !t.checkout_inaccessible && !t.repository_question && !t.calendar_question;
-  const reason=allowed?"":t.status==="uncertain"?"Record the delivery outcome first.":t.status==="sending"?"The agent is sending. Wait for the receipt.":"This task is "+(statusNames[t.status]||t.status).toLowerCase()+".";
-  return {allowed,answering,reason};
+  return {allowed,answering,reason:allowed?"":closedReason(t)};
+}
+function closedReason(t) {
+  if (t.status==="uncertain") return "Record the delivery outcome first.";
+  if (t.status==="sending") return "The agent is sending. Wait for the receipt.";
+  return "This task is "+(statusNames[t.status]||t.status).toLowerCase()+".";
 }
 function inboxComposer(t) {
-  const c=composerState(t), draft=t?inboxDrafts.get(String(t.id))||"":"";
-  return '<form id="instruct-form" data-id="'+esc(t?.id??"")+'" data-version="'+esc(t?.version??"")+'" data-answering="'+!!c.answering+'"><label class="sr-only" for="instruct-text">'+(c.answering?"Answer the agent":"Reply to the agent")+'</label>'+
-    '<textarea id="instruct-text" name="text" rows="2" placeholder="'+esc(c.allowed?(c.answering?"Answer the agent…":"Reply to the agent…"):c.reason)+'" '+(c.allowed?"":"disabled")+'>'+esc(draft)+'</textarea>'+
-    '<div class="composer-foot"><small>'+(c.allowed?"⌘↵ to send. The agent picks up where it left off.":"")+'</small><button type="submit" class="btn primary send" aria-label="Send" '+(c.allowed?"":"disabled")+'>'+icon("send",16)+'</button></div></form>';
+  const {allowed,answering,reason}=composerState(t), draft=t?inboxDrafts.get(String(t.id)):"";
+  const verb=answering?"Answer the agent":"Reply to the agent", off=allowed?"":"disabled";
+  return '<form id="instruct-form" data-id="'+esc(t?.id)+'" data-version="'+esc(t?.version)+'" data-answering="'+!!answering+'"><label class="sr-only" for="instruct-text">'+verb+'</label>'+
+    '<textarea id="instruct-text" name="text" rows="2" placeholder="'+esc(allowed?verb+"…":reason)+'" '+off+'>'+esc(draft)+'</textarea>'+
+    '<div class="composer-foot"><small>'+(allowed?"⌘↵ to send. The agent picks up where it left off.":"")+'</small><button type="submit" class="btn primary send" aria-label="Send" '+off+'>'+icon("send",16)+'</button></div></form>';
 }
 // The full text, loaded on demand, with the row's line one and options from the summary.
 function cardTask(id) {
@@ -97,15 +113,16 @@ function drawComposer(box,t) {
   if (box.dataset.signature!==signature) {
     const focused=box.contains(document.activeElement);
     box.innerHTML=inboxComposer(t); box.dataset.signature=signature;
-    if (focused && c.allowed) { const area=$("#instruct-text"); area.focus({preventScroll:true}); area.setSelectionRange(area.value.length,area.value.length); }
+    if (focused && c.allowed) focusAtEnd($("#instruct-text"));
   }
 }
 function diffBody(t) {
   const key=t.id+":"+t.version;
   if (!diffs.has(key)) { diffs.set(key,{loading:true}); void loadDiff(t,key); }
-  const d=diffs.get(key);
-  return d.loading?'<p class="muted">Reading the changes…</p>':d.error?'<p class="muted">'+esc(d.error)+'</p>':!d.diff?'<p class="muted">No changes in the worktree yet.</p>':
-    '<pre class="diff">'+d.diff.split("\n").map(line=>'<span class="'+(/^(diff |index |--- |\+\+\+ |New file )/.test(line)?"diff-head":line.startsWith("@@")?"diff-hunk":line.startsWith("+")?"diff-add":line.startsWith("-")?"diff-del":"diff-ctx")+'">'+esc(line)+'</span>').join("")+'</pre>'+(d.truncated?'<p class="muted">Cut short. Open the worktree for the rest.</p>':"");
+  const d=diffs.get(key), message=d.loading?"Reading the changes…":d.error || (d.diff?"":"No changes in the worktree yet.");
+  if (message) return '<p class="muted">'+esc(message)+'</p>';
+  const kind=line=>/^(diff |index |--- |\+\+\+ |New file )/.test(line)?"diff-head":diffKind(line);
+  return '<pre class="diff">'+diffLines(d.diff.split("\n"),kind)+'</pre>'+(d.truncated?'<p class="muted">Cut short. Open the worktree for the rest.</p>':"");
 }
 async function loadDiff(t,key) {
   try { const r=await request("/api/action",{op:"task_diff",id:t.id}); diffs.set(key,{diff:r.diff,truncated:r.truncated}); }
@@ -126,61 +143,46 @@ async function sendInstruction(form) {
   } catch(e) { notify(e.message); }
   finally { running=false; send.disabled=false; await refresh(); }
 }
+// Options that open something first, instead of going straight to the service.
+const optionActions={reply:"inbox-instruct",folder:"folder-access",checkout:"pick-checkout",reconcile:"reconcile"};
+const pickedMessages={close:"Task closed. Z undoes it.",seen:"Marked done. Z undoes it.",retry:"A fresh agent is on it.",answer:"Answer sent. The agent continues."};
+function pickedMessage(kind,sender) {
+  if (kind==="approve") return sender?"Approved. "+sender+" sends it.":"Approved and sent.";
+  return pickedMessages[kind]||"Sent back to the agent.";
+}
 // One numbered option. Approvals carry the version on screen; the service refuses any other.
 async function pickOption(el) {
-  const t=findTask(el.dataset.id), kind=el.dataset.kind;
+  const t=findTask(el.dataset.id), kind=el.dataset.kind, version=Number(el.dataset.version);
   if (!t) return;
-  if (kind==="reply") { handleAction({dataset:{action:"inbox-instruct",id:t.id}}); return; }
-  if (kind==="folder") { handleAction({dataset:{action:"folder-access",id:t.id}}); return; }
-  if (kind==="checkout") { handleAction({dataset:{action:"pick-checkout",id:t.id,version:t.version}}); return; }
-  if (kind==="reconcile") { handleAction({dataset:{action:"reconcile",id:t.id}}); return; }
+  if (optionActions[kind]) { handleAction({dataset:{action:optionActions[kind],id:t.id,version:t.version}}); return; }
   if (kind==="trust") {
-    if (Number(el.dataset.version)!==t.version) { notify("This task changed. Choose from its current options."); return; }
+    if (version!==t.version) { notify("This task changed. Choose from its current options."); return; }
     openTrust({task:t,project:t.project,kinds:deliveryKinds(t),operations:[t.operation||"reply"]}); return;
   }
   if (running) return;
   running=true;
   try {
-    const r=await request("/api/action",{op:"pick",id:t.id,version:Number(el.dataset.version),option:el.dataset.option});
+    const r=await request("/api/action",{op:"pick",id:t.id,version,option:el.dataset.option});
     if (["close","seen"].includes(kind)) undoStack.push(t.id);
-    notify({approve:r.relayed_to?"Approved. "+r.relayed_to+" sends it.":"Approved and sent.",close:"Task closed. Z undoes it.",seen:"Marked done. Z undoes it.",retry:"A fresh agent is on it.",answer:"Answer sent. The agent continues."}[kind]||"Sent back to the agent.");
+    notify(pickedMessage(kind,r.relayed_to));
     if (String(ticketId)===String(t.id)) closeTicket();
   } catch(e) { notify(e.message); }
   finally { running=false; await refresh(); }
 }
 function staleWarning(t,action) {
-  return '<div id="stale" class="policy-note" hidden>This task changed. '+button("View latest",action,"sync","secondary",'data-id="'+esc(t.id)+'"')+'</div>';
+  return '<div id="stale" class="policy-note" hidden>This task changed. '+button("View latest",action,"sync","secondary",dataId(t.id))+'</div>';
 }
 function taskHistory(t) {
-  return (present(t.feedback)?group("Feedback & answers",t.feedback.map(f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"))).join("")):"")+
-    (present(t.receipts)?group("Delivery receipts",t.receipts.map(r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text)).join("")):"");
+  const said=f=>quote(f.text||[f.question,f.answer].filter(Boolean).join("\n"));
+  const receipt=r=>facts([["Operation",r.operation],["Recorded",fullDate(r.at)],["Receipt",r.receipt]])+quote(r.text);
+  return (present(t.feedback)?group("Feedback & answers",t.feedback.map(said).join("")):"")+
+    (present(t.receipts)?group("Delivery receipts",t.receipts.map(receipt).join("")):"");
 }
 function detailTask(t) {
-  const id='data-id="'+esc(t.id)+'"';
-  const reason=t.surfaced_reason || taskActivity(t).discovery || t.reason;
-  const context = (present(reason)?group("Why this surfaced",quote(reason)):"")+
-    facts([...taskContext(t),["Local checkout",(t.origin?.repository || t.github_repository) && t.repository],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Worktree",t.worktree]])+
-    (t.url?'<dl class="facts"><div><dt>Source address</dt><dd>'+sourceReference(t.url)+'</dd></div></dl>':"")+
-    (t.parent && findTask(t.parent)?group("Linked task",button(findTask(t.parent).title,"detail","arrow","secondary",'data-id="'+esc(t.parent)+'"')):"")+
-    (present(t.body)?group("Task context",'<div class="markdown-body">'+taskMarkdown.render(t.body)+'</div>'):"")+
-    (t.evidence?.length?group("Supporting activity",evidenceList(t.evidence)):"");
-  const results = (present(t.result)?group("Result & evidence",quote(t.result)):"")+
-    (t.findings?.length?group("Test findings",t.findings.map(id=>button(findTask(id)?.title||id,"detail","tasks","secondary",'data-id="'+esc(id)+'"')).join("")):"")+
-    (t.special==="app_finding" && t.milestones?.issue?group("GitHub",sourceReference("https://github.com/"+t.milestones.repository+"/issues/"+t.milestones.issue,"Issue #"+t.milestones.issue)+" "+sourceReference(t.milestones.url,"Pull request #"+t.milestones.pr)+" "+sourceReference(t.receipts.find(r=>r.operation==="submit PR review")?.receipt,"Posted review")):"")+
-    (t.milestones && Object.keys(t.milestones).length?group("Verified milestones",facts(Object.entries(t.milestones))):"");
-  const recovery = (Array.isArray(t.recovered)&&t.recovered.length)?group("Recovered tasks",t.recovered.map(id=>{
-    const found=findTask(id); return found?button(found.title,"detail","tasks","secondary",'data-id="'+esc(found.id)+'"'):'<p>'+esc(id)+'</p>';
-  }).join("")):"";
-  const actionPreview = t.status==="review" || present(t.draft) ? proposalPreview(t) : "";
-  const actions = taskActionNames(t).map(action=>{
-    if (action==="review_proposal") return approvalButton(t);
-    const [label,glyph]=taskShortcuts[action];
-    return button(label,action,glyph,["answer","folder-access"].includes(action)?"primary":"secondary",id);
-  }).join("")+(t.status==="failed"?button("View log","view-log","activity","secondary"):"")+runOn(t);
+  const context=detailContext(t);
   const tabs = [
-    ["actions","Actions",'<div class="detail-actions">'+status(t.status)+priorityPicker(t)+actions+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"))+'</div>'+
-      (present(t.question)?group("Agent question",'<div class="markdown-body">'+taskMarkdown.render(t.question)+'</div>'+
-        (t.question_context?'<div class="markdown-body">'+taskMarkdown.render(t.question_context)+'</div>':"")+answerChoices(t,true)):"")+reviewNotes(t)+actionPreview+results+recovery],
+    ["actions","Actions",'<div class="detail-actions">'+status(t.status)+priorityPicker(t)+detailActions(t)+(taskExclusions(t)||button("Manage ignore list","ignorelist","ignore","quiet"))+'</div>'+
+      detailQuestion(t)+reviewNotes(t)+(t.status==="review" || present(t.draft)?proposalPreview(t):"")+detailResults(t)],
     ["context","Why it surfaced & context",context],
     ["activity","Log",'<div class="log-slot">'+ticketLog(t)+'</div>'+taskHistory(t)]
   ];
@@ -188,6 +190,37 @@ function detailTask(t) {
     '<div class="tabs task-tabs" role="tablist" aria-label="Task details">'+tabs.map(([key,label],i)=>
       '<button type="button" role="tab" id="tab-'+key+'" data-action="task-tab" aria-controls="panel-'+key+'" aria-selected="'+(i===0)+'" tabindex="'+(i===0?0:-1)+'">'+esc(label)+'</button>').join("")+'</div>'+
     tabs.map(([key,,html],i)=>'<section class="task-panel" role="tabpanel" id="panel-'+key+'" aria-labelledby="tab-'+key+'" tabindex="0"'+(i?" hidden":"")+'>'+html+'</section>').join("");
+}
+const taskButton=(label,id,glyph="tasks")=>button(label,"detail",glyph,"secondary",dataId(id));
+function detailContext(t) {
+  const parent=t.parent && findTask(t.parent), named=t.origin?.repository || t.github_repository;
+  return surfacedGroup(t)+
+    facts([...taskContext(t),["Local checkout",named && t.repository],["Opened",fullDate(t.created)],["Due",fullDate(t.due)],["Decision type",t.kind],["Worktree",t.worktree]])+
+    sourceAddress(t)+(parent?group("Linked task",taskButton(parent.title,t.parent,"arrow")):"")+contextGroups(t);
+}
+function detailActions(t) {
+  return taskActionNames(t).map(action=>{
+    if (action==="review_proposal") return approvalButton(t);
+    const [label,glyph]=taskShortcuts[action];
+    return button(label,action,glyph,["answer","folder-access"].includes(action)?"primary":"secondary",dataId(t.id));
+  }).join("")+(t.status==="failed"?button("View log","view-log","activity","secondary"):"")+runOn(t);
+}
+function detailQuestion(t) {
+  if (!present(t.question)) return "";
+  return group("Agent question",markdown(t.question)+(t.question_context?markdown(t.question_context):"")+answerChoices(t,true));
+}
+function detailResults(t) {
+  const findings=t.findings?.length?group("Test findings",t.findings.map(id=>taskButton(findTask(id)?.title||id,id)).join("")):"";
+  const recovered=id=>{ const found=findTask(id); return found?taskButton(found.title,found.id):'<p>'+esc(id)+'</p>'; };
+  return resultGroup(t)+findings+findingLinks(t)+milestoneGroup(t)+
+    (Array.isArray(t.recovered) && t.recovered.length?group("Recovered tasks",t.recovered.map(recovered).join("")):"");
+}
+// Where an app finding went on GitHub.
+function findingLinks(t) {
+  const m=t.milestones;
+  if (t.special!=="app_finding" || !m?.issue) return "";
+  return group("GitHub",sourceReference("https://github.com/"+m.repository+"/issues/"+m.issue,"Issue #"+m.issue)+" "+sourceReference(m.url,"Pull request #"+m.pr)+" "+
+    sourceReference(t.receipts.find(r=>r.operation==="submit PR review")?.receipt,"Posted review"));
 }
 function selectTaskTab(tab) {
   for (const item of tab.parentElement.querySelectorAll('[role="tab"]')) {

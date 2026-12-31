@@ -1,6 +1,7 @@
 "use strict";
 
 // The activity page.
+
 const logClock = new Intl.DateTimeFormat(undefined,{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 function timeline(items) {
   const today = new Date().toDateString();
@@ -25,10 +26,14 @@ function activityFilters() {
   return new URLSearchParams(params).toString();
 }
 function drawActivity() { const list=$("#activity-list"); if (activeView==="activity" && list) setIfChanged(list,activityList()); }
+// Nothing to do: this page is already on its way, or there is no older one.
+function skipsActivity(v,key,older) {
+  if (!older) return v.loading && v.inflight===key;
+  return v.loading || !v.more || v.key!==key || !v.events.length;
+}
 async function loadActivity(older=false) {
   const key=activityFilters(), v=activityView;
-  if (older && (v.loading || !v.more || v.key!==key || !v.events.length)) return;
-  if (!older && v.loading && v.inflight===key) return;
+  if (skipsActivity(v,key,older)) return;
   const params=new URLSearchParams(key);
   if (older) params.set("before",String(v.events[v.events.length-1].id));
   const ticket=++activityTicket; v.inflight=key; v.loading=true;
@@ -36,31 +41,38 @@ async function loadActivity(older=false) {
   try {
     const query=params.toString(), page=await request("/api/activity"+(query?"?"+query:""));
     if (ticket!==activityTicket) return;
-    if (older) activityView={...v,events:[...v.events,...page.events],more:page.more};
-    else {
-      // A poll prepends what is new and keeps the older pages already shown.
-      const top=v.key===key && v.events.length?v.events[0].id:null, newer=top==null?page.events:page.events.filter(e=>e.id>top);
-      activityView=top==null || newer.length===page.events.length?{...v,key,events:page.events,more:page.more}:{...v,events:[...newer,...v.events]};
-    }
+    activityView=older?{...v,events:[...v.events,...page.events],more:page.more}:withNewEvents(v,key,page);
   } catch(e) { if (ticket===activityTicket) notify(e.message); }
   finally { if (ticket===activityTicket) { activityView.loading=false; drawActivity(); } }
+}
+// A poll prepends what is new and keeps the older pages already shown.
+function withNewEvents(v,key,page) {
+  const top=v.key===key && v.events.length?v.events[0].id:null, newer=top==null?page.events:page.events.filter(e=>e.id>top);
+  return top==null || newer.length===page.events.length?{...v,key,events:page.events,more:page.more}:{...v,events:[...newer,...v.events]};
+}
+function noActivity() {
+  if (activityQuery.trim()||activityProject) return "No matching events.";
+  return activityConnection?"No activity recorded for this connection.":"No activity yet.";
 }
 function activityList() {
   const key=activityFilters(), v=activityView;
   if (v.requested!==key) { v.requested=key; setTimeout(()=>void loadActivity(),0); }
-  if (v.key==null) return empty("Loading activity…");
   const stale=v.key!==key;
-  if (!v.events.length) return empty(stale?"Loading activity…":activityQuery.trim()||activityProject?"No matching events.":activityConnection?"No activity recorded for this connection.":"No activity yet.");
+  if (v.key==null || stale && !v.events.length) return empty("Loading activity…");
+  if (!v.events.length) return empty(noActivity());
   const more=v.more?'<div class="load-more">'+button(v.loading?"Loading…":"Show older events","activity-older",null,"secondary",v.loading?"disabled":"")+'</div>':"";
   return '<div'+(stale?' aria-busy="true" class="loading-list"':'')+'>'+timeline(v.events)+more+'</div>';
 }
-function activityPage() {
+// Connected accounts, then what this computer adds, then a filter whose source is gone.
+function activitySources() {
   const choices = state.connections.map(c=>[c.id,c.identity && c.label!==c.identity?c.label+" · "+c.identity:c.label]);
-  for (const [id,name] of [["desktop:mac","This Mac"],["desktop:claude","Claude"],["desktop:chatgpt","ChatGPT"]]) {
-    if (id==="desktop:mac" || state.suggestions?.config?.chats?.[id.slice(8)] || state.activity_meta?.connections?.includes(id)) choices.push([id,name]);
-  }
+  const used = id => state.suggestions?.config?.chats?.[id.slice(8)] || state.activity_meta?.connections?.includes(id);
+  choices.push(["desktop:mac","This Mac"],...[["desktop:claude","Claude"],["desktop:chatgpt","ChatGPT"]].filter(([id])=>used(id)));
   if (activityConnection && !choices.some(([id])=>id===activityConnection)) choices.push([activityConnection,"Disconnected source"]);
-  const connections = '<select aria-label="Filter by connection" id="activity-connection">'+selectOptions([["","All connections"],...choices],activityConnection)+'</select>';
+  return choices;
+}
+function activityPage() {
+  const connections = '<select aria-label="Filter by connection" id="activity-connection">'+selectOptions([["","All connections"],...activitySources()],activityConnection)+'</select>';
   return '<div class="filters">'+searchInput("activity-search",activityQuery,"Search activity")+connections+projectSelect("activity-project",activityProject)+'</div><div id="activity-list">'+activityList()+'</div>';
 }
 function logLink(id) {

@@ -1,6 +1,7 @@
 "use strict";
 
 // The dialog, its forms and their drafts, and the folder picker.
+
 function repositoryRow(path="",activity=false) {
   return '<div class="repository-picker"><input aria-label="'+(activity?"Watched folder":"Local repository")+'" name="repo" value="'+esc(path)+'" placeholder="No folder selected">'+
     button("Choose folder…","choose-repository",null,"secondary")+button("Remove","remove-repository",null,"quiet")+'</div>';
@@ -90,24 +91,32 @@ function showDialog(type,title,body,context={},footer="") {
   if (focusTarget) focusTarget.focus({preventScroll:true});
   d.scrollTop=0;
 }
+const dialogFooter=html=>'<div class="dialog-footer">'+html+'</div>';
 const formDrafts=new Map();
+const folderForms=["project","suggestion_config"]; // Forms with a list of folders.
 function draftKey(type,ctx) { return JSON.stringify([type,ctx.id||"",ctx.kind||"",ctx.project||"",type==="answer"?ctx.version:""]); }
 function openForm(type,title,fields,submit,ctx={},description="") {
   const body=(description?'<p class="form-intro">'+esc(description)+'</p>':"")+'<form id="editor">'+fields+'</form>';
-  showDialog(type,title,body,ctx,'<div class="dialog-footer">'+button("Close","close",null,"quiet")+'<button type="submit" class="btn primary" form="editor">'+esc(submit)+'</button></div>');
+  showDialog(type,title,body,ctx,dialogFooter(button("Close","close",null,"quiet")+'<button type="submit" class="btn primary" form="editor">'+esc(submit)+'</button>'));
   const stored=formDrafts.get(draftKey(type,ctx));
-  if (stored) for (const [key,val] of Object.entries(stored)) {
-    if (key==="ignored_project") {for (const checkbox of $("#editor").querySelectorAll('[name="ignored_project"]')) checkbox.checked=val.includes(checkbox.value);continue;}
-    if (key==="repos" && ["project","suggestion_config"].includes(type)) {$("#repository-rows").innerHTML=val.map(p=>repositoryRow(p,type==="suggestion_config")).join("");continue;}
-    const field=$("#editor").elements.namedItem(key);
-    if (field && !field.readOnly) field.value=val;
+  if (stored) restoreForm(type,stored);
+}
+function restoreForm(type,stored) {
+  const form=$("#editor");
+  for (const [key,val] of Object.entries(stored)) {
+    if (key==="ignored_project") form.querySelectorAll('[name="ignored_project"]').forEach(box=>{box.checked=val.includes(box.value);});
+    else if (key==="repos" && folderForms.includes(type)) $("#repository-rows").innerHTML=val.map(p=>repositoryRow(p,type==="suggestion_config")).join("");
+    else {
+      const field=form.elements.namedItem(key);
+      if (field && !field.readOnly) field.value=val;
+    }
   }
 }
 function rememberForm() {
   const form=$("#editor"); if (!form||!dialogState) return;
   const draft={};
   for (const el of form.elements) if (el.name && el.type!=="password") draft[el.name]=el.value;
-  if (["project","suggestion_config"].includes(dialogState.type)) {delete draft.repo;draft.repos=new FormData(form).getAll("repo");}
+  if (folderForms.includes(dialogState.type)) {delete draft.repo;draft.repos=new FormData(form).getAll("repo");}
   if (dialogState.type==="ignorelist") draft.ignored_project=new FormData(form).getAll("ignored_project");
   formDrafts.set(draftKey(dialogState.type,dialogState),draft);
 }

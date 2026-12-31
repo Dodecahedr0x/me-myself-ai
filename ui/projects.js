@@ -1,6 +1,7 @@
 "use strict";
 
 // Projects, their order, and what is ignored.
+
 function projectSelect(id, value) {
   const names = [...new Set([...state.projects.map(p=>p.name),...state.tasks.map(t=>t.project),...(state.activity_meta?.projects||[]),value].filter(Boolean))].sort();
   return '<select aria-label="Filter by project" id="'+id+'">'+selectOptions([["","All projects"],...names.map(n=>[n,n])],value)+'</select>';
@@ -24,26 +25,27 @@ function inProject(filter,name) {
   const group=state.projects.find(p=>p.name===filter);
   return !group?.global && includesProject(group,state.projects.find(p=>p.name===name));
 }
+const canExclude=(scope,value,project)=>!!value && (scope!=="project" || !!project && !project.global);
+const repositoryKey=path=>path.startsWith("/")?path:path.toLowerCase();
 function exclusionButton(scope,value,{inherited=false}={}) {
-  if (!value) return "";
-  const list=state.ignorelist||{projects:[],repositories:[]};
   const project=scope==="project"?state.projects.find(p=>p.name===value):null;
-  if (scope==="project" && (!project || project.global)) return "";
-  const direct=scope==="project"?list.projects.includes(value):list.repositories.includes(value.startsWith("/")?value:value.toLowerCase());
+  if (!canExclude(scope,value,project)) return "";
+  const list=state.ignorelist||{projects:[],repositories:[]};
+  const direct=project?list.projects.includes(value):list.repositories.includes(repositoryKey(value));
+  const control=(label,action)=>button(label,action,"ignore","quiet",
+    'data-scope="'+scope+'" data-value="'+esc(value)+'" data-ignored="'+(!direct)+'" title="'+esc(label+" · "+value)+'"');
+  if (direct) return control("Unignore "+scope,"set_exclusion");
   const parent=project && list.projects.find(name=>name!==value && inProject(name,value));
-  const managed=!direct && (parent || inherited);
-  const label=managed?(parent?"Ignored via "+parent:"Manage exclusions"):(direct?"Unignore ":"Ignore ")+scope;
-  const action=managed?"ignorelist":"set_exclusion";
-  const attrs='data-scope="'+scope+'" data-value="'+esc(value)+'" data-ignored="'+(!direct)+'"';
-  return button(label,action,"ignore","quiet",attrs+' title="'+esc(label+" · "+value)+'"');
+  if (parent) return control("Ignored via "+parent,"ignorelist");
+  return inherited?control("Manage exclusions","ignorelist"):control("Ignore "+scope,"set_exclusion");
 }
 function taskExclusions(t) {
   return exclusionButton("project",t.project)+exclusionButton("repository",taskRepository(t));
 }
 function projectControls(p) {
   const top=projectOrder(), at=top.indexOf(p.name);
-  const move=at<0?"":'<span class="project-move">'+(at>0?'<button type="button" class="iconbtn" data-action="project-move" data-project="'+esc(p.name)+'" data-step="-1" aria-label="Move '+esc(p.name)+' up" title="More important">'+icon("up",15)+'</button>':"")+
-    (at<top.length-1?'<button type="button" class="iconbtn" data-action="project-move" data-project="'+esc(p.name)+'" data-step="1" aria-label="Move '+esc(p.name)+' down" title="Less important">'+icon("down",15)+'</button>':"")+'</span>';
+  const arrow=(step,way,title)=>'<button type="button" class="iconbtn" data-action="project-move" data-project="'+esc(p.name)+'" data-step="'+step+'" aria-label="Move '+esc(p.name)+' '+way+'" title="'+title+'">'+icon(way,15)+'</button>';
+  const move=at<0?"":'<span class="project-move">'+(at>0?arrow(-1,"up","More important"):"")+(at<top.length-1?arrow(1,"down","Less important"):"")+'</span>';
   return move+button("Edit","project",null,"secondary",'data-project="'+esc(p.name)+'"')+exclusionButton("project",p.name);
 }
 function parentField(project) {
