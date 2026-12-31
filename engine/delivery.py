@@ -347,6 +347,12 @@ class Delivery:
         with self.db.atomic():
             t["status"] = "failed" if isinstance(exc, connectors.Rejected) else "uncertain"
             t["result"] = str(exc)
+            if isinstance(exc, bugflow.PullRequestRefused):
+                # The branch is on GitHub, so a retry proposes only its pull request.
+                t.update(status="failed", draft="")
+                t.setdefault("milestones", {}).update(exc.milestones)
+                t["receipts"].append(dict(connection=t.get("github", ""), operation="publish branch",
+                                          receipt="refs/heads/" + exc.milestones["branch"], text="", at=self.now()))
             if isinstance(exc, bugflow.IssueClosed):
                 # Nothing was written; the issue no longer needs this fix.
                 t.update(status="closed", result="", reason=str(exc), draft="", decision_id="")

@@ -119,6 +119,8 @@ class Sources:
             return []
         if match := re.fullmatch(r"/git/ref/heads/(.+)", path):
             return {"object": {"sha": self.refs[match[1]]}}
+        if match := re.fullmatch(r"/git/matching-refs/heads/(.+)", path):
+            return [{"ref": "refs/heads/" + name} for name in self.refs if name.startswith(match[1])]
         if match := re.fullmatch(r"/git/commits/(\w+)", path):
             return {"tree": {"sha": "tree-of-" + match[1]}}
         if match := re.fullmatch(r"/pulls/(\d+)", path):

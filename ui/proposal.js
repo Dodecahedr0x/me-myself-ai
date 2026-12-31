@@ -28,11 +28,16 @@ const draftPreviews={
     const data=structuredDraft(t);
     return Array.isArray(data?.files)?branchPreview(t,data):null;
   },
+  "open pull request"(t) {
+    const data=structuredDraft(t);
+    return Array.isArray(data?.files)?pullRequestPreview(data.pull_request)+branchPreview(t,data):null;
+  },
   "create pull request"(t) {
     const data=structuredDraft(t);
-    return data?.head?facts([["Title",data.title],["Merges",data.head+" into "+data.base]])+group("Description",quote(data.body)):null;
+    return data?.head?pullRequestPreview(data):null;
   }
 };
+const pullRequestPreview=pr=>facts([["Title",pr.title],["Merges",pr.head+" into "+pr.base]])+group("Description",quote(pr.body));
 function structuredDraft(t) {
   try { const value=JSON.parse(t.draft); return value && typeof value==="object" ? value : null; } catch { return null; }
 }

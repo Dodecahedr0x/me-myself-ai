@@ -67,6 +67,8 @@ BUSY = {"sending", "uncertain"}
 # Ticket board: the agent review loop. See docs/specs/ticket-board.md.
 REVIEW_ROUNDS = 3
 REVIEW_ERRORS = 2
+# Proposals that carry the full files of a fix.
+BRANCH_OPERATIONS = {"open pull request", "publish branch"}
 # Proposals the app fills in from work that was already reviewed.
 UNREVIEWED_OPERATIONS = {"calendar_event", "create issue", "create pull request"}
 

@@ -125,12 +125,16 @@ class TaskActions:
         if operation == "publish branch":
             conn = self.db.get("connections", t["github"])
             return receipt, bugflow.reconcile_branch(t, conn, connectors.github_request)
-        if operation in {"create issue", "create pull request"}:
+        if operation in {"create issue", "create pull request", "open pull request"}:
             number = self.verified_number(d, "Enter the verified issue or pull request number.")
-            repository = self.db.get("connections", t["github"])["config"]["repository"]
+            conn = self.db.get("connections", t["github"])
+            repository = conn["config"]["repository"]
             if operation == "create issue":
                 return receipt, {"issue": number, "repository": repository}
-            return receipt, {"pr": number, "repository": repository,
+            # The pull request of an "open pull request" exists only on top of the reviewed branch.
+            branch = (bugflow.reconcile_branch(t, conn, connectors.github_request)
+                      if operation == "open pull request" else {})
+            return receipt, {**branch, "pr": number, "repository": repository,
                              "url": f"https://github.com/{repository}/pull/{number}"}
         if operation == "submit PR review":
             number = self.verified_number(d, "Enter the GitHub review ID.")

@@ -139,9 +139,8 @@ The user can reject a suggestion for the writing style or restore the revision b
 For a bug task, the executor shows each of these operations as a separate proposal:
 
 1. It creates the issue.
-2. It publishes a branch with its exact file replacements.
-3. It opens the linked pull request.
-4. It notifies the reporter.
+2. It publishes a branch with its exact file replacements and opens the linked pull request.
+3. It notifies the reporter.
 
 Before the notification, the executor makes sure that these items are correct: the open issue, the approved revision, the repository, the branch and the mergeability.
 
@@ -168,5 +167,5 @@ The tests use isolated temporary data, deterministic model fixtures and local de
 9. After a restart, a task that failed because of missing app files goes to the queue again. (`tests/test_engine.py`)
 10. An upgrade of the CLI setting keeps the delivery mode and the drafts. The next run uses the selected provider. (`tests/test_engine.py`)
 11. A Slack request with a link to a project issue reads that issue before the agent writes a draft. (`tests/test_engine.py`)
-12. Four separate approvals complete a bug task and notify the reporter. (`tests/test_bug_integration.py`)
+12. Three separate approvals complete a bug task and notify the reporter. (`tests/test_bug_integration.py`)
 13. A restart deletes abandoned Google profiles and keeps the connected profile. (`tests/test_workspace_bridge.py`)

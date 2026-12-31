@@ -76,6 +76,14 @@ class BaseMoved(Rejected):
     replacement proposal on the new head. See "Resuming after the default branch advances" in task-execution.md."""
 
 
+class PullRequestRefused(RuntimeError):
+    """GitHub refused the pull request after its branch was published. Not a Rejected: the branch was written."""
+
+    def __init__(self, branch, milestones, reason):
+        super().__init__(f"The branch {branch} is published, but GitHub refused its pull request: {reason}")
+        self.milestones = milestones
+
+
 CONFLICT_MARKER = re.compile(r"(?m)^(?:<{7}|>{7})(?: |$)")
 
 
@@ -331,7 +339,7 @@ def verify_fix(t, conn, api):
     _check_pull_branches(pr, m, repo)
     if not m.get("revision") or pr["head"]["sha"] != m["revision"]:
         raise Rejected("The pull request no longer contains the reviewed revision.")
-    if not re.search(r"(?im)^fixes\s+#" + str(m["issue"]) + r"\s*$", pr.get("body") or ""):
+    if not _links_issue(pr.get("body"), m["issue"]):
         raise Rejected("The PR no longer links the original issue.")
     url = f"https://github.com/{repo}/pull/{m['pr']}"
     if pr["html_url"].casefold() != url.casefold():
@@ -342,7 +350,7 @@ def verify_fix(t, conn, api):
 def reconcile_branch(t, conn, api):
     """Recover an uncertain ref write only if its parent and full tree match the preview."""
     p, repo = t["payload"], repo_name(conn)
-    if t["destination"] != repo + "/" + p["branch"]:
+    if t["destination"] != _destination(t, conn):
         raise Rejected("The repository differs from the reviewed destination.")
     sha = api(conn, "GET", "git/ref/heads/" + p["branch"])["object"]["sha"]
     revision = api(conn, "GET", "git/commits/" + sha)
@@ -414,6 +422,13 @@ def verification(ran, unverified=()):
     return "\n".join(lines)
 
 
+def _pull_request(t, head, base, number):
+    return dict(
+        head=head, base=base, title=t["title"],
+        body=f"Fixes #{number}\n\n" + t["result"] + verification(t.get("verification"), t.get("unverified") or ()),
+    )
+
+
 def prepare(t, event, conn, api, identity):
     repo, account = repo_name(conn), identity(conn)
     m = t.get("milestones", {})
@@ -426,15 +441,14 @@ def prepare(t, event, conn, api, identity):
     if not _issue(conn, number, account, api):
         return dict(status="skipped", reason="Another person is assigned to this issue.")
     if not m.get("branch"):
+        # One approval publishes the fix branch and opens its pull request.
         diffs, data = _branch_data(t, conn, api, number)
+        data["pull_request"] = _pull_request(t, data["branch"], data["base"], number)
         preview = json.dumps(dict(data, repository=repo, diffs=diffs), indent=2, ensure_ascii=False)
-        return action("publish branch", account, repo + "/" + data["branch"], data, preview)
+        return action("open pull request", account, repo, data, preview)
     if not m.get("pr"):
-        data = dict(
-            head=m["branch"], base=m["base"], title=t["title"],
-            body=f"Fixes #{number}\n\n" + t["result"]
-            + verification(t.get("verification"), t.get("unverified") or ()),
-        )
+        # The branch is already on GitHub: an earlier build published it alone, or GitHub refused its pull request.
+        data = _pull_request(t, m["branch"], m["base"], number)
         return action(
             "create pull request", account, repo, data, json.dumps(data, indent=2, ensure_ascii=False)
         )
@@ -494,6 +508,24 @@ def _check_branch_base(t, p, conn, api):
     return api(conn, "GET", f"git/commits/{p['sha']}")
 
 
+def _links_issue(body, number):
+    return re.search(r"(?im)^fixes\s+#" + str(number) + r"\s*$", body or "")
+
+
+def _check_fix(t, p, conn, api):
+    """The branch and its pull request belong together, and the branch is new or exactly the reviewed one.
+
+    Returns the milestones of a branch that an earlier attempt already published, and the base commit of a new one.
+    """
+    pr = p["pull_request"]
+    if (pr["head"], pr["base"]) != (p["branch"], p["base"]) or not _links_issue(pr["body"], p["issue"]):
+        raise Rejected("The pull request differs from the reviewed branch and issue.")
+    refs = api(conn, "GET", "git/matching-refs/heads/" + p["branch"])
+    if any(ref["ref"] == "refs/heads/" + p["branch"] for ref in refs):
+        return reconcile_branch(t, conn, api), None
+    return None, _check_branch_base(t, p, conn, api)
+
+
 def _check_published_branch(t, p, conn, api):
     m = t.get("milestones", {})
     ref = api(conn, "GET", "git/ref/heads/" + p["head"])
@@ -541,6 +573,17 @@ def _create_pull_request(t, p, conn, api, _):
     return result["html_url"], dict(pr=result["number"], url=result["html_url"], repository=repo_name(conn))
 
 
+def _open_pull_request(t, p, conn, api, checked):
+    published, commit = checked
+    if not published:
+        _, published = _publish_branch(t, p, conn, api, commit)
+    try:
+        receipt, opened = _create_pull_request(t, p["pull_request"], conn, api, None)
+    except Rejected as exc:
+        raise PullRequestRefused(p["branch"], published, exc) from exc
+    return receipt, {**published, **opened}
+
+
 def _submit_review(t, p, conn, api, _):
     result = api(conn, "POST", f"pulls/{t['milestones']['pr']}/reviews", p)
     return review_receipt(t, result), {}
@@ -550,6 +593,8 @@ def _submit_review(t, p, conn, api, _):
 # check returned.
 _WRITES = {
     "create issue": (None, _create_issue),
+    "open pull request": (_check_fix, _open_pull_request),
+    # Proposals of earlier builds, which published the branch alone.
     "publish branch": (_check_branch_base, _publish_branch),
     "create pull request": (_check_published_branch, _create_pull_request),
     "submit PR review": (_check_reviewed_pull, _submit_review),

@@ -430,7 +430,7 @@ The page shows the path of the checkout. The service makes sure that Git can rea
 
 ### Preview of a branch proposal
 
-The review of a branch publish lists the repository, the branch and the base commit. It also lists the linked issue, the commit message and the changed files. It tells the user that the write waits for approval because it goes to GitHub.
+The review of a fix shows the title, the branches and the exact description of its pull request. It then lists the repository, the branch and the base commit. It also lists the linked issue, the commit message and the changed files. It tells the user that the write waits for approval because it goes to GitHub.
 
 Each file has its own section:
 
@@ -442,7 +442,7 @@ Each file has its own section:
 
 An older proposal without a diff shows only the full content. The approval applies only to the version on the screen. If the task changes while the preview is open, the page disables the approve button and the server refuses the old version.
 
-The review of a pull request shows its title, branches and exact description. In the task list, the preview shows the file count and the commit message, not raw JSON.
+A proposal for only a pull request shows its title, branches and exact description. In the task list, the preview shows the file count and the commit message, not raw JSON.
 
 ### Task text
 

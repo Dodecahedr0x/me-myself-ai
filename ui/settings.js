@@ -4,7 +4,7 @@
 
 const modes = {auto:"Send without asking",review:"Ask me first",user:"Leave to me"};
 // What a grant covers, in the user's words. See docs/specs/simpler-workspace.md#trust.
-const operationNames = {reply:"replies","create issue":"new issues","publish branch":"branches","create pull request":"pull requests","submit PR review":"pull request reviews","merge pull request":"merges",calendar_event:"calendar events"};
+const operationNames = {reply:"replies","create issue":"new issues","publish branch":"branches","open pull request":"fixes with their pull requests","create pull request":"pull requests","submit PR review":"pull request reviews","merge pull request":"merges",calendar_event:"calendar events"};
 const operationName = op => operationNames[op||"reply"]||op;
 const ruleFor = (project,kind) => state.rules.find(r=>r.project===project && r.kind===String(kind).toLowerCase());
 function ruleText(rule,op) {

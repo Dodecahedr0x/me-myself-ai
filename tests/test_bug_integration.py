@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from engine import Engine, digest
+import connectors
 import selfcheck
 import worker
 
@@ -138,6 +139,8 @@ class BugIntegrationTests(unittest.TestCase):
         repo = "/repos/fixture/report"
         self.assertTrue(path.startswith(repo))
         suffix = path[len(repo) :]
+        if suffix.startswith("/git/matching-refs/"):
+            return [{"ref": "refs/heads/" + self.branch}] if self.branch else [], {}
         if body is not None:
             if suffix == "/issues":
                 self.assertIn("crashes", body["body"])
@@ -213,27 +216,27 @@ class BugIntegrationTests(unittest.TestCase):
         self.engine.sync(self.slack)
         self.engine.discover(self.key)
         self.assertEqual(self.row()["kind"], "bug")
-        for expected, count in [("create issue", 1), ("publish branch", 4), ("create pull request", 5)]:
+        for expected, count in [("create issue", 1), ("open pull request", 5)]:
             task = self.prepare(expected)
             if expected == "create issue":
                 self.assertEqual((Path(task["worktree"]) / "report.py").read_text(), self.fixed)
                 self.assertEqual(self.file.read_text(), "# User's outstanding changes\n")
                 self.assertEqual(self.writes, [])
-            if expected == "publish branch":
+            if expected == "open pull request":
                 diff = json.loads(task["draft"])["diffs"]
                 self.assertEqual([d["path"] for d in diff], ["report.py"])
                 self.assertEqual(diff[0]["diff"][2:], ["@@ -1,2 +1,2 @@", " def total(values):",
                                                        "-    return values[0]", "+    return sum(values)"])
                 with self.assertRaisesRegex(ValueError, "preview changed"):
                     self.engine.action(dict(op="approve", id=self.key, version=task["version"] - 1))
-                self.assertEqual(len(self.writes), count - 3)
+                self.assertEqual(len(self.writes), 1)
             self.approve(task)
             self.assertEqual(len(self.writes), count)
             self.assertEqual(self.row()["status"], "queued")
-            if expected == "create pull request":
+            if expected == "open pull request":
                 self.engine.close()
                 self.engine = Engine(self.state_dir, lambda: self.now)
-                self.assertEqual(len(self.row()["receipts"]), 3)
+                self.assertEqual(len(self.row()["receipts"]), 2)
         notification = self.prepare("reply")
         self.assertEqual(notification["account"], "T01/U2")
         self.assertIn("C01", notification["destination"])
@@ -257,23 +260,23 @@ class BugIntegrationTests(unittest.TestCase):
         self.engine.sync(self.slack)
         self.engine.discover(self.key)
         self.approve(self.prepare("create issue"))
-        task = self.prepare("publish branch")
+        task = self.prepare("open pull request")
         self.issue.update(state="closed", state_reason="not_planned")
         with self.assertRaisesRegex(ValueError, "closed on GitHub as not planned"):
             self.engine.action(dict(op="approve", id=self.key, version=task["version"]))
         self.assertEqual(self.row()["status"], "closed")
         self.assertEqual(len(self.writes), 1, "nothing was published for a closed issue")
 
-    def test_four_approvals_complete_bug_and_notify_reporter(self):
+    def test_three_approvals_complete_bug_and_notify_reporter(self):
         self.approve(self.run_to_notification())
         task = self.row()
         self.assertEqual(task["status"], "done")
         self.assertEqual(
             [r["operation"] for r in task["receipts"]],
-            ["create issue", "publish branch", "create pull request", "reply"],
+            ["create issue", "open pull request", "reply"],
         )
         self.assertEqual(
-            [r["connection"] for r in task["receipts"]], [self.github["id"]] * 3 + [self.slack["id"]]
+            [r["connection"] for r in task["receipts"]], [self.github["id"]] * 2 + [self.slack["id"]]
         )
         self.assertEqual(
             [p.rsplit("/", 1)[-1] for p, _ in self.writes],
@@ -292,8 +295,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.engine.close()
         self.engine = Engine(self.state_dir, lambda: self.now)
         self.engine.add_project(selfcheck.PROJECT, [str(self.repo)])
-        self.approve(self.prepare("publish branch"))
-        self.approve(self.prepare("create pull request"))
+        self.approve(self.prepare("open pull request"))
         review = self.prepare("submit PR review")
         self.assertEqual(review["destination"], self.pr_url)
         self.assertEqual(review["payload"]["commit_id"], "newcommit")
@@ -383,16 +385,56 @@ class BugIntegrationTests(unittest.TestCase):
         coded = dict(outcome="done", kind="coding", text="Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
         with patch("worker.run_agent", return_value=coded):
-            branch = self.prepare("publish branch")
+            branch = self.prepare("open pull request")
         self.assertEqual(self.row()["kind"], "bug")
         self.approve(branch)
-        self.approve(self.prepare("create pull request"))
         self.engine.process(self.key)
         done = self.row()
         # The user wrote the issue, so the verified PR finishes it without a notice to themselves.
         self.assertEqual(done["status"], "done", done["result"])
         self.assertIn(self.pr_url, done["result"])
         self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
+
+    def proposed_fix(self):
+        self.key = self.own_issue()["id"]
+        coded = dict(outcome="done", kind="coding", text="Sum the values.",
+                     files=[dict(path="report.py", content=self.fixed)])
+        with patch("worker.run_agent", return_value=coded):
+            return self.prepare("open pull request")
+
+    def failing_pull_request(self, error):
+        def github(url, token, params=None, body=None, method=None):
+            if body is not None and url.endswith("/pulls"):
+                raise error
+            return self.transport(url, token, params, body, method)
+        return patch("connectors._http", side_effect=github)
+
+    def test_refused_pull_request_keeps_the_branch_and_proposes_only_the_pull_request(self):
+        fix = self.proposed_fix()
+        with self.failing_pull_request(connectors.Rejected("Provider returned HTTP 422.")), self.assertRaises(ValueError):
+            self.engine.action(dict(op="approve", id=self.key, version=fix["version"]))
+        row = self.row()
+        self.assertEqual((row["status"], row["milestones"]["revision"]), ("failed", "newcommit"))
+        self.assertIn("is published, but GitHub refused its pull request", row["result"])
+        self.assertEqual([r["operation"] for r in row["receipts"]], ["publish branch"])
+        self.engine.action(dict(op="retry", id=self.key))
+        self.approve(self.prepare("create pull request"))
+        self.engine.process(self.key)
+        self.assertEqual(self.row()["status"], "done", self.row()["result"])
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
+
+    def test_uncertain_pull_request_is_recorded_with_its_verified_branch(self):
+        fix = self.proposed_fix()
+        with self.failing_pull_request(TimeoutError("timed out")), self.assertRaises(ValueError):
+            self.engine.action(dict(op="approve", id=self.key, version=fix["version"]))
+        row = self.row()
+        self.assertEqual(row["status"], "uncertain")
+        branch = dict(branch=fix["payload"]["branch"], base="main", issue=7, revision="newcommit")
+        with patch("bugflow.reconcile_branch", return_value=branch) as verify:
+            self.engine.action(dict(op="reconcile", id=self.key, version=row["version"], delivered=True, number=8))
+        verify.assert_called_once()
+        done = self.row()["milestones"]
+        self.assertEqual((done["pr"], done["branch"], done["url"]), (8, fix["payload"]["branch"], self.pr_url))
 
     def test_issue_edits_drafted_as_a_reply_still_become_a_fix_branch(self):
         # An agent that writes up its finished edits as a draft (say, a PR description) must not post that
@@ -402,10 +444,9 @@ class BugIntegrationTests(unittest.TestCase):
         coded = dict(outcome="draft", kind="coding", text="**PR title:** Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
         with patch("worker.run_agent", return_value=coded):
-            branch = self.prepare("publish branch")
+            branch = self.prepare("open pull request")
         self.assertEqual(self.row()["kind"], "bug")
         self.approve(branch)
-        self.approve(self.prepare("create pull request"))
         self.engine.process(self.key)
         self.assertEqual(self.row()["status"], "done", self.row()["result"])
         self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
@@ -419,10 +460,9 @@ class BugIntegrationTests(unittest.TestCase):
         coded = dict(outcome="draft", kind="pull_request", text="**PR title:** Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
         with patch("worker.run_agent", return_value=coded):
-            branch = self.prepare("publish branch")
+            branch = self.prepare("open pull request")
         self.assertEqual(self.row()["kind"], "bug")
         self.approve(branch)
-        self.approve(self.prepare("create pull request"))
         self.engine.process(self.key)
         self.assertEqual(self.row()["status"], "done", self.row()["result"])
         self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
@@ -450,7 +490,7 @@ class BugIntegrationTests(unittest.TestCase):
         coded = dict(outcome="done", kind="coding", text="Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
         with patch("worker.run_agent", return_value=coded):
-            stale = self.prepare("publish branch")
+            stale = self.prepare("open pull request")
         old = self.base
         self.assertEqual(stale["payload"]["sha"], old)
         self.advance(files)
@@ -464,7 +504,7 @@ class BugIntegrationTests(unittest.TestCase):
 
     def finish_replacement(self, stale, old, agent):
         with patch("worker.run_agent", side_effect=agent):
-            fresh = self.prepare("publish branch")
+            fresh = self.prepare("open pull request")
         self.assertEqual(fresh["payload"]["sha"], self.base)
         self.assertNotEqual(fresh["payload"]["sha"], old)
         self.assertGreater(fresh["version"], stale["version"])
@@ -473,7 +513,7 @@ class BugIntegrationTests(unittest.TestCase):
             self.engine.action(dict(op="approve", id=self.key, version=stale["version"]))
         self.assertEqual(self.writes, [], "Only the replacement proposal can be approved")
         self.approve(fresh)
-        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs"])
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
         self.assertEqual(self.file.read_text(), "# User's outstanding changes\n")
         kinds = [kind for kind, in self.engine.db.conn.execute("SELECT kind FROM activity WHERE task=?", (self.key,))]
         self.assertIn("Moved to the new default branch", kinds)
@@ -1109,5 +1149,5 @@ class BugIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflict"):
             self.engine.action(dict(op="approve", id=self.key, version=task["version"]))
         self.assertEqual(self.row()["status"], "failed")
-        self.assertEqual(len(self.row()["receipts"]), 3)
+        self.assertEqual(len(self.row()["receipts"]), 2)
         self.assertFalse(any(path == "/api/chat.postMessage" for path, _ in self.writes))

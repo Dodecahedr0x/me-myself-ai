@@ -71,7 +71,7 @@ function answerControl(t) {
   return '<div class="queue-answers">'+control+'</div>';
 }
 function proposalPreviewText(t) {
-  if (t.operation!=="publish branch") return t.draft;
+  if (!["publish branch","open pull request"].includes(t.operation)) return t.draft;
   const branch=structuredDraft(t), outline=t.draft_outline;
   if (Array.isArray(branch?.files)) return "Publish "+branch.files.length+" changed files: "+branch.message;
   return outline?"Publish "+outline.files+" changed files: "+outline.message:t.draft;

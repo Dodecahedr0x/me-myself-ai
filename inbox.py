@@ -33,6 +33,18 @@ def first_sentence(text):
     return line[: cut.start() + 1] if cut and cut.start() < 160 else line
 
 
+REPLY_ASK = "Approve this reply to {}?"
+OPERATION_ASKS = {
+    "create issue": "Open this issue in {}?",
+    "open pull request": "Push this fix and open its pull request in {}?",
+    "publish branch": "Publish the fix branch {}?",
+    "create pull request": "Open this pull request in {}?",
+    "submit PR review": "Post this review on {}?",
+    "merge pull request": "Merge {}?",
+    "calendar_event": "Add this event to your calendar?",
+}
+
+
 def ask(t):
     """Line one of a row: what the agent needs from the user, under 110 characters."""
     status = t["status"]
@@ -47,8 +59,7 @@ def ask(t):
     if t.get("ask"):
         return one_line(t["ask"])
     if status == "review":
-        what = t.get("operation") or "reply"
-        return one_line(f"Approve this {what}" + (f" to {t['destination']}" if t.get("destination") else "") + "?")
+        return one_line(OPERATION_ASKS.get(t.get("operation"), REPLY_ASK).format(t.get("destination") or "its thread"))
     if status == "done":
         return one_line("Done: " + t["title"])
     return one_line(t["title"])
@@ -59,6 +70,7 @@ def _approvable(t):
 
 
 TRUST_VERBS = {"reply": "send replies", "create issue": "file issues", "publish branch": "publish branches",
+               "open pull request": "push fixes and open their pull requests",
                "create pull request": "open pull requests", "submit PR review": "post reviews",
                "merge pull request": "merge pull requests", "calendar_event": "add calendar events"}
 

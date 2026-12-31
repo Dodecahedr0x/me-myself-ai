@@ -203,7 +203,7 @@ One completed external action moves the task forward. The agent examines the rem
 
 ### Coding work on a GitHub issue
 
-Coding work on an open GitHub issue uses the same workflow. The agent can report that it finished, or it can return a draft. If the task then has saved edits, the task becomes a bug fix. It proposes the fix branch for approval, and then the pull request. It does not close as done, and it does not post the draft as an issue comment.
+Coding work on an open GitHub issue uses the same workflow. The agent can report that it finished, or it can return a draft. If the task then has saved edits, the task becomes a bug fix. It proposes the fix branch and its pull request for one approval. It does not close as done, and it does not post the draft as an issue comment.
 
 An agent can write a description of a pull request for its edits. Then the app opens that pull request, and does not post the description on the issue. Such a comment leaves the edits unpublished, and the app can find it as new work.
 
@@ -239,6 +239,28 @@ The diff obeys these rules:
 - The app cuts the diff of a file at 400 lines and marks it as shortened. The line counts and the full content stay complete.
 - A current file that is not UTF-8 text gets no diff.
 - The diff is only in the preview. The app builds the published tree from the exact path, mode and content entries.
+
+#### One approval for the branch and its pull request
+
+The operation is `open pull request`. The preview also has the title, the branches and the exact description of the pull request. After the approval, the executor publishes the branch and then opens the pull request.
+
+```mermaid
+flowchart TD
+    Approve[The user approves the fix] --> Exists{Is the branch on GitHub?}
+    Exists -->|no| Push[Publish the branch]
+    Exists -->|yes, and it is the reviewed one| Open[Open the pull request]
+    Exists -->|yes, and it is different| Refuse[Stop without a write]
+    Push --> Open
+    Open -->|opened| Done[Record the branch and the pull request]
+    Open -->|refused| Failed[Record the branch, and the task fails]
+    Open -->|outcome not known| Uncertain[The user records the outcome]
+    Failed -->|retry| Only[Propose only the pull request]
+```
+
+- **Refused pull request.** The branch is then on GitHub. The app records it with a receipt, and the task fails with the reason. A retry proposes only the pull request, for a new approval.
+- **Outcome not known.** If the user records a delivery, the user gives the number of the pull request. The app also makes sure that the branch is the reviewed one. If the user records no delivery, a new approval uses the published branch. The parent, the message and all files of the branch must agree with the preview.
+- **Trust.** `open pull request` is its own action. A grant for branches or for pull requests does not cover it.
+- **Earlier builds.** An old proposal that publishes only the branch still works. The task then proposes the pull request.
 
 A moved base or a newly assigned issue stops the delivery. The pull request must target the recorded base from the published fix branch and revision. It must also link the original open issue.
 
@@ -468,7 +490,7 @@ The fixture suite covers these items in the files that each item names. If an it
 23. If an issue and a linked pull request exist after a restart, the agent resumes from the missing evidence. A pull request with conflicts or a notification that the reporter did not get keeps the bug task open. (`tests/test_bug_integration.py`)
 24. An email asks for a price and a delivery date. If the answer gives only the price, the task stays incomplete. A delivered answer with both satisfies the task. (The [evaluation scenario](evaluations.md) `email-missing-fact` covers a fact that no source contains.)
 25. A sent email that promises a Friday update can complete the email task and leave a separate Friday follow-up open. If the app processes the delivery event again or finds the same sent message again, there is one follow-up for that promise. (`tests/test_engine.py` covers one follow-up for one delivery. The evaluation scenario `promise-follow-up` covers a promise in a sent reply.)
-26. A coding task on an open GitHub issue that finishes with edits proposes a fix branch, then a pull request. On an issue of the user, the verified pull request completes the task with no notification write. (`tests/test_bug_integration.py`)
+26. A coding task on an open GitHub issue that finishes with edits proposes a fix branch and its pull request for one approval. On an issue of the user, the verified pull request completes the task with no notification write. (`tests/test_bug_integration.py`)
 27. After an upgrade, a task that was closed as done with unpublished edits for a still-open issue goes to the queue again once. The app sets its worktree aside. (`tests/test_bug_integration.py`)
 28. A mismatch of the repository, branch revision, file type, pull request head or issue link prevents completion. (`tests/test_bugflow.py`)
 29. If the default branch moved but did not touch the edited files, the preview uses its current revision. (`tests/test_bugflow.py`)
@@ -504,6 +526,9 @@ Three files cover this group: `tests/test_worker.py`, `tests/test_bugflow.py` an
 51. A task that names `owner/project#1` receives the state of the issue and the cross-referenced pull requests. It also receives the fix task for #1 from another instance, with its branch and pull request. (`tests/test_engine.py`)
 52. An agent asks "Which PR has the fix for #1, and is it merged?". The app runs it again with `state_question`, and its done result arrives without a question. (`tests/test_engine.py`)
 53. An agent asks the user to try a change in a browser. The app runs it again with `check_request`, and its `unverified` list goes into the done result. A second such question goes to the user. A question about the product never goes back. (`tests/test_engine.py`)
+54. One approval publishes the fix branch and opens its pull request. (`tests/test_bugflow.py`, `tests/test_bug_integration.py`)
+55. If GitHub refuses the pull request, the task fails and keeps the receipt of the branch. A retry proposes only the pull request and does not publish the branch again. (`tests/test_bugflow.py`, `tests/test_bug_integration.py`)
+56. A second send uses a published branch only if its parent, message and files are the reviewed ones. If not, the app writes nothing. (`tests/test_bugflow.py`)
 
 ### Not verified by the fixtures
 

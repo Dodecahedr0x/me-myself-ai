@@ -4,7 +4,7 @@ import json
 
 import worker
 
-from .common import REVIEW_ERRORS, REVIEW_ROUNDS
+from .common import BRANCH_OPERATIONS, REVIEW_ERRORS, REVIEW_ROUNDS
 
 
 class Review:
@@ -23,7 +23,7 @@ class Review:
             thread=self.thread_context(e) if e else [],
             now=self.now(),
         )
-        if t.get("operation") != "publish branch" or not proposal:
+        if t.get("operation") not in BRANCH_OPERATIONS or not proposal:
             # A branch proposal already carries the full files.
             context["changes"] = t.get("changes", [])
         self.fit_review_budget(context)
@@ -106,10 +106,10 @@ class Review:
     def return_for_changes(self, t, outcome, summary, changes):
         """Queue the ticket again with the changes the review requires."""
         # A branch proposal repeats whole files that are already in the worktree.
-        text = outcome == "review" and t.get("operation") != "publish branch"
+        text = outcome == "review" and t.get("operation") not in BRANCH_OPERATIONS
         t.update(status="queued", previous_attempt=t["draft"] if text else t["result"],
                  draft="", reason="Changes requested: " + summary)
-        if t.get("changes") and (outcome == "done" or t.get("operation") == "publish branch"):
+        if t.get("changes") and (outcome == "done" or t.get("operation") in BRANCH_OPERATIONS):
             t["partial_changes"] = True  # the edits stay, and an agent works on them again
         self.save(t, "\n- ".join(["Agent review requested changes: " + summary, *changes]))
 

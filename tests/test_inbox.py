@@ -61,6 +61,8 @@ class InboxTests(unittest.TestCase):
     def test_rows_without_an_agent_ask_get_a_line_one_under_110_characters(self):
         review = self.draft()
         self.assertEqual(inbox.ask(review), "Approve this reply to channel/thread?")
+        fix = dict(review, operation="open pull request", destination="owner/repo")
+        self.assertEqual(inbox.ask(fix), "Push this fix and open its pull request in owner/repo?")
         failed = dict(status="failed", title="T", result="Claude Code failed to complete this request. Check sign-in.")
         self.assertEqual(inbox.ask(failed), "Failed: Claude Code failed to complete this request.")
         long = dict(status="question", title="T", question="Which " + "very " * 40 + "long thing?")

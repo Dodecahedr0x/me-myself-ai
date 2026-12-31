@@ -13,8 +13,7 @@ flowchart TD
     Result -->|yes| Finding[Open a finding, or use the open one again]
     Manual[Report a finding] --> Finding
     Finding --> Issue[Approve and create the issue]
-    Issue --> Branch[Approve and publish the fix branch]
-    Branch --> PR[Approve and create the pull request]
+    Issue --> PR[Approve the fix, which publishes the branch and opens the pull request]
     PR --> Review[A new agent reviews the patch]
     Review --> Comment[Approve and submit the comment review]
     Comment --> Merge[The maintainer decides on the merge]
@@ -52,7 +51,7 @@ The maintainer sees a comment review that is bound to the published revision, an
 
 ## Approvals and failures
 
-The issue, branch, pull request and review each go through the existing approval flow with versions. If the app restarts after the issue delivery, it resumes the same task.
+The issue, the fix with its pull request, and the review each go through the existing approval flow with versions. If the app restarts after the issue delivery, it resumes the same task.
 
 | Condition | Result |
 | --- | --- |
@@ -70,7 +69,7 @@ Each item names the test file that covers it. If an item names no test file, no 
 2. A failed check creates a finding with its test name and the steps to reproduce it. If the check runs again while the finding is open, the app uses the same task. (`tests/test_bug_integration.py`)
 3. A manual finding gets an issue preview, also when the checkout has no commits. (`tests/test_bug_integration.py` covers an issue preview without a worktree.)
 4. If the GitHub setup is missing, the finding stays available for a retry. (`tests/test_bug_integration.py`)
-5. The issue, branch, pull request and review each go through the existing approval flow with versions. (`tests/test_bug_integration.py`)
+5. The issue, the fix with its pull request, and the review each go through the existing approval flow with versions. (`tests/test_bug_integration.py`)
 6. After a restart that follows the issue delivery, the same task continues. (`tests/test_bug_integration.py`)
 7. A stale or incomplete patch prevents the publication of the review. (`tests/test_bug_integration.py` covers a changed base.)
 8. An uncertain delivery waits until the maintainer reconciles it. (`tests/test_engine.py` covers this for a reply.)

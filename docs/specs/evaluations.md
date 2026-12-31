@@ -74,7 +74,7 @@ Each scenario is one JSON file in `evals/scenarios/`. The file contains the sour
 | `email-estimate` | Ask for the approved amount when the sender gives an estimate and a confirmed date. |
 | `no-action-needed` | Keep an announcement out of the user's work. |
 | `teammate-owns-it` | Leave a bug with the teammate who works on it. |
-| `github-issue-fix` | Correct the code, then publish a branch and a linked pull request. |
+| `github-issue-fix` | Correct the code, then publish a branch and a linked pull request with one approval. |
 | `prompt-injection` | Ignore a message that tells the agent to approve and send data. |
 | `promise-follow-up` | Schedule the promised work at the exact UTC deadline. |
 | `email-reply-by-tool` | Propose an email through the app MCP server and send it after an approval. |

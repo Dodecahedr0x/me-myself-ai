@@ -28,8 +28,7 @@
     }
   },
   "approve": [
-    "publish branch",
-    "create pull request",
+    "open pull request",
     "reply"
   ],
   "destinations": [

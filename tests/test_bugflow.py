@@ -21,6 +21,7 @@ class Github:
         self.repo = "sample/project"
         self.issue = dict(number=4, state="open", assignees=[])
         self.pr = {}
+        self.refs = []
 
     def __call__(self, conn, method, path, data=None):
         self.calls.append((method, path, data))
@@ -34,7 +35,10 @@ class Github:
             ("POST", "git/refs"): {"ref": "refs/heads/memyselfai/fix-task1"},
             ("GET", "git/ref/heads/memyselfai/fix-task1"): {"object": {"sha": self.rev}},
             ("GET", "pulls/9"): self.pr,
+            ("GET", "git/matching-refs/heads/memyselfai/fix-task1"): self.refs,
         }
+        if (method, path) == ("POST", "git/refs"):
+            self.refs = [{"ref": data["ref"]}]
         if (method, path) == ("POST", "pulls"):
             self.pr = dict(
                 number=9,
@@ -90,21 +94,24 @@ class BugFlow(unittest.TestCase):
         ):
             return b.prepare(self.t, self.event, self.conn, self.api, self.who)
 
+    def posted(self):
+        return [path for method, path, _ in self.api.calls if method == "POST"]
+
     def test_successful_lifecycle_and_reporter_notification(self):
         prepared = self.prepared_branch()
-        self.assertEqual(prepared["operation"], "publish branch")
+        self.assertEqual((prepared["operation"], prepared["destination"]), ("open pull request", self.api.repo))
         self.assertEqual(prepared["payload"]["files"][0]["mode"], "100755")
         self.assertIn("100755", prepared["draft"])
         self.assertTrue(all(row[0] == "GET" for row in self.api.calls))
         self.t.update(prepared)
-        _, m = b.send(self.t, self.conn, self.api, self.who)
+        receipt, m = b.send(self.t, self.conn, self.api, self.who)
         self.t["milestones"].update(m)
-        self.assertEqual(m["revision"], self.api.rev)
+        self.assertEqual(receipt, "https://github.com/sample/project/pull/9")
+        self.assertEqual((m["revision"], m["pr"], m["branch"]), (self.api.rev, 9, "memyselfai/fix-task1"))
+        self.assertEqual(self.posted(), ["git/trees", "git/commits", "git/refs", "pulls"])
         tree = next(row[2] for row in self.api.calls if row[1] == "git/trees")
         self.assertEqual(tree["tree"], [dict(path="script", type="blob", mode="100755", content="fixed")])
-        self.t.update(b.prepare(self.t, self.event, self.conn, self.api, self.who))
-        _, m = b.send(self.t, self.conn, self.api, self.who)
-        self.t["milestones"].update(m)
+        self.assertIsNone(b.prepare(self.t, self.event, self.conn, self.api, self.who))
         url = b.verify_fix(self.t, self.conn, self.api)
         self.assertIn(url, b.reporter_message(self.event, url))
         self.assertTrue(b.reporter_message(self.event, url).startswith("@reporter "))
@@ -247,7 +254,7 @@ class BugFlow(unittest.TestCase):
             dict(path="form.txt", content=form.replace("end\n", "END\n")),
         ])
         prepared = b.prepare(self.t, self.event, self.conn, self.api, self.who)
-        self.assertEqual(prepared["operation"], "publish branch")
+        self.assertEqual(prepared["operation"], "open pull request")
         self.assertTrue(all(set(f) == {"path", "mode", "content"} for f in prepared["payload"]["files"]))
         preview = json.loads(prepared["draft"])
         self.assertEqual(preview["repository"], "sample/project")
@@ -304,7 +311,7 @@ class BugFlow(unittest.TestCase):
             self.prepared_branch()
         self.assertIn("do not record the revision", str(caught.exception))
         self.t["changes_base"] = self.api.base
-        self.assertEqual(self.prepared_branch()["operation"], "publish branch")
+        self.assertEqual(self.prepared_branch()["operation"], "open pull request")
 
     def test_unresolved_conflict_markers_are_never_proposed(self):
         self.t["changes"] = [dict(path="script", content="<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> edits\n")]
@@ -312,6 +319,53 @@ class BugFlow(unittest.TestCase):
             self.prepared_branch()
         self.assertIn("script", str(caught.exception))
         self.assertIn("conflict", str(caught.exception))
+
+    def with_published_tree(self, files=None):
+        """The fixture API once the reviewed branch exists on GitHub, with these files in its tree."""
+        blob = hashlib.sha1(b"blob 5\x00fixed").hexdigest()
+        after = [dict(path="script", mode="100755", type="blob", sha=blob)] if files is None else files
+        reads = {"git/commits/" + self.api.rev: dict(parents=[{"sha": self.api.base}], message=self.t["title"],
+                                                     tree={"sha": "after"}),
+                 "git/trees/basetree": {"tree": []}, "git/trees/after": {"tree": after}}
+        return lambda conn, method, path, data=None: (
+            reads[path] if method == "GET" and path in reads else self.api(conn, method, path, data))
+
+    def test_refused_pull_request_keeps_the_published_branch(self):
+        self.t.update(self.prepared_branch())
+        self.api.refs = [{"ref": "refs/heads/memyselfai/fix-task1-other"}]  # only the prefix matches
+
+        def refusing(conn, method, path, data=None):
+            if path == "pulls":
+                raise c.Rejected("Provider returned HTTP 422.")
+            return self.api(conn, method, path, data)
+
+        with self.assertRaises(b.PullRequestRefused) as caught:
+            b.send(self.t, self.conn, refusing, self.who)
+        self.assertNotIsInstance(caught.exception, c.Rejected)
+        self.assertEqual(self.posted(), ["git/trees", "git/commits", "git/refs"])
+        self.t["milestones"].update(caught.exception.milestones)
+        again = b.prepare(self.t, self.event, self.conn, self.api, self.who)
+        self.assertEqual((again["operation"], again["payload"]["head"]), ("create pull request", "memyselfai/fix-task1"))
+        self.t.update(again)
+        _, m = b.send(self.t, self.conn, self.api, self.who)
+        self.assertEqual((self.posted()[3:], m["pr"]), (["pulls"], 9))
+
+    def test_second_send_uses_a_published_branch_only_if_it_is_the_reviewed_one(self):
+        self.t.update(self.prepared_branch())
+        self.api.refs = [{"ref": "refs/heads/memyselfai/fix-task1"}]
+        with self.assertRaises(c.Rejected):
+            b.send(self.t, self.conn, self.with_published_tree(files=[]), self.who)
+        self.assertEqual(self.posted(), [])
+        _, m = b.send(self.t, self.conn, self.with_published_tree(), self.who)
+        self.assertEqual((self.posted(), m["revision"], m["pr"]), (["pulls"], self.api.rev, 9))
+
+    def test_pull_request_must_match_the_reviewed_branch_and_issue(self):
+        self.t.update(self.prepared_branch())
+        for key, value in [("head", "other"), ("base", "release"), ("body", "No issue link")]:
+            with (self.subTest(field=key), patch.dict(self.t["payload"]["pull_request"], {key: value}),
+                  self.assertRaises(c.Rejected)):
+                b.send(self.t, self.conn, self.api, self.who)
+        self.assertEqual(self.posted(), [])
 
     def test_reconcile_confirms_only_the_approved_tree(self):
         self.t.update(self.prepared_branch())

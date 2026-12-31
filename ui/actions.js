@@ -88,7 +88,7 @@ function chooseCheckout(id,t) {
   openForm("answer","Choose repository",selectField("text","Local repository",[["","Choose a repository"],...paths.map(p=>[p,p])],""),"Submit answer",{id,version:t.version},t.question);
 }
 // Deliveries that GitHub numbers, so a verified one can be linked.
-const deliveryNumbers={"create issue":"Verified issue number","create pull request":"Verified pull request number","submit PR review":"GitHub review ID"};
+const deliveryNumbers={"create issue":"Verified issue number","open pull request":"Verified pull request number","create pull request":"Verified pull request number","submit PR review":"GitHub review ID"};
 function reconcileForm(id,t) {
   const number=deliveryNumbers[t.operation];
   openForm("reconcile","Record delivery outcome",facts([["Operation",t.operation||"reply"],["Account",t.account],["Destination",t.destination],["Subject",t.subject],["Version",t.version]])+draftPreview(t)+

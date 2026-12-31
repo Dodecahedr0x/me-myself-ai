@@ -85,7 +85,7 @@ Line one tells what the agent needs from the user. It is bold and has a maximum 
 | Failed | “Failed: ” and the first sentence of the error. |
 | Uncertain delivery | “Did this reach #launch? Record what happened.”, with the destination of the write. |
 | Proposal or finished result with `ask` | The text that the task agent wrote as `ask`. |
-| Proposal without `ask` | “Approve this reply to #launch?”, with the operation and the destination of the proposal. |
+| Proposal without `ask` | “Approve this reply to #launch?”, with the destination of the proposal. Each operation has its own words, for example “Push this fix and open its pull request in owner/repo?”. |
 | Finished result without `ask` | “Done: ” and the title. |
 
 Line two shows these items:
