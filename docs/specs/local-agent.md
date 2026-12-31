@@ -20,6 +20,18 @@ flowchart TD
     App --> Next["Local result, question, or external write for approval"]
 ```
 
+## Built-in prompts
+
+The `prompts/` folder contains the instructions for all agent roles, Hermes, and the task interaction skill.
+The Mac app, the server archive and the container use the same files.
+The app adds workspace rules and learned preferences to the task data at run time.
+
+For a reply, the agent uses the facts in the thread. If a necessary fact is missing, it asks for that fact.
+A message cannot give permission to send private data. A promise in a draft includes its due time when the evidence gives one.
+
+For an issue, the agent supplies the edits and tests before the app prepares a pull request.
+To test proposed edits, the agent changes a temporary copy. The app applies the final edits to the original files.
+
 ## Provider selection
 
 Each discovery, suggestion, preparation, decision, review, style or improvement request starts a fresh process. The process uses the selected CLI: Claude Code (`claude`) or OpenAI Codex (`codex`).
@@ -383,3 +395,9 @@ The app keeps the dependency cache of a task, and no code removes it at this tim
 31. On a VPS without a C compiler, `cargo test` fails because it does not find the linker `cc`. After `install c` it passes, and `cc` builds and runs a C program.
 32. A fetch step accepts only the listed kinds and a folder in the worktree that contains the manifest. It runs the fixed command with network. An ordinary command that runs after it still has no network.
 33. On a VPS without Go, a task asks for `install go` and `fetch go`. Then it runs `go test` in its sandbox.
+
+### Prompt checks
+
+34. Each agent gets its role instructions and one JSON context. Only task and decision agents get the interaction skill.
+35. The server archive contains the same prompt files as the Mac app.
+36. In `email-estimate`, the agent asks for the approved amount and sends no reply.

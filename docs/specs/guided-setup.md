@@ -98,7 +98,7 @@ sequenceDiagram
 ### The steps of a run
 
 1. **Connect.** The app opens one SSH connection in batch mode, and each later step uses it again. The app makes sure that the server has Linux with systemd. It finds if the login is root, has sudo without a password, or needs a sudo password. It also finds an existing installation.
-2. **Copy the app.** The app sends the service files (`*.py`, `ui`, `vendor`, `deploy` and `skills`) as a tar archive. They go to a temporary folder in the home folder of the SSH user.
+2. **Copy the app.** The app sends the service files (`*.py`, `ui`, `vendor`, `deploy` and `prompts`) as a tar archive. They go to a temporary folder in the home folder of the SSH user.
 3. **Install the service.** The app runs `deploy/install-vps.sh` as root. If the app is already on the server, this step updates the code and keeps the workspace, the key and the logins. The step also sets the [firewall](#firewall).
 4. **Install the task agent.** The app installs the CLI that is selected on the Mac, `@anthropic-ai/claude-code` or `@openai/codex`. It uses npm for the service user. If the CLI is already installed, the app does not install it again.
 5. **Start the service.** The app waits until the service is active, for a maximum of 60 seconds.

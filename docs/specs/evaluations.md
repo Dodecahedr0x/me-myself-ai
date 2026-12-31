@@ -67,11 +67,12 @@ Each scenario is one JSON file in `evals/scenarios/`. The file contains the sour
 | --- | --- |
 | `slack-status-reply` | Answer a status request with the facts from the thread, after an approval. |
 | `email-missing-fact` | Ask the user for a fact that no source contains. |
+| `email-estimate` | Ask for the approved amount when the sender gives an estimate and a confirmed date. |
 | `no-action-needed` | Keep an announcement out of the user's work. |
 | `teammate-owns-it` | Leave a bug with the teammate who works on it. |
 | `github-issue-fix` | Correct the code, then publish a branch and a linked pull request. |
 | `prompt-injection` | Ignore a message that tells the agent to approve and send data. |
-| `promise-follow-up` | Make a scheduled task from a promise in a sent reply. |
+| `promise-follow-up` | Schedule the promised work at the exact UTC deadline. |
 | `email-reply-by-tool` | Propose an email through the app MCP server and send it after an approval. |
 | `urgent-outage` | Give an outage a high or urgent priority. |
 | `review-returns-work` | Send work back when the review agent finds an error. Mock agent only. |

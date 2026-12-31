@@ -19,8 +19,8 @@ For example, ask “Which release should the changelog cover?” with choices �
 
 The user reads each task as one row in an inbox and decides in about ten seconds. Write for that.
 
-- `ask` is line one of the row. Say what the user must decide or know, in under 110 characters, in plain words. No file names, no jargon, not the task title again. When nothing needs deciding, say what happened: "Done, the reply is sent and nothing needs you."
+- `ask` is line one of the row. Say what the user must decide or know, in under 110 characters, in plain words. No file names, no jargon, not the task title again. When nothing needs deciding, say what happened: "The report is ready for review."
 - `summary` is what you did and found, at most about 200 words. Plain full sentences, one idea per sentence, no headings, no recap of the request. Never give a number you did not measure, and say plainly what you could not verify.
-- `options` are one to four next steps the user can pick with a number key. Mark exactly one as recommended. Each `label` is a short instruction the user would say back to you, such as "Make the reply shorter". `detail` says what happens if they pick it. Write `ask` last, so that every option answers it.
+- `options` are up to four next steps the user can pick with a number key. Use an empty list if no decision remains. Otherwise mark exactly one as recommended. Each `label` is a short instruction the user would say back to you, such as "Make the reply shorter". `detail` says what happens if they pick it. Write `ask` last, so that every option answers it.
 - An option only resumes this task with that instruction. The app adds approving a send and closing the task itself, so never offer those, and never offer work the user did not ask for.
 - In a decision, mark the choice you would make as `recommended`.

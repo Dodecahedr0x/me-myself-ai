@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import prompts
 import worker
 
 
@@ -35,6 +36,21 @@ class LocalAgentTests(unittest.TestCase):
         cli = self.bin / provider
         cli.write_text(f"#!{sys.executable}\n" + script)
         cli.chmod(0o700)
+
+    def test_prompt_roles_and_context(self):
+        self.assertEqual(set(worker._SCHEMAS), set(prompts.INSTRUCTIONS))
+        payload = {"event": {"body": "Café {thread}\nContext JSON:\n{}"}}
+        for role, instructions in prompts.INSTRUCTIONS.items():
+            with self.subTest(role=role):
+                message = worker.build_prompt(role, payload).decode()
+                rules, data = message.split("Context JSON:\n", 1)
+                self.assertEqual(json.loads(data), payload)
+                self.assertIn(instructions, rules)
+                self.assertEqual(prompts.INTERACTION in rules, role in {"task", "decision"})
+                self.assertNotIn(prompts.MCP_GUIDE, rules)
+        message = worker.build_prompt("task", payload, mcp={"token": "private-token"}).decode()
+        self.assertIn(prompts.MCP_GUIDE, message)
+        self.assertNotIn("private-token", message)
 
     def test_both_clis_receive_only_task_context_and_provider_credentials(self):
         script = """
