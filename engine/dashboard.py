@@ -29,24 +29,33 @@ class Dashboard:
         if isinstance(t.get("payload"), dict):
             t["payload"] = {k: v for k, v in t["payload"].items() if k == "commit_id"}
         if preview:
-            cut = sorted(k for k, v in t.items() if isinstance(v, str) and len(v) > self.PREVIEW)
-            if "draft" in cut:
-                # A branch proposal's draft is JSON; rows still name its file count and message.
-                try:
-                    data = json.loads(t["draft"])
-                except ValueError:
-                    data = None
-                if isinstance(data, dict) and isinstance(data.get("files"), list):
-                    t["draft_outline"] = dict(files=len(data["files"]), message=str(data.get("message", ""))[: self.PREVIEW])
-            for k in cut:
-                t[k] = t[k][: self.PREVIEW]
-            if cut:
-                t["truncated"] = cut
+            self.shorten_texts(t)
         if self.instances.peers():
             record = self.instances.owner("task:" + t["id"])
             t["owner_here"] = bool(record and record["owner"] == self.instances.id)
             t["owner"] = self.instances.owner_name("task:" + t["id"])
         return t
+
+    def shorten_texts(self, t):
+        cut = sorted(k for k, v in t.items() if isinstance(v, str) and len(v) > self.PREVIEW)
+        if not cut:
+            return
+        outline = self.branch_outline(t["draft"]) if "draft" in cut else None
+        if outline:
+            t["draft_outline"] = outline
+        for k in cut:
+            t[k] = t[k][: self.PREVIEW]
+        t["truncated"] = cut
+
+    def branch_outline(self, draft):
+        """A branch proposal's draft is JSON; rows still name its file count and message."""
+        try:
+            data = json.loads(draft)
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+            return None
+        return dict(files=len(data["files"]), message=str(data.get("message", ""))[: self.PREVIEW])
 
     def task_view(self, task_id):
         """One task with its full text, as opened in the page."""
@@ -66,17 +75,7 @@ class Dashboard:
     def state(self):
         with self.db.lock:
             connections = self.db.rows("connections")
-            inventories = {}
-            for source in connections:
-                if self.scope.connection(source):
-                    source["status"] = "Ignored"
-                if source.get("github_parent") and not source.get("unavailable"):
-                    inventories.setdefault(source["github_parent"], []).append(
-                        {"name": source["config"]["repository"], "status": source["status"]}
-                    )
-            for c in connections:
-                if c.get("auth_method") == "gh_account":
-                    c["repositories"] = inventories.get(c["id"], [])
+            self.describe_connections(connections)
             parents = self.activity_parents(connections)
             # The log is unbounded; send only the newest events and a summary.
             # See docs/specs/dashboard.md#responsiveness-with-a-large-activity-log.
@@ -85,14 +84,7 @@ class Dashboard:
             # The page polls this every few seconds, so tasks carry previews; /api/task has the full text.
             tasks = [self.dashboard_task(t, preview=True) for t in self.db.dashboard_tasks()]
             now = self.now()
-            ranks = inbox.project_ranks(self.db.rows("projects"))
-            for place, t in enumerate(sorted(tasks, key=lambda t: inbox.importance(t, ranks, now))):
-                t.update(ask_line=inbox.ask(t), options=inbox.options(t, self.trustable(t)), urgent=inbox.urgent(t, now),
-                         importance=place, needs_you=inbox.needs_you(t))
-            if self.instances.peers():
-                for c in connections:
-                    if not self.owns("connection:" + c["id"]):
-                        c["owner"] = self.instances.owner_name("connection:" + c["id"])
+            self.describe_rows(tasks, now)
             return dict(
                 now=now,
                 tasks=sorted(tasks, key=lambda t: t["created"], reverse=True),
@@ -113,26 +105,56 @@ class Dashboard:
                 projects=sorted(self.db.rows("projects"), key=lambda p: not p.get("global")),
             )
 
+    def describe_connections(self, connections):
+        """Add what the page shows with each connection: ignored, an account's repositories, another owner."""
+        inventories = {}
+        for source in connections:
+            if self.scope.connection(source):
+                source["status"] = "Ignored"
+            if source.get("github_parent") and not source.get("unavailable"):
+                inventories.setdefault(source["github_parent"], []).append(
+                    {"name": source["config"]["repository"], "status": source["status"]}
+                )
+        paired = self.instances.peers()
+        for c in connections:
+            if c.get("auth_method") == "gh_account":
+                c["repositories"] = inventories.get(c["id"], [])
+            if paired and not self.owns("connection:" + c["id"]):
+                c["owner"] = self.instances.owner_name("connection:" + c["id"])
+
+    def describe_rows(self, tasks, now):
+        """Add each task's place in the user's order, what it asks and its numbered options."""
+        ranks = inbox.project_ranks(self.db.rows("projects"))
+        for place, t in enumerate(sorted(tasks, key=lambda t: inbox.importance(t, ranks, now))):
+            t.update(ask_line=inbox.ask(t), options=inbox.options(t, self.trustable(t)), urgent=inbox.urgent(t, now),
+                     importance=place, needs_you=inbox.needs_you(t))
+
     def task_diff(self, key):
         """The task worktree's changes against its base, for the pane beside the card. Read-only."""
-        t = self.db.get("tasks", key)
-        path = Path(t.get("worktree") or "") if t else None
-        if not path or not t.get("worktree") or not path.is_dir():
+        worktree = (self.db.get("tasks", key) or {}).get("worktree")
+        if not worktree or not Path(worktree).is_dir():
             raise ValueError("This task has no worktree on this instance.")
-        limit, parts = 300_000, []
         try:
-            run = lambda *args: subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=20,
-                                               check=True).stdout.decode("utf-8", "replace")
-            parts.append(run("diff", "--no-color", "--no-ext-diff", "HEAD"))
-            for name in [n for n in run("ls-files", "--others", "--exclude-standard", "-z").split("\0") if n][:50]:
-                file = path / name
-                if file.is_file() and not file.is_symlink():
-                    text = file.read_bytes()[:100_000].decode("utf-8", "replace")
-                    parts.append(f"New file {name}\n" + "".join("+" + line + "\n" for line in text.splitlines()))
+            text = self.worktree_changes(Path(worktree))
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("Could not read this task's changes.") from exc
-        text = "\n".join(p for p in parts if p)
+        limit = 300_000
         return {"diff": text[:limit], "truncated": len(text) > limit}
+
+    @staticmethod
+    def worktree_changes(path):
+        """Edits to tracked files, then the first 50 new files as added lines."""
+        def git(*args):
+            return subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=20,
+                                  check=True).stdout.decode("utf-8", "replace")
+
+        parts = [git("diff", "--no-color", "--no-ext-diff", "HEAD")]
+        for name in [n for n in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if n][:50]:
+            file = path / name
+            if file.is_file() and not file.is_symlink():
+                text = file.read_bytes()[:100_000].decode("utf-8", "replace")
+                parts.append(f"New file {name}\n" + "".join("+" + line + "\n" for line in text.splitlines()))
+        return "\n".join(p for p in parts if p)
 
     def gh_login(self):
         """The signed-in GitHub CLI account, if any, checked at most every two minutes."""

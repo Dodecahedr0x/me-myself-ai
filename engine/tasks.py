@@ -82,12 +82,16 @@ class Tasks:
         self.save(task, "Task created" if log else "")
         return task
 
+    def pause(self, t):
+        """Put the ticket aside and keep what resume() needs."""
+        if t["status"] != "paused":
+            t["paused_state"] = {**{k: t[k] for k in self.KEPT if k in t}, "user_only": [
+                k for k in ("unreviewed_version", "takeover_version") if t.get(k) == t["version"]]}
+        t.update(status="paused", reason="Paused by the workspace ignore list", draft="", question="")
+
     def save(self, t, message, connection=""):
         if t["status"] not in TERMINAL | BUSY and self.scope.task(t):
-            if t["status"] != "paused":
-                t["paused_state"] = {**{k: t[k] for k in self.KEPT if k in t}, "user_only": [
-                    k for k in ("unreviewed_version", "takeover_version") if t.get(k) == t["version"]]}
-            t.update(status="paused", reason="Paused by the workspace ignore list", draft="", question="")
+            self.pause(t)
         if t["status"] != "paused":
             t.pop("paused_state", None)
         if t["status"] != "question" or t.get("checkout_inaccessible"):
@@ -110,12 +114,17 @@ class Tasks:
         outcome = update.get("status")
         if outcome not in {"review", "done"}:
             return update
-        operation = update.get("operation", t.get("operation", "reply"))
-        closing = outcome == "done" and (t.get("receipts") or t.get("milestones"))
-        if (not self.settings().get("agent_review", True) or t.get("sample") or t.get("special") or closing
-                or (outcome == "review" and operation in UNREVIEWED_OPERATIONS and not update.get("issue_action"))):
+        if self.skips_agent_review(t, update):
             return dict(update, required_changes=[], previous_attempt="")
         return dict(update, status="reviewing", review_outcome=outcome, review_errors=0, due=0)
+
+    def skips_agent_review(self, t, update):
+        if not self.settings().get("agent_review", True) or t.get("sample") or t.get("special"):
+            return True
+        if update["status"] == "done":
+            return bool(t.get("receipts") or t.get("milestones"))  # it only closes work already delivered
+        operation = update.get("operation", t.get("operation", "reply"))
+        return operation in UNREVIEWED_OPERATIONS and not update.get("issue_action")
 
     def prioritize(self, t, value, by, reason=""):
         """Store a priority without a new version, so proposals and running agents stay valid."""
@@ -173,14 +182,9 @@ class Tasks:
         )
         q = response.get("question") or question
         category = response.get("kind") or t["kind"] or "decision"
-        categories = {category, t["kind"]}
-        if t["commitments"]:
-            categories.add("commitment")
-        authorized = all(self.rule(t["project"], kind) == "auto" for kind in categories)
-        if not self.settings()["dry"] and authorized and response.get("answer"):
-            answer = response["answer"]
-            if not any(f == {"question": q, "answer": answer} for f in t["feedback"]):
-                return dict(status="queued", feedback=t["feedback"] + [{"question": q, "answer": answer}])
+        entry = {"question": q, "answer": response.get("answer")}
+        if entry["answer"] and self.may_decide(t, category) and entry not in t["feedback"]:
+            return dict(status="queued", feedback=t["feedback"] + [entry])
         return dict(
             status="question",
             question=q,
@@ -191,6 +195,13 @@ class Tasks:
             reason="Waiting for your answer",
             awaits_evidence=bool(response.get("awaits_evidence")),
         )
+
+    def may_decide(self, t, category):
+        """Whether the user's rules let the agent answer this kind of question itself."""
+        categories = {category, t["kind"]}
+        if t["commitments"]:
+            categories.add("commitment")
+        return not self.settings()["dry"] and all(self.rule(t["project"], kind) == "auto" for kind in categories)
 
     def remember_undo(self, t, version=None):
         """What Z restores. Valid only while the task stays at the version this change saves."""

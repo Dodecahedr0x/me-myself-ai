@@ -10,15 +10,10 @@ class Skills:
         body = str(body).strip()
         if not body:
             return
-        if any(
-            s["kind"] == kind and s["body"] == body and s["active"] == active for s in self.db.rows("skills")
-        ):
+        if any((s["kind"], s["body"], s["active"]) == (kind, body, active) for s in self.db.rows("skills")):
             return
         if kind == "workflow" and active:
-            for s in self.db.rows("skills"):
-                if s["kind"] == kind and s["active"]:
-                    s.update(active=False, status="superseded")
-                    self.db.put("skills", s)
+            self.supersede_workflow()
         s = dict(
             id=uid(),
             kind=kind,
@@ -33,6 +28,19 @@ class Skills:
         if record:
             self.context.learned("learned" if active else "proposed", "skill", s, "agent", reason=reason)
 
+    def supersede_workflow(self):
+        for s in self.db.rows("skills"):
+            if s["kind"] == "workflow" and s["active"]:
+                s.update(active=False, status="superseded")
+                self.db.put("skills", s)
+
+    # Decision -> the revision's new status, and the action the learning history records.
+    SKILL_DECISIONS = {
+        "accept_skill": ("active", "approved"),
+        "revert_skill": ("reverted", "reverted"),
+        "reject_skill": ("rejected", "declined"),
+    }
+
     def skill_decision(self, op, key, removed=False):
         """Approve, decline or revert a skill revision from Skills & style or the learning history."""
         with self.db.atomic():
@@ -41,24 +49,29 @@ class Skills:
                 raise ValueError("Select a skill revision.")
             if op in {"accept_skill", "reject_skill"} and (s["kind"] != "style" or s.get("status") != "pending"):
                 raise ValueError("Workflow improvements are applied by recovery.")
-            if op == "revert_skill" and not s["active"]:
-                raise ValueError("This revision is inactive.")
-            if op == "revert_skill" and s["kind"] == "workflow":
-                older = [r for r in self.db.rows("skills") if r["kind"] == "workflow" and r["at"] < s["at"]]
-                if not older:
-                    raise ValueError("The initial discovery skill has no previous revision.")
-                prev = max(older, key=lambda x: x["at"])
-                prev.update(active=True, status="active")
-                self.db.put("skills", prev)
-            s["active"] = op == "accept_skill"
-            s["status"] = {"accept_skill": "active", "revert_skill": "reverted", "reject_skill": "rejected"}[op]
+            if op == "revert_skill":
+                self.prepare_revert(s)
+            status, action = self.SKILL_DECISIONS[op]
+            s.update(active=op == "accept_skill", status=status)
             self.db.put("skills", s)
-            self.db.log("Skill " + s["status"], s["body"])
-            action = "removed" if removed else {"accept_skill": "approved", "revert_skill": "reverted",
-                                                "reject_skill": "declined"}[op]
-            self.context.learned(action, "skill", s, "user", reason="Removed by you" if removed else "")
+            self.db.log("Skill " + status, s["body"])
+            self.context.learned("removed" if removed else action, "skill", s, "user",
+                                 reason="Removed by you" if removed else "")
         self.write_markdown()
         return s
+
+    def prepare_revert(self, s):
+        """Only a revision in use can be reverted. The workflow always needs one, so its previous one returns."""
+        if not s["active"]:
+            raise ValueError("This revision is inactive.")
+        if s["kind"] != "workflow":
+            return
+        older = [r for r in self.db.rows("skills") if r["kind"] == "workflow" and r["at"] < s["at"]]
+        if not older:
+            raise ValueError("The initial discovery skill has no previous revision.")
+        previous = max(older, key=lambda r: r["at"])
+        previous.update(active=True, status="active")
+        self.db.put("skills", previous)
 
     def write_markdown(self):
         with self.db.lock:

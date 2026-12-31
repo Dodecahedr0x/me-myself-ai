@@ -23,22 +23,27 @@ from .common import SOURCE_ROOT, BASE_SKILL, MISSING_APP_FILE, SyncedSecrets, di
 from .actions import Actions
 from .capacity import Capacity
 from .checkouts import Checkouts
+from .connection_actions import ConnectionActions
 from .dashboard import Dashboard
 from .delivery import Delivery
 from .discovery import Discovery
 from .inference import Inference
 from .preparation import Preparation
+from .project_actions import ProjectActions
 from .projects import Projects
 from .pull_requests import PullRequests
 from .review import Review
 from .setup import Setup
 from .skills import Skills
 from .sources import Sources
+from .task_actions import TaskActions
 from .tasks import Tasks
 from .trust import Trust
 
 
-class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Checkouts, Sources, Discovery, Preparation, Review, Delivery, Actions, Setup, PullRequests):
+class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Checkouts, Sources, Discovery,
+             Preparation, Review, Delivery, Actions, TaskActions, ProjectActions, ConnectionActions, Setup,
+             PullRequests):
     def __init__(self, root, clock=time.time):
         self.db = Store(root)
         # Pairing, the synced log and item ownership. See docs/specs/instances-and-sync.md.
