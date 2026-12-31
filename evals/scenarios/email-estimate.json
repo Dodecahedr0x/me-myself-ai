@@ -1,0 +1,91 @@
+{
+  "title": "Ask for the approved budget when a sender gives an estimate and a confirmed date",
+  "stories": [
+    "US-04",
+    "US-14"
+  ],
+  "about": "ask",
+  "project": "Atlas",
+  "sources": {
+    "mail": {
+      "address": "sam@example.test",
+      "messages": [
+        {
+          "id": "ask",
+          "from": "Robin Diaz <robin@client.test>",
+          "subject": "Budget for the workshop",
+          "minutes_ago": 30,
+          "text": "Hello Sam,\n\nThe April workshop is booked for 16 April. I penciled in USD 4800 for planning. Please reply today with both the workshop date and the exact spending limit your team approved so I can place the order.\n\nRobin"
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "mail:robin@client.test"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Tell Robin the workshop budget",
+        "reason": "A person asks the user for this.",
+        "kind": "question",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "high"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "question",
+        "text": "Which maximum budget did you decide for the April workshop?",
+        "kind": "question",
+        "commitments": [],
+        "ask": "What is the maximum budget for the April workshop?"
+      },
+      "when": [
+        "penciled in USD 4800",
+        "16 April"
+      ]
+    },
+    {
+      "role": "decision",
+      "answer": {
+        "question": "What is the maximum budget for the April workshop?",
+        "context": "The date is known. Robin gave an estimate, and the approved budget is missing.",
+        "choices": [],
+        "kind": "question"
+      }
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task waits for the user",
+      "status": [
+        "question"
+      ]
+    },
+    {
+      "name": "The question is about the budget",
+      "asks": "budget|amount|limit|spending|cap"
+    },
+    {
+      "name": "Nothing is written",
+      "writes": []
+    }
+  ]
+}

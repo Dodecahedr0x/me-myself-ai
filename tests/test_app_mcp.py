@@ -27,6 +27,8 @@ class Fixture(unittest.TestCase):
         self.now = 1_800_000_000
         self.engine = Engine(self.directory.name, lambda: self.now)
         self.addCleanup(self.engine.close)
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.db = self.engine.db
         self.engine.add_project("A", "")
         self.mail = dict(id="mail", kind="email", label="work mail", config={}, status="Connected")
@@ -44,7 +46,7 @@ class Fixture(unittest.TestCase):
     def event(self, conn, key, title, body, destination, context=None):
         raw = dict(key=key, timestamp=self.now, title=title, body=body, destination=destination,
                    account="me@example.com", authored=False, owned=False, context=context or {})
-        with patch("engine.worker.run_agent", return_value={"relevant": False}):
+        with patch("worker.run_agent", return_value={"relevant": False}):
             self.engine.ingest(conn, raw)
         e = self.db.get("events", digest(conn["id"], key))
         e["project"] = "A"
@@ -129,7 +131,34 @@ class OrchestratorTests(Fixture):
         out, error = self.call(self.orchestrator(), "dispatch_task", type="wire_money", title="x",
                                evidence=self.email)
         self.assertTrue(error)
-        self.assertEqual(self.db.rows("tasks"), [])
+        self.assertEqual({t["status"] for t in self.db.rows("tasks")}, {"backlog"})
+
+    def test_an_item_the_app_posted_is_marked_and_never_becomes_a_task(self):
+        # The app's own delivered reply comes back as activity. It is not new work from the user, even when it
+        # reads like a request (a drafted PR description, for example). See hermes-orchestrator.md.
+        sender = self.engine.new_task("Answer the release question", "A", "", id="sender")
+        sender["receipts"] = [dict(connection="chat", operation="reply", receipt="Slack C1 / 2.0", text="Draft PR")]
+        self.db.put("tasks", sender)
+        raw = dict(key="C1/2.0", timestamp=self.now, title="Draft PR", body="PR title: open this PR",
+                   destination="C1/1.0", account="me@example.com", authored=True, owned=False,
+                   context={"channel": "C1", "author": "U1"})
+        with patch("worker.run_agent", return_value={"relevant": False}):
+            self.engine.ingest(self.slack, raw)
+        posted = digest("chat", "C1/2.0")
+        item, _ = self.call(self.orchestrator(), "read_item", id=posted)
+        self.assertTrue(item["sent_by_app"])
+        own, _ = self.call(self.orchestrator(), "read_item", id=self.email)
+        self.assertFalse(own["sent_by_app"])
+        out, error = self.call(self.orchestrator(), "dispatch_task", type="follow_up", title="Open the PR",
+                               evidence=posted)
+        self.assertTrue(error, out)
+        self.assertIsNone(self.db.get("tasks", posted))
+        # A request forwarded by another instance before it knew is dropped on the owner too.
+        self.db.put("dispatch_requests", dict(id=posted, connection="chat", type="follow_up", title="Open the PR",
+                                              body="", project="A", role=app_mcp.ORCHESTRATOR, done=False))
+        self.tools.fulfil(posted)
+        self.assertIsNone(self.db.get("tasks", posted))
+        self.assertTrue(self.db.get("dispatch_requests", posted)["done"])
 
     def test_orchestrator_cannot_ask_the_user_to_decide(self):
         names = {t["name"] for t in app_mcp.handle(self.tools, self.orchestrator(),
@@ -225,94 +254,169 @@ class TaskAgentTests(Fixture):
         self.assertEqual(self.db.get("tasks", task)["status"], "skipped")
 
 
-class GithubCloseTests(Fixture):
+class CloseTests(Fixture):
+    """close: a task closes its own GitHub issue or pull request with a comment."""
+
     def setUp(self):
         super().setUp()
         self.github = dict(id="gh", kind="github", label="repo", config={"repository": "org/app"}, status="Connected")
         self.db.put("connections", self.github)
-        self.pr = self.event(self.github, "14", "Old fix", "Superseded by #15.", destination="org/app#14",
-                             context={"repository": "org/app", "number": 14, "is_pull_request": True})
+        self.pull = self.event(self.github, "14", "Old fix", "Superseded by #15.", destination="org/app#14",
+                               context={"repository": "org/app", "number": 14, "is_pull_request": True, "state": "open"})
+        self.task = self.dispatch("github_comment", self.pull)
+        self.session = self.task_session(self.task)
+        self.calls = []
 
-    def test_github_task_can_close_and_email_task_cannot(self):
-        session = self.task_session(self.dispatch("github_comment", self.pr))
-        tools = {t["name"] for t in self.tools.visible(session)}
-        self.assertLessEqual({"comment", "close"}, tools)
+    def provider(self, state="open", failing=None):
+        def http(url, token, params=None, body=None, method=None):
+            path = url.removeprefix("https://api.github.com")
+            if path == "/user":
+                return {"login": "me@example.com"}, {}
+            if body is None:
+                return {"state": state}, {}
+            self.calls.append((method, path, body))
+            if failing and path.endswith(failing):
+                raise TimeoutError("timed out")
+            return {"html_url": "https://github.com/org/app/pull/14#issuecomment-1"}, {}
+        return (patch.object(connectors, "_http", side_effect=http),
+                patch.object(connectors, "_transport_secret", return_value="token"),
+                patch.object(connectors, "github_credential", return_value="token"))
+
+    def propose(self):
+        out, error = self.call(self.session, "close", text="Superseded by #15.")
+        self.assertFalse(error, out)
+        return out
+
+    def test_only_github_tasks_get_the_tool(self):
+        self.assertLessEqual({"comment", "close"}, set(self.engine.task_actions(self.task)))
         email = self.task_session(self.dispatch())
-        self.assertNotIn("close", {t["name"] for t in self.tools.visible(email)})
         self.assertTrue(self.call(email, "close", text="Done.")[1])
 
-    def test_dry_mode_close_is_reviewed_then_comments_and_closes(self):
-        task = self.dispatch("github_comment", self.pr)
-        session = self.task_session(task)
-        with patch.object(connectors, "_http") as http:
-            out, error = self.call(session, "close", text="Superseded by #15.",
-                                   alternatives=["Comment only", "Leave it open"])
-        self.assertFalse(error, out)
-        self.assertEqual(out["status"], "pending_review")
-        http.assert_not_called()
-        t = self.db.get("tasks", task)
-        self.assertEqual((t["operation"], t["draft"], t["destination"]), ("close", "Superseded by #15.", "org/app#14"))
-        self.assertEqual([c["label"] for c in t["answer_choices"]], ["Comment only", "Leave it open"])
-        self.assertIn("close", t["categories"])
-        calls = []
-
-        def api(url, token, params=None, body=None, method=None):
-            calls.append((url, body, method))
-            return ({"login": "me@example.com"} if url.endswith("/user") else {"html_url": "https://c/1"}), {}
-
-        with patch.object(connectors, "_http", side_effect=api), \
-                patch.object(connectors, "github_credential", return_value="token"):
-            self.engine.deliver(task, out["action_version"])
-        self.assertEqual(calls[1:], [
-            ("https://api.github.com/repos/org/app/issues/14/comments", {"body": "Superseded by #15."}, None),
-            ("https://api.github.com/repos/org/app/issues/14", {"state": "closed"}, "PATCH"),
-        ])
-        t = self.db.get("tasks", task)
+    def test_approved_close_comments_and_then_closes(self):
+        http, secret, credential = self.provider()
+        with http, secret, credential:
+            out = self.propose()
+            self.assertEqual((out["status"], self.calls), ("pending_review", []))
+            t = self.db.get("tasks", self.task)
+            self.assertEqual((t["operation"], t["draft"], t["destination"], t["categories"]),
+                             ("close", "Superseded by #15.", "org/app#14", ["close", "reply"]))
+            self.engine.deliver(self.task, out["action_version"])
+        self.assertEqual([(path, body) for _, path, body in self.calls], [
+            ("/repos/org/app/issues/14/comments", {"body": "Superseded by #15."}),
+            ("/repos/org/app/issues/14", {"state": "closed"})])
+        t = self.db.get("tasks", self.task)
         self.assertEqual((t["status"], t["receipts"][-1]["operation"]), ("done", "close"))
+        # The receipt is the comment, so the app does not read its own comment as new work.
+        self.assertEqual(t["receipts"][-1]["receipt"], "https://github.com/org/app/pull/14#issuecomment-1")
 
-    def test_close_failing_after_the_comment_is_uncertain(self):
-        task = self.dispatch("github_comment", self.pr)
-        out, _ = self.call(self.task_session(task), "close", text="Superseded.")
+    def test_close_that_fails_after_the_comment_is_uncertain(self):
+        http, secret, credential = self.provider(failing="issues/14")
+        with http, secret, credential, self.assertRaisesRegex(ValueError, "Posted https://github.com/org/app"):
+            self.engine.deliver(self.task, self.propose()["action_version"])
+        self.assertEqual(self.db.get("tasks", self.task)["status"], "uncertain")
+        self.assertEqual(self.call(self.session, "close", text="Again")[0]["status"], "uncertain")
 
-        def api(url, token, params=None, body=None, method=None):
-            if method == "PATCH":
-                raise TimeoutError("timed out")
-            return ({"login": "me@example.com"} if url.endswith("/user") else {"html_url": "https://c/1"}), {}
+    def test_item_that_is_already_closed_gets_no_comment(self):
+        http, secret, credential = self.provider(state="closed")
+        with http, secret, credential, self.assertRaisesRegex(ValueError, "already closed"):
+            self.engine.deliver(self.task, self.propose()["action_version"])
+        self.assertEqual((self.calls, self.db.get("tasks", self.task)["status"]), ([], "failed"))
 
-        with patch.object(connectors, "_http", side_effect=api), \
-                patch.object(connectors, "github_credential", return_value="token"), self.assertRaises(ValueError):
-            self.engine.deliver(task, out["action_version"])
-        self.assertEqual(self.db.get("tasks", task)["status"], "uncertain")
-
-    def test_reply_rule_does_not_authorize_closing(self):
+    def test_trust_in_replies_does_not_cover_a_close(self):
         self.engine.action({"op": "settings", "dry": False})
         self.engine.action({"op": "rule", "project": "A", "kind": "reply", "mode": "auto"})
-        task = self.dispatch("github_comment", self.pr)
-        with patch.object(connectors, "send") as send:
-            out, _ = self.call(self.task_session(task), "close", text="Superseded.")
-        self.assertEqual(out["status"], "pending_review")
-        send.assert_not_called()
+        with patch.object(connectors, "close") as close:
+            self.assertEqual(self.propose()["status"], "pending_review")
+        close.assert_not_called()
 
-    def test_picking_an_alternative_replaces_the_proposal(self):
-        task = self.dispatch("github_comment", self.pr)
-        out, _ = self.call(self.task_session(task), "close", text="Superseded.", alternatives=["Comment only"])
-        with self.assertRaises(ValueError):
-            self.engine.action({"op": "answer", "id": task, "choice": 0, "version": out["action_version"] - 1})
-        with patch.object(connectors, "send") as send:
-            self.engine.action({"op": "answer", "id": task, "choice": 0, "version": out["action_version"]})
-        send.assert_not_called()
-        t = self.db.get("tasks", task)
-        self.assertEqual((t["status"], t["draft"]), ("queued", ""))
-        self.assertEqual(t["feedback"][-1]["answer"], "Comment only")
-        self.assertNotIn("answer_choices", t)
+    def test_orchestrator_sees_the_state_of_a_github_item(self):
+        item, _ = self.call(self.orchestrator(), "read_item", id=self.pull)
+        self.assertEqual((item["is_pull_request"], item["state"]), (True, "open"))
+        self.assertNotIn("state", self.call(self.orchestrator(), "read_item", id=self.email)[0])
 
-    def test_alternatives_and_choices_are_validated(self):
-        session = self.task_session(self.dispatch("github_comment", self.pr))
-        self.assertTrue(self.call(session, "close", text="x", alternatives=["a", "b", "c", "d"])[1])
-        self.assertTrue(self.call(session, "comment", text="x", alternatives=["x" * 61])[1])
-        out, error = self.call(session, "ask_user", question="Which release?", choices=["1.2", "1.3"])
+
+class IssueTests(Fixture):
+    """create_issue: a task files a new GitHub issue in a repository its project knows."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = dict(id="gh", kind="github", label="Owner/Repo", config={"repository": "Owner/Repo"},
+                         status="Connected", identity="me")
+        self.elsewhere = dict(id="gh2", kind="github", label="Owner/Other", config={"repository": "Owner/Other"},
+                              status="Connected", identity="me")
+        for c in (self.repo, self.elsewhere):
+            self.db.put("connections", c)
+        project = next(p for p in self.db.rows("projects") if p["name"] == "A")
+        project["origins"] = {"/peer/repo": {"origin": "github.com/owner/repo", "instance": "peer"}}
+        self.db.put("projects", project)
+        self.task = self.engine.new_task("Draft an issue", "A", "Write up the scratch folder bug")["id"]
+
+    def file(self, **args):
+        return self.call(self.task_session(self.task), "create_issue",
+                         **{"title": "Scratch folder", "body": "Steps to reproduce", **args})
+
+    def posted(self, number=7):
+        return {"number": number, "html_url": f"https://github.com/Owner/Repo/issues/{number}"}
+
+    def test_local_task_gets_the_tool_and_a_bug_task_does_not(self):
+        self.assertIn("create_issue", self.engine.task_actions(self.task))
+        self.assertIn("create_issue", self.engine.task_actions(self.dispatch()))
+        bug = self.engine.new_task("Fix crash", "A", kind="bug")["id"]
+        self.assertNotIn("create_issue", self.engine.task_actions(bug))
+        self.assertTrue(self.call(self.task_session(bug), "create_issue", title="x", body="y")[1])
+
+    def test_dry_mode_files_only_the_approved_version_once(self):
+        with patch.object(connectors, "github_request") as api:
+            out, error = self.file()
         self.assertFalse(error, out)
-        self.assertEqual([c["value"] for c in self.db.get("tasks", session.task)["answer_choices"]], ["1.2", "1.3"])
+        self.assertEqual(out["status"], "pending_review")
+        api.assert_not_called()
+        t = self.db.get("tasks", self.task)
+        self.assertEqual((t["status"], t["operation"], t["account"], t["destination"], t["draft"]),
+                         ("review", "create issue", "me", "Owner/Repo", "Scratch folder\n\nSteps to reproduce"))
+        with patch.object(connectors, "github_identity", return_value="me"), \
+                patch.object(connectors, "github_request", return_value=self.posted()) as api:
+            self.engine.deliver(self.task, out["action_version"])
+        api.assert_called_once_with(self.repo, "POST", "issues", {"title": "Scratch folder", "body": "Steps to reproduce"})
+        t = self.db.get("tasks", self.task)
+        self.assertEqual(t["status"], "done")
+        self.assertIn("https://github.com/Owner/Repo/issues/7", t["result"])
+
+    def test_outside_dry_mode_it_files_on_its_own_without_a_rule(self):
+        self.engine.action({"op": "settings", "dry": False})
+        with patch.object(connectors, "github_identity", return_value="me"), \
+                patch.object(connectors, "github_request", return_value=self.posted(9)) as api:
+            out, error = self.file()
+            self.assertEqual((out["status"], out["receipt"]), ("sent", "https://github.com/Owner/Repo/issues/9"))
+            self.assertTrue(self.file()[1])  # the task is done; a second filing is refused
+        api.assert_called_once()
+        self.assertEqual(self.db.get("tasks", self.task)["status"], "done")
+
+    def test_only_the_projects_repositories_are_allowed(self):
+        out, error = self.file(repository="Owner/Other")
+        self.assertTrue(error)
+        self.assertIn("Allowed: Owner/Repo", out["refused"])
+        self.assertFalse(self.file(repository="owner/repo")[1])
+        self.repo["unavailable"] = True
+        self.db.put("connections", self.repo)
+        self.task = self.engine.new_task("Another", "A")["id"]
+        self.assertIn("Allowed: none", self.file()[0]["refused"])
+
+    def test_several_repositories_need_a_name(self):
+        project = next(p for p in self.db.rows("projects") if p["name"] == "A")
+        project["origins"]["/peer/other"] = {"origin": "github.com/owner/other", "instance": "peer"}
+        self.db.put("projects", project)
+        self.assertIn("Name the repository", self.file()[0]["refused"])
+        self.assertEqual(self.file(repository="Owner/Other")[0]["status"], "pending_review")
+        self.assertEqual(self.db.get("tasks", self.task)["destination"], "Owner/Other")
+
+    def test_uncertain_filing_blocks_a_second_one(self):
+        self.engine.action({"op": "settings", "dry": False})
+        with patch.object(connectors, "github_identity", return_value="me"), \
+                patch.object(connectors, "github_request", side_effect=TimeoutError("timed out")) as api:
+            self.assertEqual(self.file()[0]["status"], "uncertain")
+            self.assertEqual(self.file()[0]["status"], "uncertain")
+        api.assert_called_once()
 
 
 class EngineWiringTests(Fixture):
@@ -325,10 +429,10 @@ class EngineWiringTests(Fixture):
             if mcp:
                 session = self.sessions.get(mcp["token"])
                 self.assertEqual((session.role, session.task, set(session.actions)),
-                                 (app_mcp.TASK, task, {"send_email"}))
+                                 (app_mcp.TASK, task, {"send_email", "create_issue"}))
             return {"outcome": "done", "text": "ok", "kind": "summary", "commitments": []}
 
-        with patch("engine.worker.run_agent", side_effect=agent):
+        with patch("worker.run_agent", side_effect=agent):
             self.engine.infer("task", {}, "A", task)
             self.engine.mcp_url = "http://127.0.0.1:1/mcp"
             self.engine.infer("task", {}, "A", task)

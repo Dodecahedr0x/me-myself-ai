@@ -35,6 +35,35 @@ class ExpiredSlackToken(SignInError):
     """Slack explicitly reported that the supplied access token expired."""
 
 
+_SLACK_ERRORS = (
+    (
+        {"bad_client_secret", "invalid_client_id", "bad_client_id"},
+        "Check the client ID and client secret of the Slack app that issued the refresh token.",
+    ),
+    (
+        {"invalid_refresh_token", "bad_refresh_token"},
+        "Slack declined this refresh token. Enter the latest one issued for this user.",
+    ),
+    (
+        {"invalid_auth", "token_revoked"},
+        "Slack rejected this credential. Try a current user token or sign in again.",
+    ),
+    (
+        {"missing_scope"},
+        "Slack needs permission to list joined channels. Check the channels:read and groups:read user scopes.",
+    ),
+)
+
+
+def _raise_slack_error(code):
+    """Raise the explanation of an error code that the user can act on. Other codes return."""
+    if code == "token_expired":
+        raise ExpiredSlackToken("Slack access token expired. Enter its refresh token or a current user token.")
+    for codes, message in _SLACK_ERRORS:
+        if code in codes:
+            raise SignInError(message)
+
+
 def _request(host, path, *, form=None, token=None):
     # HTTPSConnection never follows redirects, including redirects on a token exchange.
     conn = http.client.HTTPSConnection(host, timeout=20)
@@ -60,22 +89,7 @@ def _request(host, path, *, form=None, token=None):
     finally:
         conn.close()
     if host == "slack.com" and isinstance(result, dict):
-        if result.get("error") == "token_expired":
-            raise ExpiredSlackToken(
-                "Slack access token expired. Enter its refresh token or a current user token."
-            )
-        if result.get("error") in {"bad_client_secret", "invalid_client_id", "bad_client_id"}:
-            raise SignInError(
-                "Check the client ID and client secret of the Slack app that issued the refresh token."
-            )
-        if result.get("error") in {"invalid_refresh_token", "bad_refresh_token"}:
-            raise SignInError("Slack declined this refresh token. Enter the latest one issued for this user.")
-        if result.get("error") in {"invalid_auth", "token_revoked"}:
-            raise SignInError("Slack rejected this credential. Try a current user token or sign in again.")
-        if result.get("error") == "missing_scope":
-            raise SignInError(
-                "Slack needs permission to list joined channels. Check the channels:read and groups:read user scopes."
-            )
+        _raise_slack_error(result.get("error"))
     if not isinstance(result, dict) or (host == "slack.com" and result.get("ok") is not True):
         raise SignInError("The provider declined the request. Check app access and sign in again.")
     return result
@@ -204,34 +218,49 @@ class _Attempt:
             form["grant_type"] = "authorization_code"
         result = _request(*TOKEN_ENDPOINTS[self.provider], form=form)
         if self.provider == "slack":
-            grant = result.get("authed_user") or {}
-            scopes = set(grant.get("scope", "").split(","))
-            if grant.get("token_type") != "user" or not grant.get("id"):
-                raise SignInError("Slack did not authorize a user account. Check the app's user scopes.")
-            if not scopes.issuperset(SLACK_SCOPES):
-                raise SignInError(
-                    "Slack did not grant all channel and reply permissions. Check the app's user scopes."
-                )
-        else:
-            grant = result
-            allowed = grant.get("scope", " ".join(GOOGLE_SCOPES.values())).split()
-            services = [name for name, scope in GOOGLE_SCOPES.items() if scope in allowed]
-            if not services:
-                raise SignInError(
-                    "Google Workspace access was declined. Select the services you want to connect."
-                )
-        cred = _credential(self.provider, self.client, grant)
+            return self._finish_slack(_slack_user_grant(result), check_active)
+        return self._finish_google(result, check_active)
+
+    def _finish_slack(self, grant, check_active):
+        cred = _credential("slack", self.client, grant)
         check_active()
-        if self.provider == "slack":
-            account, identity, options = _slack_choices(cred["access_token"], grant["id"], check_active)
-        else:
-            account, options = _google_choice(cred["access_token"])
-            identity = account
+        account, identity, options = _slack_choices(cred["access_token"], grant["id"], check_active)
         check_active()
-        result = {"account": account, "identity": identity, "options": options, "credential": cred}
-        if self.provider == "google":
-            result["services"] = services
-        return result
+        return {"account": account, "identity": identity, "options": options, "credential": cred}
+
+    def _finish_google(self, grant, check_active):
+        services = _granted_services(grant)
+        cred = _credential("google", self.client, grant)
+        check_active()
+        account, options = _google_choice(cred["access_token"])
+        check_active()
+        return {
+            "account": account,
+            "identity": account,
+            "options": options,
+            "credential": cred,
+            "services": services,
+        }
+
+
+def _slack_user_grant(result):
+    grant = result.get("authed_user") or {}
+    scopes = set(grant.get("scope", "").split(","))
+    if grant.get("token_type") != "user" or not grant.get("id"):
+        raise SignInError("Slack did not authorize a user account. Check the app's user scopes.")
+    if not scopes.issuperset(SLACK_SCOPES):
+        raise SignInError(
+            "Slack did not grant all channel and reply permissions. Check the app's user scopes."
+        )
+    return grant
+
+
+def _granted_services(grant):
+    allowed = grant.get("scope", " ".join(GOOGLE_SCOPES.values())).split()
+    services = [name for name, scope in GOOGLE_SCOPES.items() if scope in allowed]
+    if not services:
+        raise SignInError("Google Workspace access was declined. Select the services you want to connect.")
+    return services
 
 
 def begin(kind, registration):
@@ -267,6 +296,12 @@ def slack_identity(token, user_id=None):
     return account, identity["team_id"] + "/" + actual_user
 
 
+def _usable_channel(ch):
+    if ch.get("is_archived") or (ch.get("is_private") and ch.get("is_member") is False):
+        return False
+    return bool(re.fullmatch(r"[CG][A-Z0-9]+", ch.get("id", "")) and ch.get("name"))
+
+
 def _slack_choices(token, user_id, check_active):
     account, identity = slack_identity(token, user_id)
     channels = {}
@@ -277,11 +312,7 @@ def _slack_choices(token, user_id, check_active):
         page = _request("slack.com", "/api/conversations.list?" + urlencode(params), token=token)
         if not isinstance(page.get("channels"), list):
             raise SignInError("Slack could not list the account's channels. Try signing in again.")
-        for ch in page["channels"]:
-            if ch.get("is_archived") or (ch.get("is_private") and ch.get("is_member") is False):
-                continue
-            if re.fullmatch(r"[CG][A-Z0-9]+", ch.get("id", "")) and ch.get("name"):
-                channels[ch["id"]] = "#" + ch["name"]
+        channels.update({ch["id"]: "#" + ch["name"] for ch in page["channels"] if _usable_channel(ch)})
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
             break
