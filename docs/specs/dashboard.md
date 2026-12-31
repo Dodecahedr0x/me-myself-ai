@@ -132,7 +132,7 @@ The user sends the text in the box with the button or **⌘↵**. Text in the bo
 
 The activity log grows without a limit. A busy workspace records tens of thousands of events each day. After one month, one real workspace had 157,000 events, which is 62 MB as JSON. The browser does all its work on one thread. Thus, the page must never receive or draw the full log.
 
-The code is in `store.py` (`activity_page`, `activity_meta`), `engine.py`, `server.py` (`/api/activity`) and `ui/app.js`.
+The code is in `store.py` (`activity_page`, `activity_meta`), `engine/dashboard.py`, `server.py` (`/api/activity`) and `ui/app.js`.
 
 ```mermaid
 sequenceDiagram
@@ -241,7 +241,7 @@ When the user selects **Live mode**, the app saves nothing yet. The radio stays 
 
 ## Notifications
 
-This section covers [US-40](../user-stories.md). The user can close the dashboard and still know when work needs them. The code is in `notifications.py`, the tick in `engine.py`, `server.py` and `desktop/main.swift`.
+This section covers [US-40](../user-stories.md). The user can close the dashboard and still know when work needs them. The code is in `notifications.py`, the tick in `engine/core.py`, `server.py` and `desktop/main.swift`.
 
 ```mermaid
 flowchart TD

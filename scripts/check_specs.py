@@ -178,7 +178,8 @@ def check_references(root):
     for path in [root / "README.md", root / "AGENTS.md", *root.glob("docs/*.md")]:
         yield from ((path, line, message) for line, message in check_links(path, path.read_text(encoding="utf-8")))
     headings = {spec.name: anchors(spec) for spec in specifications(root)}
-    for path in [*root.glob("*.py"), *root.glob("tests/*.py"), *root.glob("ui/*.js"), *root.glob("desktop/*.swift")]:
+    for path in [*root.glob("*.py"), *root.glob("engine/*.py"), *root.glob("worker/*.py"), *root.glob("tests/*.py"),
+                 *root.glob("ui/*.js"), *root.glob("desktop/*.swift")]:
         if ".min." in path.name:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
