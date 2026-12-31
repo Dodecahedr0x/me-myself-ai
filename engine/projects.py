@@ -384,18 +384,25 @@ class Projects:
 
     def repository_candidates(self, t, conn, origins=None, clone=False):
         paths = self.repositories(t["project"], clone=True)
-        github = conn and conn["kind"] == "github"
-        slug = conn["config"].get("repository", "").casefold() if github else ""
-        if github and not slug:
-            return []
-        if not github and not self.scope.slugs:
-            return paths
         origins = {} if origins is None else origins
+        if conn and conn["kind"] == "github":
+            return self.github_candidates(conn, paths, origins, clone)
+        if not self.scope.slugs:
+            return paths
+        matches, access_error = self.checkouts_of("", paths, origins)
+        if access_error:
+            raise access_error
+        return matches
+
+    def github_candidates(self, conn, paths, origins, clone):
+        slug = conn["config"].get("repository", "").casefold()
+        if not slug:
+            return []
         matches, access_error = self.checkouts_of(slug, paths, origins)
-        if github and not matches and not conn.get("unavailable") and not self.scope.connection(conn):
+        if not matches and not conn.get("unavailable") and not self.scope.connection(conn):
             # A registered folder this app cannot read asks for access instead: the user has a copy.
             matches = self.unregistered_checkouts(conn, paths, origins, clone=clone and access_error is None)
-        if access_error and (not matches or not github):
+        if access_error and not matches:
             raise access_error
         return matches
 

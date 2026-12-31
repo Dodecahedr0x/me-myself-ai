@@ -186,11 +186,7 @@ class Discovery:
         if not c or c.get("unavailable"):
             return
         t = self.db.get("tasks", key)
-        if t and not unpromoted(t):
-            e["project"] = t["project"]
-        elif not e["project"]:
-            suggested = out.get("project")
-            e["project"] = suggested if suggested in project_names else self.global_project
+        self.assign_event_project(e, t, out.get("project"), project_names)
         closed = bool(t and t["status"] == "closed")
         if closed or self.scope.matches(e):
             e["state"] = "handled" if closed else "new"
@@ -198,9 +194,7 @@ class Discovery:
             return
         wanted = out.get("relevant") or out.get("owned")
         if wanted and (not t or unpromoted(t)):
-            if len(checkouts) == 1 and not self.scope.path(checkouts[0]):
-                e["project"] = self.checkout_project(c, checkouts[0])
-            self.promote_event(e, c, t, out)
+            self.promote_event(e, c, t, out, checkouts)
         elif t:
             self.retire_unwanted_task(e, t, out)
         self.record_commitments(e, out)
@@ -210,9 +204,18 @@ class Discovery:
         self.db.put("events", e)
         self.db.log("Discovery", out.get("reason", "Reviewed source"), e["project"], key)
 
-    def promote_event(self, e, c, t, out):
+    def assign_event_project(self, e, t, suggested, project_names):
+        """A started task keeps its project. Otherwise the event keeps its own, or gets the suggested one."""
+        if t and not unpromoted(t):
+            e["project"] = t["project"]
+        elif not e["project"]:
+            e["project"] = suggested if suggested in project_names else self.global_project
+
+    def promote_event(self, e, c, t, out, checkouts):
         """Move the event's ticket out of the backlog, or make its task when it has none."""
         r = e["raw"]
+        if len(checkouts) == 1 and not self.scope.path(checkouts[0]):
+            e["project"] = self.checkout_project(c, checkouts[0])
         fields = dict(
             source=r.get("context", {}).get("google_service") or c["kind"],
             event=e["id"],
