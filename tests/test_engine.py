@@ -620,7 +620,8 @@ class EngineTests(unittest.TestCase):
             self.db.put("events", e)
 
         def discovered():
-            with patch.object(self.engine, "discover") as discover:
+            # The tick also starts the suggestions scan, which would run the installed agent CLI.
+            with patch.object(self.engine, "discover") as discover, patch.object(self.engine.suggestions, "run"):
                 self.engine.tick()
                 for job in list(self.engine.jobs.values()):
                     concurrent.futures.wait([job])

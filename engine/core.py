@@ -27,6 +27,7 @@ from .connection_actions import ConnectionActions
 from .dashboard import Dashboard
 from .delivery import Delivery
 from .discovery import Discovery
+from .evidence import Evidence
 from .inference import Inference
 from .preparation import Preparation
 from .project_actions import ProjectActions
@@ -42,7 +43,7 @@ from .trust import Trust
 
 
 class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Checkouts, Sources, Discovery,
-             Preparation, Review, Delivery, Actions, TaskActions, ProjectActions, ConnectionActions, Setup,
+             Evidence, Preparation, Review, Delivery, Actions, TaskActions, ProjectActions, ConnectionActions, Setup,
              PullRequests):
     def __init__(self, root, clock=time.time):
         self.db = Store(root)

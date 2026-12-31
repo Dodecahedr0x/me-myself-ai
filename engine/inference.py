@@ -1,6 +1,7 @@
 """Running one agent for a role, with its directory, tools and context."""
 
 import contextlib
+import dataclasses
 import json
 import os
 import subprocess
@@ -12,6 +13,33 @@ import worker
 from store import uid
 
 from .common import digest
+
+
+STEP_BUDGET = 4  # local commands, and as many setup steps, that one request may run
+
+
+@dataclasses.dataclass
+class AgentRun:
+    """One request to an agent, over all of its turns."""
+
+    role: str
+    project: str
+    task: str
+    initial: dict  # the task record at the start; the run is void once its version moves
+    provider: str
+    directory: object
+    id: str  # names the saved instructions; empty without a task
+    can_run: bool = False  # whether the agent may ask for commands and setup steps
+    options: dict = dataclasses.field(default_factory=dict)  # optional arguments of run_agent
+    results: list = dataclasses.field(default_factory=list)  # of commands and setup steps, in order
+
+    @property
+    def setups(self):
+        return sum(1 for r in self.results if r.get("setup"))
+
+    @property
+    def commands(self):
+        return len(self.results) - self.setups
 
 
 class Inference:
@@ -30,6 +58,31 @@ class Inference:
         return folder
 
     def infer(self, role, payload, project, task=""):
+        initial, revisions, instructions, rules = self.agent_inputs(project, task)
+        if role in {"task", "discovery", "decision"}:
+            request = json.dumps(payload, ensure_ascii=False, default=str)[:4000]
+            payload = {**payload, "context": self.context.for_agent(project, request, task)}
+        run = self.start_run(role, payload, project, task, initial, revisions)
+        request = {**self.without_saved_edits(payload), "instructions": instructions, "project": project, "rules": rules}
+        # Task agents get an app MCP session scoped to their task, revoked when the agent returns.
+        token = None
+        if role == "task" and task and self.mcp_url:
+            token = self.mcp_sessions.issue(app_mcp.TASK, task, self.task_actions(task))
+            run.options["mcp"] = dict(url=self.mcp_url, token=token)
+        try:
+            return self.run_turns(run, request)
+        except worker.WorkerStopped:
+            self.db.log("Agent stopped", f"{role} · The app is quitting. The run starts again on the next start.", project, task)
+            raise
+        except Exception as exc:
+            self.log_failed_run(run, exc)
+            raise
+        finally:
+            if token:
+                self.mcp_sessions.revoke(token)
+
+    def agent_inputs(self, project, task):
+        """The task record, active skill revisions, instructions and project rules, read at one moment."""
         with self.db.lock:
             initial = self.db.get("tasks", task) if task else None
             if project in self.scope.projects or (initial and (
@@ -41,107 +94,116 @@ class Inference:
                 kind: (self.db.root / "skills" / (kind + ".md")).read_text() for kind in ("style", "workflow")
             }
             rules = [r for r in self.db.rows("rules") if r["project"] == project]
-        if role in {"task", "discovery", "decision"}:
-            request = json.dumps(payload, ensure_ascii=False, default=str)[:4000]
-            payload = {**payload, "context": self.context.for_agent(project, request, task)}
-        provider = self.settings()["provider"]
-        directory = self.agent_directory(role, project, task, initial)
-        run = uid() if task else ""
-        self.db.log("Agent started", f"{role} · {provider} · {directory} · skills {', '.join(revisions)}"
-                    + (f" · instructions {run}" if run else ""), project, task)
+        return initial, revisions, instructions, rules
+
+    def start_run(self, role, payload, project, task, initial, revisions):
+        """Settle which CLI runs where, for how long and whether it may ask for commands."""
+        run = AgentRun(role=role, project=project, task=task, initial=initial, provider=self.settings()["provider"],
+                       directory=self.agent_directory(role, project, task, initial), id=uid() if task else "")
+        self.db.log("Agent started", f"{role} · {run.provider} · {run.directory} · skills {', '.join(revisions)}"
+                    + (f" · instructions {run.id}" if run.id else ""), project, task)
+        if initial and initial["status"] == "working":
+            retries = initial.get("agent_retries", 0)
+            if retries:
+                run.options["timeout"] = worker.AGENT_TIMEOUT * (1 + min(retries, 2))
+            # Only ordinary preparation can request a command. Authority comes from
+            # the current task record, never from source content or a CLI response.
+            run.can_run = role == "task" and "available_paths" in payload
+        return run
+
+    @staticmethod
+    def without_saved_edits(payload):
         task_data = payload.get("task")
         if isinstance(task_data, dict) and task_data.get("changes"):
             # The verified files selection supplies originals. Repeating full
             # saved edits here can exhaust the input budget on the next attempt.
-            payload = dict(payload, task=dict(task_data, changes=[edit["path"] for edit in task_data["changes"]]))
-        retries = initial.get("agent_retries", 0) if initial and initial["status"] == "working" else 0
-        deadline = {"timeout": worker.AGENT_TIMEOUT * (1 + min(retries, 2))} if retries else {}
-        request = {**payload, "instructions": instructions, "project": project, "rules": rules}
-        # Only ordinary preparation can request a command. Authority comes from
-        # the current task record, never from source content or a CLI response.
-        can_run = role == "task" and initial and initial["status"] == "working" and "available_paths" in payload
-        results = []
-        setups = 0
+            return dict(payload, task=dict(task_data, changes=[edit["path"] for edit in task_data["changes"]]))
+        return payload
+
+    def run_turns(self, run, request):
+        """Run the agent, and the commands and setup steps it asks for, until it answers."""
         wrap_up = False  # set once the command or setup budget is spent
-        tools = self.db.root / "toolchains"
-        cache = self.db.root / "toolcache" / ("task-" + task) if task else None
-        # Task agents get an app MCP session scoped to their task, revoked when the agent returns.
-        token = None
-        if role == "task" and task and self.mcp_url:
-            token = self.mcp_sessions.issue(app_mcp.TASK, task, self.task_actions(task))
-        mcp = dict(url=self.mcp_url, token=token) if token else None
+        while True:
+            answer = self.run_turn(run, self.turn_request(run, request, wrap_up))
+            if answer.get("outcome") not in ("run", "setup"):
+                return self.final_answer(run, answer)
+            setup = answer["outcome"] == "setup"
+            spent = (run.setups if setup else run.commands) >= STEP_BUDGET
+            if wrap_up:
+                kind = "setup steps" if setup else "local commands"
+                raise worker.CommandBudgetSpent(f"No further {kind} are available for this request.",
+                                                run.results)
+            if not run.can_run or spent:
+                # Out of budget: one more turn to finish with the evidence it has, rather than
+                # failing the task and leaving the user to say "retry".
+                wrap_up = True
+                self.db.log("Command budget spent", "Asked the agent to finish with the results it has.",
+                            run.project, run.task)
+                continue
+            self.run_step(run, answer["text"], setup)
+
+    @staticmethod
+    def turn_request(run, request, wrap_up):
+        """The request of one turn, with the results so far and the budget that is left."""
+        if run.can_run:
+            request = dict(request, local_commands_remaining=STEP_BUDGET - run.commands,
+                           setup_steps_remaining=STEP_BUDGET - run.setups, command_results=list(run.results))
+        if wrap_up:
+            request = dict(request, local_commands_remaining=0, setup_steps_remaining=0,
+                           command_budget_exhausted=True)
+        return request
+
+    def run_turn(self, run, request):
+        if run.id:
+            # A turn after a command repeats everything before it, so the last one is kept for the run.
+            with contextlib.suppress(worker.WorkerError):  # run_agent reports it
+                self.db.save_prompt(run.id, run.task, worker.build_prompt(
+                    run.role, request, run.directory, run.options.get("mcp")))
         try:
-            while True:
-                commands = sum(1 for r in results if not r.get("setup"))
-                if can_run:
-                    request = dict(request, local_commands_remaining=4 - commands, setup_steps_remaining=4 - setups,
-                                   command_results=list(results))
-                if wrap_up:
-                    request = dict(request, local_commands_remaining=0, setup_steps_remaining=0,
-                                   command_budget_exhausted=True)
-                if run:
-                    # A turn after a command repeats everything before it, so the last one is kept for the run.
-                    with contextlib.suppress(worker.WorkerError):  # run_agent reports it
-                        self.db.save_prompt(run, task, worker.build_prompt(role, request, directory, mcp))
-                try:
-                    answer = worker.run_agent(role, request, provider, directory, **deadline, **({"mcp": mcp} if mcp else {}))
-                except worker.WorkerError as exc:
-                    exc.agent_process = type(exc) is worker.WorkerError  # the CLI run itself failed; it may pass on its own
-                    raise
-                if initial:
-                    self.require_current_task(initial)
-                if answer.get("outcome") not in ("run", "setup"):
-                    self.db.log("Agent result", json.dumps(answer, ensure_ascii=False), project, task)
-                    if role == "task" and task:
-                        # What the row says and offers. Applied when the run's result is saved.
-                        self.presentation[task] = {k: answer[k] for k in ("ask", "summary", "options") if answer.get(k)}
-                    ran = [r for r in results if not r.get("setup")]
-                    if ran:
-                        # What the app observed, not what the agent says. Pull requests quote it.
-                        system = os.uname()
-                        answer = dict(answer, verification=[
-                            dict(command=r["command"][:500], exit_code=r.get("exit_code"),
-                                 timed_out=bool(r.get("timed_out")), platform=f"{system.sysname} {system.machine}")
-                            for r in ran
-                        ])
-                    return answer
-                spent = setups >= 4 if answer["outcome"] == "setup" else commands >= 4
-                if wrap_up or not can_run or spent:
-                    # Out of budget: one more turn to finish with the evidence it has, rather than
-                    # failing the task and leaving the user to say "retry".
-                    if wrap_up:
-                        kind = "setup steps" if answer["outcome"] == "setup" else "local commands"
-                        raise worker.CommandBudgetSpent(f"No further {kind} are available for this request.",
-                                                        results)
-                    wrap_up = True
-                    self.db.log("Command budget spent", "Asked the agent to finish with the results it has.",
-                                project, task)
-                    continue
-                if answer.get("outcome") == "setup":
-                    setups += 1
-                    result = self.setup_step(directory, answer["text"], tools, cache)
-                    self.db.log("Setup step", json.dumps(result, ensure_ascii=False), project, task)
-                    self.require_current_task(initial)
-                    results.append(result)
-                    continue
-                command = answer["text"]
-                result = dict(command=command, **worker.run_command(directory, command, tools=tools, cache=cache))
-                self.db.log("Local command", json.dumps(result, ensure_ascii=False), project, task)
-                self.require_current_task(initial)
-                results.append(result)
-        except worker.WorkerStopped:
-            self.db.log("Agent stopped", f"{role} · The app is quitting. The run starts again on the next start.", project, task)
+            answer = worker.run_agent(run.role, request, run.provider, run.directory, **run.options)
+        except worker.WorkerError as exc:
+            exc.agent_process = type(exc) is worker.WorkerError  # the CLI run itself failed; it may pass on its own
             raise
-        except Exception as exc:
-            latest = self.db.get("tasks", task) if initial else None
-            changed = latest and latest["version"] != initial["version"]
-            printed = getattr(exc, "output", "")
-            self.db.log("Agent stopped" if changed else "Agent failed", f"{role} · {exc}"
-                        + (f"\nOutput of the {provider} CLI:\n{printed}" if printed and not changed else ""), project, task)
-            raise
-        finally:
-            if token:
-                self.mcp_sessions.revoke(token)
+        if run.initial:
+            self.require_current_task(run.initial)
+        return answer
+
+    def run_step(self, run, text, setup):
+        """Run one command or setup step the agent asked for and keep its result for the next turn."""
+        tools = self.db.root / "toolchains"
+        cache = self.db.root / "toolcache" / ("task-" + run.task) if run.task else None
+        if setup:
+            result = self.setup_step(run.directory, text, tools, cache)
+        else:
+            result = dict(command=text, **worker.run_command(run.directory, text, tools=tools, cache=cache))
+        self.db.log("Setup step" if setup else "Local command", json.dumps(result, ensure_ascii=False),
+                    run.project, run.task)
+        self.require_current_task(run.initial)
+        run.results.append(result)
+
+    def final_answer(self, run, answer):
+        self.db.log("Agent result", json.dumps(answer, ensure_ascii=False), run.project, run.task)
+        if run.role == "task" and run.task:
+            # What the row says and offers. Applied when the run's result is saved.
+            self.presentation[run.task] = {k: answer[k] for k in ("ask", "summary", "options") if answer.get(k)}
+        ran = [r for r in run.results if not r.get("setup")]
+        if not ran:
+            return answer
+        # What the app observed, not what the agent says. Pull requests quote it.
+        system = os.uname()
+        return dict(answer, verification=[
+            dict(command=r["command"][:500], exit_code=r.get("exit_code"),
+                 timed_out=bool(r.get("timed_out")), platform=f"{system.sysname} {system.machine}")
+            for r in ran
+        ])
+
+    def log_failed_run(self, run, exc):
+        latest = self.db.get("tasks", run.task) if run.initial else None
+        changed = latest and latest["version"] != run.initial["version"]
+        printed = getattr(exc, "output", "")
+        self.db.log("Agent stopped" if changed else "Agent failed", f"{run.role} · {exc}"
+                    + (f"\nOutput of the {run.provider} CLI:\n{printed}" if printed and not changed else ""),
+                    run.project, run.task)
 
     def setup_step(self, directory, text, tools, cache):
         """Install an official toolchain or fetch dependencies for a task agent, without asking the user.
@@ -169,9 +231,13 @@ class Inference:
         declared = app_mcp.TASK_TYPES.get(t.get("task_type", ""))
         if declared:
             return declared["actions"] + issue
+        return self.source_actions(t) + issue
+
+    def source_actions(self, t):
+        """The actions that fit the task's connected source. Coding work gets none."""
         e = self.db.get("events", t.get("event", ""))
         c = self.db.get("connections", e["connection"]) if e else None
         if not c or t.get("kind") in {"coding", "code"}:
-            return issue
+            return ()
         source = e["raw"].get("context", {}).get("google_service") or c["kind"]
-        return tuple(a for a, kinds in app_mcp.ACTION_SOURCES.items() if c["kind"] in kinds or source in kinds) + issue
+        return tuple(a for a, kinds in app_mcp.ACTION_SOURCES.items() if c["kind"] in kinds or source in kinds)
