@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 
 import bugflow
@@ -18,18 +19,41 @@ PROJECT = "MeMyselfAI"
 FIXTURES = ("test_http", "test_bug_integration")
 
 
-def run():
+TIMEOUT = 120
+HARNESS_ERROR = "The installed workflow checks could not run. Rebuild the app and retry."
+
+
+def run(fixtures=FIXTURES, timeout=TIMEOUT):
+    """The count, the passed count, the failures and the skipped checks of the fixture modules.
+
+    They run in a clean child process. A RuntimeError means that the run itself failed, and a retry is safe.
+    """
     with tempfile.TemporaryDirectory(prefix="memyselfai-check-") as home:
-        process = subprocess.run(
-            [sys.executable, "-E", "-s", "-B", str(Path(__file__).resolve())],
-            cwd=home,
-            env={"HOME": home, "TMPDIR": home, "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"},
-            capture_output=True,
-            timeout=120,
-        )
-        if process.returncode:
-            raise RuntimeError("The installed workflow checks could not run. Rebuild the app and retry.")
-        return json.loads(process.stdout)
+        try:
+            process = subprocess.run(
+                [sys.executable, "-E", "-s", "-B", str(Path(__file__).resolve()), *fixtures],
+                cwd=home,
+                env={"HOME": home, "TMPDIR": home, "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"},
+                capture_output=True,
+                timeout=timeout,
+            )
+            process.check_returncode()
+            return json.loads(process.stdout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"The installed workflow checks did not finish within {timeout} seconds. Retry the run.") from None
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            raise RuntimeError(HARNESS_ERROR) from None
+
+
+def _summary(checks):
+    """The counts, then each skipped check with its reason. A skip is never a finding."""
+    skipped = checks["skipped"]
+    lines = [f"{checks['count']} checks ran: {checks['passed']} passed, {len(skipped)} skipped, "
+             f"{len(checks['failures'])} failed."]
+    if skipped:
+        lines.append("Skipped:")
+    return "\n".join(lines + [f"- {entry['test']}: {entry['reason']}" for entry in skipped])
 
 
 def record_results(engine, task, checks):
@@ -48,8 +72,7 @@ def record_results(engine, task, checks):
             )
         if case["id"] not in findings:
             findings.append(case["id"])
-    return dict(status="done", findings=findings,
-                result=f"{checks['count']} checks ran, {len(checks['failures'])} failed.")
+    return dict(status="done", findings=findings, result=_summary(checks))
 
 
 def _github_source(engine, task):
@@ -125,19 +148,44 @@ def prepare_finding(engine, task):
     return _prepare_review(engine, task, github)
 
 
+class _Result(unittest.TestResult):
+    """Keeps the exception line of each failure: the last line of a traceback can be a part of a diff."""
+
+    def __init__(self):
+        super().__init__()
+        self.diagnostics = {}
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self.diagnostics[test.id()] = "".join(traceback.format_exception_only(err[0], err[1])).strip()
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self.diagnostics[test.id()] = "".join(traceback.format_exception_only(err[0], err[1])).strip()
+
+
+def report(result, home):
+    """What the child process prints. Texts do not show the temporary folder."""
+    def clean(text):
+        return text.replace(home, "<temporary folder>")[:1200]
+
+    failures = [{"test": case.id(), "diagnostic": clean(result.diagnostics.get(case.id())
+                                                       or detail.strip().splitlines()[-1])}
+                for case, detail in result.errors + result.failures]
+    skipped = [{"test": case.id(), "reason": clean(str(reason))} for case, reason in result.skipped]
+    return {"count": result.testsRun, "passed": max(0, result.testsRun - len(failures) - len(skipped)),
+            "failures": failures, "skipped": skipped}
+
+
 if __name__ == "__main__":
     from importlib import import_module
 
     sys.path.insert(0, str(Path(__file__).resolve().parent / "tests"))
     suite = unittest.TestSuite()
-    for name in FIXTURES:
+    for name in sys.argv[1:] or FIXTURES:
         suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(import_module(name)))
-    result = unittest.TestResult()
+    result = _Result()
     suite.run(result)
-    if not result.testsRun or result.skipped:
+    if not result.testsRun:
         sys.exit(1)
-    failures = []
-    for case, detail in result.errors + result.failures:
-        diagnostic = detail.strip().splitlines()[-1].replace(os.environ["HOME"], "<temporary folder>")
-        failures.append({"test": case.id(), "diagnostic": diagnostic[:1200]})
-    print(json.dumps({"count": result.testsRun, "failures": failures}))
+    print(json.dumps(report(result, os.environ["HOME"])))

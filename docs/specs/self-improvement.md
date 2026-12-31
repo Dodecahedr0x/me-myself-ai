@@ -9,7 +9,7 @@ The maintainer uses the app to test and improve the app. The maintainer can run 
 ```mermaid
 flowchart TD
     Run[Run checks] --> Result{Did a check fail?}
-    Result -->|no| Record[Record a local result]
+    Result -->|no| Record[Record a local result with the skipped checks]
     Result -->|yes| Finding[Open a finding, or use the open one again]
     Manual[Report a finding] --> Finding
     Finding --> Issue[Approve and create the issue]
@@ -26,7 +26,12 @@ The controls are in **Settings → General → App testing**. **Run checks** sta
 
 A check run uses temporary data, simulated accounts and the fixtures of the bug workflow that the app contains. It records the outcome in Tasks. Each failed check opens a linked finding with the evidence to reproduce it. If the maintainer repeats a check, the app uses the outstanding finding again.
 
-If the test harness is missing or a run is interrupted, the maintainer can retry the run.
+The result shows how many checks passed, how many were skipped and how many failed. It lists each skipped check with its test name and its reason. A skipped check never opens a finding.
+
+A run error opens no finding, and the maintainer can retry the run. The message tells these causes apart:
+
+- The test harness is missing, stops abnormally or gives output that the app cannot read.
+- The run does not finish in its time limit, which is 120 seconds.
 
 ## Connection of the app repository
 
@@ -70,4 +75,7 @@ Each item names the test file that covers it. If an item names no test file, no 
 7. A stale or incomplete patch prevents the publication of the review. (`tests/test_bug_integration.py` covers a changed base.)
 8. An uncertain delivery waits until the maintainer reconciles it. (`tests/test_engine.py` covers this for a reply.)
 9. The review is complete only after the delivery of a comment review on the verified revision. The maintainer decides on the merge. (`tests/test_bug_integration.py`)
-10. The app connects its own repository only after it makes sure that the login and the repository are correct. If a connection covers the repository, the app uses it. (`tests/test_github_account.py`)
+10. A run has one check that passes, one that is skipped and one that fails. The result shows 1 passed, 1 skipped and 1 failed, with the name and the reason of the skipped check. Only the failure opens a finding. (`tests/test_selfcheck_skips.py`)
+11. If a run skips all its checks, the result gives each reason and opens no finding. It does not tell the maintainer to build the app again. (`tests/test_selfcheck_skips.py`)
+12. A missing harness and a run that is too slow each give an error that the maintainer can retry. (`tests/test_selfcheck_skips.py`)
+13. The app connects its own repository only after it makes sure that the login and the repository are correct. If a connection covers the repository, the app uses it. (`tests/test_github_account.py`)

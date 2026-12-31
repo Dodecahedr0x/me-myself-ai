@@ -70,7 +70,7 @@ flowchart LR
 
 | Feature | Code | Tests | Evaluations |
 | --- | --- | --- | --- |
-| [Tests and improvement of the app](self-improvement.md) | `selfcheck.py` | `tests/test_bug_integration.py` | None |
+| [Tests and improvement of the app](self-improvement.md) | `selfcheck.py` | `tests/test_bug_integration.py`, `tests/test_selfcheck_skips.py` | None |
 | [Fixture checks](ci-fixture-checks.md) | `.github/workflows/tests.yml`, `scripts/check_specs.py` | `tests/test_specs.py` | None |
 | [Evaluations](evaluations.md) | `evals/__init__.py`, `evals/__main__.py`, `evals/runner.py`, `evals/sources.py`, `evals/mock_agent.py`, `scripts/release.sh` | `tests/test_evals.py`, `tests/test_release.py` | All scenarios |
 

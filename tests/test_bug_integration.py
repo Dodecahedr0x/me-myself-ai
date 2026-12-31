@@ -309,7 +309,7 @@ class BugIntegrationTests(unittest.TestCase):
     def test_repeated_failed_checks_link_one_finding(self):
         failure = {"test": "test_http.DesktopHTTPTests.test_valid_mutation_is_handled_once",
                    "diagnostic": "unexpected response"}
-        with patch.object(selfcheck, "run", return_value={"count": 2, "failures": [failure]}):
+        with patch.object(selfcheck, "run", return_value={"count": 2, "passed": 1, "failures": [failure], "skipped": []}):
             for _ in range(2):
                 self.engine.action({"op": "self_check"})
                 self.engine.action({"op": "self_check"})
