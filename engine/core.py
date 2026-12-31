@@ -30,6 +30,7 @@ from .delivery import Delivery
 from .discovery import Discovery
 from .evidence import Evidence
 from .inference import Inference
+from .overlaps import Overlaps
 from .preparation import Preparation
 from .project_actions import ProjectActions
 from .projects import Projects
@@ -43,7 +44,7 @@ from .tasks import Tasks
 from .trust import Trust
 
 
-class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Checkouts, Sources, Discovery,
+class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Checkouts, Sources, Discovery, Overlaps,
              Evidence, Preparation, Review, Delivery, Actions, TaskActions, ProjectActions, ConnectionActions, Setup,
              PullRequests):
     def __init__(self, root, clock=time.time):
@@ -215,7 +216,8 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Che
             self.balance()
             if self.instances.peers() or any(p.get("removed") for p in self.db.rows("peers")):
                 self.submit_job("takeover", lambda _: self.auto_takeover(), None, self.sync_pool)
-        self.start_task_work(tasks, now)
+        waits = self.settle_overlaps(tasks, events, now)
+        self.start_task_work(self.rows_unless_changed("tasks"), waits, now)
         self.start_discovery(events, owned, now)
         if self.legacy_questions and "format-question" not in self.jobs:
             self.submit_job("format-question", self.format_existing_question, self.legacy_questions.pop(), self.pool)
@@ -263,7 +265,7 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Che
             if not request.get("done") and request.get("connection") in owned:
                 self.submit_job("dispatch:" + request["id"], self.mcp_tools.fulfil, request["id"], self.pool)
 
-    def start_task_work(self, tasks, now):
+    def start_task_work(self, tasks, waits, now):
         """Start agents while slots are free, and send what is approved or may go out alone."""
         running, slots, absent = self.running_tasks(), self.slots(), self.absent()
         # At most the slot count at once; nothing new while preparing for sleep or stop.
@@ -283,7 +285,7 @@ class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Che
             if not self.owns("task:" + t["id"]):
                 continue
             self.requeue_on_new_evidence(t, by_id, steps)
-            if free > 0 and self.start_agent(t, now):
+            if free > 0 and t["id"] not in waits and self.start_agent(t, now):
                 free -= 1
             self.start_send(t)
 

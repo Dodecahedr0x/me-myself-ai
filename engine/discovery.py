@@ -401,6 +401,7 @@ class Discovery:
                 t.update(verification_unavailable=t["needs_platform"], needs_platform="")
             t.update(status="working", local_commands_available=True)
             t.pop("related_snapshot", None)
+            self.end_wait(t)
             self.save(t, "Agent picked up task")
             return t
 

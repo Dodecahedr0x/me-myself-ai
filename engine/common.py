@@ -64,6 +64,8 @@ TERMINAL = {"closed", "dismissed", "skipped", "done"}
 # An owner silent this long is taken over automatically. See "Automatic takeover" in instances-and-sync.md.
 TAKEOVER_SECONDS = 900
 BUSY = {"sending", "uncertain"}
+BUG_KINDS = {"bug", "bugfix"}
+CODE_KINDS = BUG_KINDS | {"coding", "code"}
 # Ticket board: the agent review loop. See docs/specs/ticket-board.md.
 REVIEW_ROUNDS = 3
 REVIEW_ERRORS = 2

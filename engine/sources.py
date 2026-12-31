@@ -137,7 +137,8 @@ class Sources:
                 and other["status"] in {"working", "reviewing", "review", "queued"}
                 and not other.get("milestones")
             ):
-                other.update(status="queued", draft="", reason="New activity in the source thread")
+                other.update(status="queued", draft="", reason="New activity in the source thread",
+                             retired_draft=other["draft"] or other.get("retired_draft", ""))
                 self.save(other, "Rechecking ownership and remaining work")
 
     def sync(self, conn, window=None):

@@ -42,6 +42,8 @@ ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "
 REPLY_ACTIONS = tuple(ACTION_SOURCES)
 # Filing a new GitHub issue in one of the task's project repositories. Every task but a bug task gets it.
 ISSUE_ACTION = "create_issue"
+# How a dispatched task can depend on others. See task-workflow.md#overlapping-and-dependent-tasks.
+LINKS = ("after", "replaces")
 GATED_ACTIONS = REPLY_ACTIONS + (ISSUE_ACTION,)
 
 
@@ -123,9 +125,11 @@ TOOLS = {
     "read_rules": ({ORCHESTRATOR}, "Read the decision rules of a project.", _schema(["project"], project=_S)),
     "dispatch_task": ({ORCHESTRATOR},
                       "Start a fresh task agent on one activity item. The agent investigates, does the work "
-                      "or skips it if nothing is needed. Types: " + ", ".join(TASK_TYPES) + ".",
+                      "or skips it if nothing is needed. Types: " + ", ".join(TASK_TYPES) + ". "
+                      "after: ids of started tasks that must finish first. replaces: ids of started tasks that "
+                      "this one makes obsolete.",
                       _schema(["type", "title", "evidence"], type={"type": "string", "enum": list(TASK_TYPES)},
-                              title=_S, body=_S, project=_S, evidence=_S,
+                              title=_S, body=_S, project=_S, evidence=_S, after=_IDS, replaces=_IDS,
                               priority={"type": "string", "enum": list(PRIORITIES)})),
     "prioritize_task": ({ORCHESTRATOR}, "Set the priority of a ticket in the backlog or the todo list: urgent, "
                         "high, medium or low. Free agents take the highest priority first.",
@@ -170,8 +174,9 @@ def _limit(args):
 
 
 def _task_summary(t):
-    return {k: t.get(k, "") for k in ("id", "title", "project", "status", "source", "kind", "reason", "created",
-                                     "priority", "priority_by")}
+    summary = {k: t.get(k, "") for k in ("id", "title", "project", "status", "source", "kind", "reason", "created",
+                                         "priority", "priority_by", "destination")}
+    return {**summary, **{k: t[k] for k in (*LINKS, "superseded_by") if t.get(k)}}
 
 
 def _item(e, connection, sent_by_app=False):
@@ -338,6 +343,7 @@ class Tools:
         priority = args.get("priority")
         if priority is not None and priority not in PRIORITIES:
             raise Refused("Choose urgent, high, medium or low.")
+        links = {name: self._task_ids(args, name, e["id"]) for name in LINKS}
         with self.engine.dispatch_lock, self.db.atomic():
             existing = self.db.get("tasks", e["id"])
             if existing and not self.engine.unpromoted(existing):
@@ -349,19 +355,31 @@ class Tools:
                 self.spend(session)
                 self.db.put("dispatch_requests", dict(
                     id=e["id"], connection=c["id"], type=kind, title=title, body=body, project=project,
-                    role=session.role, priority=priority, done=False))
+                    role=session.role, priority=priority, done=False, **links))
                 return {"status": "forwarded", "task": e["id"],
                         "owner": self.engine.instances.owner_name("connection:" + c["id"])}
             self.spend(session)
-            self._create(e, c, kind, title, body, project, session.role, priority)
+            self._create(e, c, kind, title, body, project, session.role, priority, links)
         self.engine.wake.set()
         return {"status": "queued", "task": e["id"]}
 
-    def _create(self, e, c, kind, title, body, project, role, priority=None):
+    def _task_ids(self, args, name, own):
+        """Tasks that a dispatch waits for or replaces. Only started ones count: their own links are fixed, so
+        tasks can never wait for each other in a circle."""
+        ids = args.get(name) or []
+        if not isinstance(ids, list) or len(ids) > 12 or not all(isinstance(i, str) for i in ids):
+            raise Refused(f"{name} must be a list of at most 12 task ids.")
+        for ident in ids:
+            t = self.db.get("tasks", ident)
+            if not t or ident == own or self.engine.unpromoted(t):
+                raise Refused(f"{ident} in {name} is not a started task. Use ids from list_tasks.")
+        return list(dict.fromkeys(ids))
+
+    def _create(self, e, c, kind, title, body, project, role, priority=None, links=None):
         """Put the item in Todo: promote its backlog ticket, or make one for an item without a ticket."""
         raw = e["raw"]
         fields = dict(kind=TASK_TYPES[kind]["kind"], task_type=kind, reason="Dispatched by the orchestrator",
-                      origin=role, dispatched=self.engine.now())
+                      origin=role, dispatched=self.engine.now(), **{k: v for k, v in (links or {}).items() if v})
         t = self.db.get("tasks", e["id"])
         if priority and (t or {}).get("priority_by") != "user":
             fields.update(priority=priority, priority_by=role)
@@ -401,7 +419,7 @@ class Tools:
                 known = any(p["name"] == request["project"] for p in self.db.rows("projects"))
                 project = request["project"] if known else e.get("project") or self.engine.global_project
                 self._create(e, c, request["type"], request["title"], request["body"], project, request["role"],
-                             request.get("priority"))
+                             request.get("priority"), {k: request.get(k) for k in LINKS})
             self.db.put("dispatch_requests", {**request, "done": True})
         self.engine.wake.set()
 

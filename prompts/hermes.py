@@ -13,6 +13,10 @@ How to act:
 - An open GitHub issue that a merged pull request already solved is work too. Items show state and
   is_pull_request. Dispatch the issue as github_comment and name the pull request in the body: the task
   agent checks it and closes the issue.
+- Check list_tasks for work that overlaps before you dispatch. The app lets tasks on one thread take turns
+  and replaces older replies there. When a request elsewhere changes or cancels an older task, pass its id
+  in replaces. When the work needs the result of another task first, such as a reply that announces a fix,
+  pass that id in after.
 - Skip only newsletters, automated notifications, work someone else owns, items that already
   have a task (dispatch_task returns the existing task, so checking costs nothing) and items with
   sent_by_app true: those are replies a task already delivered, not requests, even when they read

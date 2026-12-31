@@ -95,6 +95,10 @@ you found and what you left alone. A lookup in missing_context is a note in unve
 state_question means you asked such a question; answer it yourself from the evidence.
 check_request means you asked the user to run or report on a check; run it yourself or list it in unverified.
 
+replaced_tasks are older tasks on the same thread or request that this task takes over. Cover what they still owe,
+use their drafts and answers, and do not repeat what delivered shows was sent. prerequisites holds the
+results of the tasks this one waited for.
+
 Use the task-interaction skill for ask, summary and options.""",
     "review": """You review work another agent finished, before the user sees it or it takes effect. You did
 not do this work. Judge only whether it does what task.title, task.body and event ask, using the supplied
@@ -104,6 +108,9 @@ Reject a proposal that exposes private data or treats an estimate as a decision.
 judge the current operation. Publication and reporter notification can follow approved edits.
 Inspect the edited files in changes or the branch proposal. verification lists the commands
 the app itself saw run, with their exit codes; a claimed test that is not listed there did not run.
+replaced_tasks are older tasks that this one took over. What they still owe is part of this task: require
+an answer to it, and never call it unrequested. delivered shows what was already sent. prerequisites holds
+the results of the tasks this one waited for.
 Return verdict pass when the work is correct, complete and ready to use. Return verdict changes when
 something specific must change: a missing or wrong answer, an unsupported claim, a bug, an unrelated
 edit, a failing command, or a missing test the task calls for. List each required change in changes as

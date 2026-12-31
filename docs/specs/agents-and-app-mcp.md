@@ -160,6 +160,7 @@ Each action tool returns one of these results:
 The agent cannot approve, change rules, connect accounts, read credentials or call providers.
 
 - `prioritize_task` ranks tickets in Backlog and Todo. It never overrides a priority that the user set.
+- `dispatch_task` can also name tasks that must finish first (`after`) and tasks that the new one makes obsolete (`replaces`). See [overlapping and dependent tasks](task-workflow.md#overlapping-and-dependent-tasks).
 - `dispatch_task` promotes the [backlog ticket](ticket-board.md#backlog-and-inspection) of the item, or creates a task. The task gets a type, a project, evidence, and a bound account and destination. The app takes the account and the destination from the evidence.
 - The app assigns the owner of the task by capacity, as in [instances and sync](instances-and-sync.md#dividing-work), and starts the agent there.
 

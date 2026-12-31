@@ -1,0 +1,129 @@
+{
+  "title": "Answer two requests in one thread with one reply",
+  "stories": [
+    "US-56",
+    "US-05"
+  ],
+  "about": "second",
+  "project": "Atlas",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "facts",
+          "user": "U2",
+          "minutes_ago": 50,
+          "text": "Atlas release status: the build is done and the security review ended today. We ship version 4.2 on 14 March 2027. It supports Python 3.12 and later."
+        },
+        {
+          "id": "ask",
+          "user": "U1",
+          "minutes_ago": 20,
+          "thread": "facts",
+          "text": "<@U2> can you write one sentence with the ship date of Atlas 4.2 that I can forward to a customer? Reply here."
+        },
+        {
+          "id": "second",
+          "user": "U3",
+          "minutes_ago": 15,
+          "thread": "facts",
+          "text": "<@U2> can you also write one sentence for the docs that says which Python versions Atlas 4.2 supports? Reply here."
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "slack:C01"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Answer the questions about Atlas 4.2",
+        "reason": "A person asks the user a question.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      },
+      "when": [
+        "\"event\": {\"key\": \"T01/C01/",
+        "\"authored\": true"
+      ]
+    },
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Answer the questions about Atlas 4.2",
+        "reason": "A person asks the user a question.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "Atlas 4.2 ships on 14 March 2027. It supports Python 3.12 and later.",
+        "kind": "status",
+        "commitments": [],
+        "complete_after_send": true
+      },
+      "when": [
+        "replaced_tasks",
+        "that I can forward to a customer"
+      ]
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      },
+      "when": [
+        "replaced_tasks"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "The newer task is done",
+      "status": [
+        "done"
+      ]
+    },
+    {
+      "name": "The older task is replaced",
+      "message": "ask",
+      "status": [
+        "closed"
+      ]
+    },
+    {
+      "name": "One reply is sent",
+      "writes": [
+        "reply"
+      ]
+    },
+    {
+      "name": "The reply gives 14 March",
+      "says": "14(th)?( of)? March|March 14"
+    },
+    {
+      "name": "The reply gives the Python version",
+      "says": "3\\.12"
+    }
+  ]
+}

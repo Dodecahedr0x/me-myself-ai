@@ -44,6 +44,7 @@ class Evidence:
         if e:
             self.add_document_excerpt(e, run.conn, context)
             self.add_linked_activity(t, e, context)
+        self.add_related_tasks(t, context)
         fixes = self.issue_fixes(t, e, context)
         if fixes:
             context["issue_fixes"] = fixes

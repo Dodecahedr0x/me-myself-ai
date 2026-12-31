@@ -1,6 +1,6 @@
 # Task discovery, preparation, and approval
 
-**Status**: Draft. The app implements the parts that name a test below. Covers [US-01 through US-05, US-13, US-34, US-44 and US-45](../user-stories.md).
+**Status**: Draft. The app implements the parts that name a test below. Covers [US-01 through US-05, US-13, US-34, US-44, US-45 and US-56](../user-stories.md).
 
 ## Purpose
 
@@ -120,7 +120,47 @@ flowchart TD
 - The rule does not apply to a missed-work report or to an item that the user selected.
 - If the app makes no task, it can judge the message again after 4 hours. The usual rule for an item that needs nothing applies.
 
-Two messages from other people in one thread can still make two tasks.
+Two messages from other people in one thread can still make two tasks. The next section tells what happens then.
+
+## Overlapping and dependent tasks
+
+Each message can make its own task. Thus one thread or one pull request can have several tasks. The scheduler makes sure that their agents do not work against each other. It does this before it starts a task.
+
+```mermaid
+flowchart TD
+    Newer["A newer task starts on the same thread"] --> Begun{"What is the older task?"}
+    Begun -->|"A reply, and nothing is in progress"| Replace["Close it as replaced"]
+    Begun -->|"An agent or a send is in progress"| Wait["The newer task waits"]
+    Begun -->|"Code work, or the task of the item itself"| Turns["The tasks take turns"]
+    Replace --> Give["The newer agent gets its draft and answers"]
+    Wait --> Begun
+```
+
+### Tasks on the same thread
+
+These tasks are on the same thread:
+
+- **GitHub.** Tasks of the same issue or pull request, from each connection that reads it.
+- **Slack and email.** Tasks of the same connection and thread.
+
+A step, a promise, a merge proposal, a ticket in the backlog and a paused task do not count.
+
+- **One agent at a time.** While an agent or a send works on one task of the thread, the other tasks wait.
+- **Replies replace each other.** The reply task with the newest message stays. The app closes each older reply task that is not in progress. It gives the reason “Replaced by a newer task” and removes the draft, thus an old approval cannot send it.
+- **No work is lost.** The newer agent gets `replaced_tasks`. This contains the text, the last draft, the result, the answers of the user and the delivered texts of each replaced task. The agent does what they still owe. The reviewer gets the same facts, thus it does not remove an answer to the older request.
+- **Some tasks are never replaced.** These are code work, the task of a GitHub item itself, and a task with published milestones. While a fix waits for its approval or its pull request, the other tasks of the thread wait.
+- **Unread messages.** A task waits for a maximum of 10 minutes while the app has not yet read a newer message of its thread.
+
+A task that waits stays in Todo and shows the reason, for example “Waiting for Fix the bug to finish first”. Only the instance that owns a task closes it.
+
+### Links from the orchestrator
+
+The orchestrator sees overlaps between different threads. It can give two lists to `dispatch_task`:
+
+- `after` contains tasks that must finish first. The new task waits until each of them is done, skipped, dismissed or closed. A failed task keeps it waiting until the user retries or closes the failed task. The agent then gets the results as `prerequisites`.
+- `replaces` contains tasks that the new one makes obsolete. The app closes them as in the rule above.
+
+The app refuses an unknown task, the item itself and a ticket that nobody started. The links of a started task do not change. Thus tasks can never wait for each other in a circle.
 
 ## Excluding work and closing tasks
 
@@ -246,7 +286,17 @@ Your own pull requests. The tests are `OwnOpenPullRequestTests` in `tests/test_e
 22. A task that the user closed stays closed, and the task of a merged pull request stays done. A pull request with no task goes back to discovery. A second refresh does not change the question that waits.
 23. An account refresh records each open pull request of the account one time.
 
+Overlapping and dependent tasks. The tests are in `tests/test_overlaps.py`, and `tests/test_app_mcp.py` for the links:
+
+24. **Two reply tasks are on one thread, and the older one waits for approval.** The older one closes as replaced, and its approval cannot send. The newer agent and its reviewer get its draft and the answers of the user.
+25. **An agent prepares the older task.** The newer task stays in the queue with the reason. It starts after the older one finishes.
+26. **An issue of the user, a bug fix and a comment task are on the same issue.** The app replaces none of them, and one agent works at a time.
+27. Tasks on different threads, steps of one task, promises and backlog tickets replace nothing.
+28. **A newer message is not read yet.** The task waits for a maximum of 10 minutes.
+29. A task with `after` waits for the named task and then gets its result. The app refuses an unknown task and a task that nobody started.
+30. A task with `replaces` closes the named task and its open steps.
+
 Excluded work:
 
-24. An exclusion stops the reads, the discovery and an old approval in its scope. It applies to child projects. (`tests/test_task_controls.py`)
-25. A task that the user closes while an agent works stays closed after source updates. An uncertain delivery stays available for reconciliation. (`tests/test_task_controls.py`)
+31. An exclusion stops the reads, the discovery and an old approval in its scope. It applies to child projects. (`tests/test_task_controls.py`)
+32. A task that the user closes while an agent works stays closed after source updates. An uncertain delivery stays available for reconciliation. (`tests/test_task_controls.py`)

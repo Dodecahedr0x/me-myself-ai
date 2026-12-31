@@ -8,10 +8,8 @@ import connectors
 import worker
 from prompts import guidance
 
-from .common import digest, required
+from .common import BUG_KINDS, CODE_KINDS, digest, required
 
-BUG_KINDS = {"bug", "bugfix"}
-CODE_KINDS = BUG_KINDS | {"coding", "code"}
 
 
 @dataclasses.dataclass

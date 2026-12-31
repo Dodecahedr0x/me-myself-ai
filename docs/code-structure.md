@@ -32,6 +32,7 @@ flowchart TD
 | `common.py` | Constants and helpers that several modules use. |
 | `projects.py`, `checkouts.py` | Projects and their repositories. Checkouts and GitHub logins shared between instances. |
 | `sources.py`, `discovery.py`, `pull_requests.py` | Reads accounts, decides what an event asks for, and tracks the user's issues and pull requests. |
+| `overlaps.py` | Lets tasks on one thread take turns, and replaces older replies. |
 | `tasks.py` | Creates, saves, resumes and closes tasks. |
 | `evidence.py`, `preparation.py`, `inference.py`, `review.py` | Collects the agent's context, prepares a proposal, runs one agent, and has a second agent check it. |
 | `trust.py`, `delivery.py` | Decides which writes may run without the user, and sends them. Only `delivery.py` starts an external write. |

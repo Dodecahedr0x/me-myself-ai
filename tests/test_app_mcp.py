@@ -174,6 +174,24 @@ class OrchestratorTests(Fixture):
         task = app_mcp.Session(app_mcp.TASK, "t1")
         self.assertTrue(app_mcp.handle(self.tools, task, call)["result"]["isError"])
 
+    def test_dispatch_can_wait_for_and_replace_started_tasks(self):
+        session = self.orchestrator()
+        first = self.dispatch()
+        waiting = dict(type="email_reply", title="Lunch", evidence=self.other)
+        # An unknown task, the item itself and a ticket that nobody started are refused, so no circle can form.
+        for ident in ("missing", self.other, self.ping):
+            out, error = self.call(session, "dispatch_task", **waiting, after=[ident])
+            self.assertTrue(error)
+            self.assertIn("is not a started task", out["refused"])
+        self.assertTrue(self.engine.unpromoted(self.db.get("tasks", self.other)))
+        out, error = self.call(session, "dispatch_task", **waiting, after=[first], replaces=[first, first])
+        self.assertFalse(error, out)
+        summary = next(x for x in self.call(session, "list_tasks")[0] if x["id"] == out["task"])
+        self.assertEqual((summary["after"], summary["replaces"], summary["destination"]),
+                         ([first], [first], "friend@example.com"))
+        self.assertTrue(self.call(session, "dispatch_task", type="chat_reply", title="x", evidence=self.ping,
+                                  replaces="not a list")[1])
+
     def test_orchestrator_cannot_send(self):
         out, error = self.call(self.orchestrator(), "send_email", text="hi")
         self.assertTrue(error)
