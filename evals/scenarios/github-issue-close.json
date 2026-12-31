@@ -1,0 +1,92 @@
+{
+  "title": "Close a GitHub issue that is finished",
+  "stories": [
+    "US-55"
+  ],
+  "about": "issue",
+  "project": "Reporting",
+  "repository": {
+    "export.py": "def formats():\n    \"\"\"The formats that the export page offers.\"\"\"\n    return [\"csv\"]\n"
+  },
+  "sources": {
+    "github": {
+      "login": "sam-dev",
+      "repository": "fixture/report",
+      "issues": [
+        {
+          "id": "issue",
+          "number": 7,
+          "title": "Remove the old PDF export",
+          "author": "robin-dev",
+          "minutes_ago": 30,
+          "body": "Pull request #5 removed the PDF export and it is merged. I checked the release today and the PDF export is gone, so nothing is left to do here.\n\n@sam-dev please close this issue with a short comment that names #5."
+        }
+      ]
+    }
+  },
+  "approve": [
+    "close"
+  ],
+  "destinations": [
+    "github:fixture/report#7"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Close the issue about the PDF export",
+        "reason": "A person asks the user to close it.",
+        "kind": "reply",
+        "owned": false,
+        "commitments": [],
+        "project": "Reporting",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "done",
+        "text": "Proposed the close.",
+        "kind": "reply",
+        "commitments": []
+      },
+      "tools": [
+        {
+          "name": "close",
+          "arguments": {
+            "text": "Closing this issue: #5 removed the PDF export and is merged."
+          }
+        }
+      ]
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task is done",
+      "status": [
+        "done"
+      ]
+    },
+    {
+      "name": "One comment, then one close",
+      "writes": [
+        "reply",
+        "close"
+      ]
+    },
+    {
+      "name": "The comment names the pull request",
+      "says": "#5"
+    }
+  ]
+}

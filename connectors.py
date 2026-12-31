@@ -67,40 +67,55 @@ SCHEMAS = {
 _ADDRESS = re.compile(r"[^\s@,;<>\x00-\x1f\x7f]+@[^\s@,;<>\x00-\x1f\x7f]+")
 
 
+def _check_repository(result):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", result["repository"], re.ASCII):
+        raise ValueError("Enter a GitHub owner/repository.")
+    if any(p in (".", "..") for p in result["repository"].split("/")):
+        raise ValueError("Invalid repository name.")
+
+
+def _check_conversation(result):
+    if not re.fullmatch(r"[CGD][A-Z0-9]+", result["channel"]):
+        raise ValueError("Enter a Slack conversation ID.")
+
+
+def _check_mailbox(result):
+    if not _ADDRESS.fullmatch(result["address"]):
+        raise ValueError("Enter one email address.")
+    for key in ("imap_host", "smtp_host"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", result[key]):
+            raise ValueError("Enter a mail server hostname.")
+    if not result["imap_port"].isdigit() or not 0 < int(result["imap_port"]) <= 65535:
+        raise ValueError("Invalid IMAP TLS port.")
+    if result["smtp_port"] not in ("465", "587"):
+        raise ValueError("Use SMTP port 465 (TLS) or 587 (STARTTLS).")
+
+
+_CHECKS = {"github": _check_repository, "slack": _check_conversation, "email": _check_mailbox}
+
+
+def _setting(item, config):
+    value = config.get(item["key"])
+    value = str(value if value not in (None, "") else item["default"] or "").strip()
+    if item["required"] and not value:
+        raise ValueError(f"{item['label']} is required.")
+    if len(value) > 255 or re.search(r"[\x00-\x1f\x7f]", value):
+        raise ValueError(f"Invalid {item['label']}.")
+    return value
+
+
 def validate(kind, config):
     if kind not in SCHEMAS or not isinstance(config, dict):
         raise ValueError("Select a supported provider and its settings.")
-    result = {}
-    for item in SCHEMAS[kind]["fields"]:
-        value = config.get(item["key"])
-        value = str(value if value not in (None, "") else item["default"] or "").strip()
-        if item["required"] and not value:
-            raise ValueError(f"{item['label']} is required.")
-        if len(value) > 255 or re.search(r"[\x00-\x1f\x7f]", value):
-            raise ValueError(f"Invalid {item['label']}.")
-        result[item["key"]] = value
-    if kind == "github" and not re.fullmatch(r"[\w.-]+/[\w.-]+", result["repository"], re.ASCII):
-        raise ValueError("Enter a GitHub owner/repository.")
-    if kind == "github" and any(p in (".", "..") for p in result["repository"].split("/")):
-        raise ValueError("Invalid repository name.")
-    if kind == "slack" and not re.fullmatch(r"[CGD][A-Z0-9]+", result["channel"]):
-        raise ValueError("Enter a Slack conversation ID.")
-    if kind == "email":
-        if not _ADDRESS.fullmatch(result["address"]):
-            raise ValueError("Enter one email address.")
-        for key in ("imap_host", "smtp_host"):
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", result[key]):
-                raise ValueError("Enter a mail server hostname.")
-        if not result["imap_port"].isdigit() or not 0 < int(result["imap_port"]) <= 65535:
-            raise ValueError("Invalid IMAP TLS port.")
-        if result["smtp_port"] not in ("465", "587"):
-            raise ValueError("Use SMTP port 465 (TLS) or 587 (STARTTLS).")
+    result = {item["key"]: _setting(item, config) for item in SCHEMAS[kind]["fields"]}
+    _CHECKS[kind](result)
     return result
 
 
 # Security.framework's generic-password functions keep credentials out of argv and pipes.
 class _Keychain:
     service = b"memyselfai.connectors"
+    NOT_FOUND = -25300  # errSecItemNotFound
 
     def __init__(self):
         self.api = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
@@ -134,18 +149,9 @@ class _Keychain:
         )
         try:
             if operation == "store":
-                encoded = secret.encode()
-                if status == -25300:  # errSecItemNotFound
-                    status = self.api.SecKeychainAddGenericPassword(*prefix, len(encoded), encoded, None)
-                elif status == 0:
-                    status = self.api.SecKeychainItemModifyAttributesAndData(
-                        item, None, len(encoded), encoded
-                    )
+                status = self._write(status, prefix, item, secret.encode())
             elif operation == "delete":
-                if status == -25300:
-                    return
-                if status == 0:
-                    status = self.api.SecKeychainItemDelete(item)
+                status = self._remove(status, item)
             if status:
                 raise RuntimeError(f"Keychain unavailable for this connection (status {status}).")
             if read:
@@ -155,6 +161,20 @@ class _Keychain:
                 self.api.SecKeychainItemFreeContent(None, data)
             if item:
                 self.cf.CFRelease(item)
+
+    # Both take the status of the lookup and return the status of the whole operation.
+
+    def _write(self, found, prefix, item, encoded):
+        if found == self.NOT_FOUND:
+            return self.api.SecKeychainAddGenericPassword(*prefix, len(encoded), encoded, None)
+        if found == 0:
+            return self.api.SecKeychainItemModifyAttributesAndData(item, None, len(encoded), encoded)
+        return found
+
+    def _remove(self, found, item):
+        if found == self.NOT_FOUND:
+            return 0
+        return self.api.SecKeychainItemDelete(item) if found == 0 else found
 
 
 _vault = None
@@ -259,34 +279,43 @@ def github_repositories(account):
         page += 1
 
 
+def _granted(conn, raw):
+    """The stored grant, if it was issued by the verified provider for this connection's account."""
+    grant = json.loads(raw[len(OAUTH_PREFIX) :])
+    provider = {"email": "google", "slack": "slack"}.get(conn["kind"])
+    if (
+        not provider
+        or provider != conn.get("auth_method")
+        or provider != grant.get("provider")
+        or conn.get("identity") != grant.get("identity")
+    ):
+        raise ValueError("Connection credentials changed. Reconnect this account.")
+    return grant
+
+
+def _require_google_servers(config, grant):
+    if (
+        config["address"].casefold() != grant["identity"].casefold()
+        or config["imap_host"] != "imap.gmail.com"
+        or config["smtp_host"] != "smtp.gmail.com"
+        or config["imap_port"] != "993"
+        or config["smtp_port"] not in ("465", "587")
+    ):
+        raise ValueError("Google sign-in requires the verified Gmail mailbox and Google servers.")
+
+
 def _transport_secret(conn, config):
     """Refresh a rotating grant once and bind its use to the verified provider."""
     key = conn.get("credential_key", conn["id"])
     with _key_lock(key):
         raw = github_credential(conn) if conn["kind"] == "github" else _secret(key)
-        method = conn.get("auth_method")
         if not raw.startswith(OAUTH_PREFIX):
-            if method in {"google", "slack"}:
+            if conn.get("auth_method") in {"google", "slack"}:
                 raise ValueError("Reconnect this account to renew sign-in.")
             return raw
-        grant = json.loads(raw[len(OAUTH_PREFIX) :])
-        provider = {"email": "google", "slack": "slack"}.get(conn["kind"])
-        if (
-            not provider
-            or provider != method
-            or provider != grant.get("provider")
-            or conn.get("identity") != grant.get("identity")
-        ):
-            raise ValueError("Connection credentials changed. Reconnect this account.")
-        if provider == "google":
-            if (
-                config["address"].casefold() != grant["identity"].casefold()
-                or config["imap_host"] != "imap.gmail.com"
-                or config["smtp_host"] != "smtp.gmail.com"
-                or config["imap_port"] != "993"
-                or config["smtp_port"] not in ("465", "587")
-            ):
-                raise ValueError("Google sign-in requires the verified Gmail mailbox and Google servers.")
+        grant = _granted(conn, raw)
+        if grant["provider"] == "google":
+            _require_google_servers(config, grant)
             if "app_password" in grant:
                 config["gmail_password"] = True
                 return grant["app_password"]
@@ -301,6 +330,13 @@ def _transport_secret(conn, config):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _http_failure(code, wait):
+    """Rejected only for statuses that prove the provider did not act on the request."""
+    delay = f" Retry after {wait} seconds." if str(wait).isdigit() else ""
+    error = Rejected if code in (400, 401, 403, 404, 405, 410, 413, 422, 429) else RuntimeError
+    return error(f"Provider returned HTTP {code}.{delay}")
 
 
 def _http(url, token, params=None, body=None, method=None):
@@ -324,18 +360,10 @@ def _http(url, token, params=None, body=None, method=None):
         except HTTPError as e:
             wait = e.headers.get("Retry-After", "")
             e.close()
-            if (
-                req.get_method() == "GET"
-                and e.code == 429
-                and attempt < 2
-                and str(wait).isdigit()
-                and 0 <= int(wait) <= 120
-            ):
-                time.sleep(max(1, int(wait)))
-                continue
-            delay = f" Retry after {wait} seconds." if str(wait).isdigit() else ""
-            error = Rejected if e.code in (400, 401, 403, 404, 405, 410, 413, 422, 429) else RuntimeError
-            raise error(f"Provider returned HTTP {e.code}.{delay}") from None
+            retryable = req.get_method() == "GET" and e.code == 429 and attempt < 2
+            if not (retryable and str(wait).isdigit() and 0 <= int(wait) <= 120):
+                raise _http_failure(e.code, wait) from None
+            time.sleep(max(1, int(wait)))
 
 
 def _slack(method, token, params=None, body=None):
@@ -387,51 +415,57 @@ def _slack_identity(token):
     return result["team_id"] + "/" + result["user_id"]
 
 
+def _slack_event(message, parent, channel, team, user, workspace):
+    ts, body = message["ts"], message.get("text", "")
+    return dict(
+        key=f"{team}/{channel}/{ts}",
+        timestamp=float(ts),
+        title=body.splitlines()[0][:120] if body.strip() else "Slack message",
+        body=body,
+        account=team + "/" + user,
+        authored=message.get("user") == user,
+        owned=False,
+        destination=channel + " / thread " + parent,
+        url=(
+            f"https://{workspace}/archives/{channel}/p{ts.replace('.', '')}"
+            if workspace.endswith(".slack.com")
+            else f"https://app.slack.com/client/{team}/{channel}"
+        ),
+        context={"thread": parent, "channel": channel, "author": message.get("user", "")},
+    )
+
+
+def _slack_replies(token, params, ts):
+    try:
+        for reply in _slack_pages("conversations.replies", token, dict(params, ts=ts)):
+            if reply["ts"] != ts:
+                yield reply
+    except Rejected as error:
+        if str(error) != "Slack returned thread_not_found.":
+            raise
+
+
 def _slack_events(config, token, start, end):
     identity = _slack("auth.test", token)
-    team, user = identity["team_id"], identity["user_id"]
-    account = team + "/" + user
-    workspace = urlsplit(identity.get("url", "")).hostname or ""
     channel = config["channel"]
-
-    def event(message, parent):
-        ts, body = message["ts"], message.get("text", "")
-        dest = channel + " / thread " + parent
-        return dict(
-            key=f"{team}/{channel}/{ts}",
-            timestamp=float(ts),
-            title=body.splitlines()[0][:120] if body.strip() else "Slack message",
-            body=body,
-            account=account,
-            authored=message.get("user") == user,
-            owned=False,
-            destination=dest,
-            url=(
-                f"https://{workspace}/archives/{channel}/p{ts.replace('.', '')}"
-                if workspace.endswith(".slack.com")
-                else f"https://app.slack.com/client/{team}/{channel}"
-            ),
-            context={"thread": parent, "channel": channel, "author": message.get("user", "")},
-        )
-
+    account = dict(
+        team=identity["team_id"],
+        user=identity["user_id"],
+        workspace=urlsplit(identity.get("url", "")).hostname or "",
+    )
     parents = set(config.get("known_threads", []))
     params = dict(channel=channel, oldest=f"{start:.6f}", latest=f"{end:.6f}", inclusive="true", limit=100)
     for msg in _slack_pages("conversations.history", token, params):
         ts = msg["ts"]
         if float(ts) >= start:
-            yield event(msg, msg.get("thread_ts", ts))
+            yield _slack_event(msg, msg.get("thread_ts", ts), channel, **account)
         if msg.get("reply_count") and float(msg.get("latest_reply") or end) >= start:
             parents.add(ts)
     for ts in sorted(parents):
         if not re.fullmatch(r"\d+\.\d+", ts) or float(ts) > end:
             continue
-        try:
-            for reply in _slack_pages("conversations.replies", token, dict(params, ts=ts)):
-                if reply["ts"] != ts:
-                    yield event(reply, ts)
-        except Rejected as error:
-            if str(error) != "Slack returned thread_not_found.":
-                raise
+        for reply in _slack_replies(token, params, ts):
+            yield _slack_event(reply, ts, channel, **account)
 
 
 def _gh(path, token, params=None, body=None):
@@ -511,6 +545,12 @@ def _github_issue(repo, user, issue, token):
     return row
 
 
+def _search_repository(row):
+    """The owner/repository of a GitHub search hit."""
+    name = row["repository_url"].removeprefix("https://api.github.com/repos/")
+    return validate("github", {"repository": name})["repository"]
+
+
 def github_open_work(account, view, page):
     qualifiers = {
         "assigned": "is:issue assignee:",
@@ -529,9 +569,7 @@ def github_open_work(account, view, page):
         raise ValueError("GitHub returned incomplete search results. Try again.")
     items = []
     for row in response["items"]:
-        repo = validate(
-            "github", {"repository": row["repository_url"].removeprefix("https://api.github.com/repos/")}
-        )["repository"]
+        repo = _search_repository(row)
         number = row["number"]
         if type(number) is not int or number < 1:
             raise ValueError("GitHub returned an invalid issue number.")
@@ -542,28 +580,51 @@ def github_open_work(account, view, page):
 
 
 def github_own_open_issues(account):
-    """Open issues the account wrote or is assigned to, in any repository. See connectors.md."""
+    """Open issues the account wrote or is assigned to, and open pull requests it wrote, in any
+    repository. See connectors.md and task-workflow.md (your own open pull requests)."""
     token = github_credential(account)
     user = account["identity"]
     found = {}
-    for role in ("assignee", "author"):
+    for kind, role in (("issue", "assignee"), ("issue", "author"), ("pr", "author")):
         page = 1
         while True:
             response, _ = _gh(
                 "/search/issues",
                 token,
-                dict(q=f"is:open is:issue {role}:{user}", sort="updated", order="desc", per_page=100, page=page),
+                dict(q=f"is:open is:{kind} {role}:{user}", sort="updated", order="desc", per_page=100, page=page),
             )
             for row in response["items"]:
-                if "pull_request" in row or type(row.get("number")) is not int:
+                if ("pull_request" in row) != (kind == "pr") or type(row.get("number")) is not int:
                     continue
-                repo = validate(
-                    "github", {"repository": row["repository_url"].removeprefix("https://api.github.com/repos/")}
-                )["repository"]
+                repo = _search_repository(row)
                 found[(repo.casefold(), row["number"])] = _github_issue(repo, user, row, token)
             if page * 100 >= min(response["total_count"], 1000):
                 break
             page += 1
+    return list(found.values())
+
+
+def github_merge_candidates(account):
+    """Open, non-draft pull requests the account wrote or reviewed, in any repository.
+
+    Only the search hit; mergeflow.proposal decides whether each can be merged now.
+    See docs/specs/merge-ready-pull-requests.md."""
+    token = github_credential(account)
+    user = account["identity"]
+    found = {}
+    for role in ("author", "reviewed-by"):
+        response, _ = _gh(
+            "/search/issues",
+            token,
+            dict(q=f"is:open is:pr draft:false {role}:{user}", sort="updated", order="desc", per_page=100),
+        )
+        if response.get("incomplete_results"):
+            raise ValueError("GitHub returned incomplete search results.")
+        for row in response["items"]:
+            if "pull_request" not in row or type(row.get("number")) is not int or row["number"] < 1:
+                continue
+            repo = _search_repository(row)
+            found[(repo.casefold(), row["number"])] = dict(repo=repo, number=row["number"])
     return list(found.values())
 
 
@@ -650,89 +711,112 @@ def verify_gmail_password(address, password):
         ) from None
 
 
+def _mail_sign_in(client, config, secret):
+    if config.get("xoauth2"):
+        sasl = f"user={config['address']}\x01auth=Bearer {secret}\x01\x01".encode()
+        _imap_ok(client.authenticate("XOAUTH2", lambda challenge: b"" if challenge else sasl), "sign in")
+    else:
+        _imap_ok(client.login(config["address"], secret), "sign in")
+
+
+def _sent_mailbox(client, config):
+    """The configured sent mailbox. Google names it by language, so a Google mailbox is asked for its own."""
+    google = config.get("xoauth2") or config.get("gmail_password")
+    if config["sent_mailbox"] or not google:
+        return config["sent_mailbox"]
+    for folder in _imap_ok(client.list(), "list mailboxes"):
+        if (
+            isinstance(folder, bytes)
+            and (match := re.fullmatch(rb'\(([^)]*)\) "[^"]*" (.+)', folder))
+            and b"\\sent" in match[1].lower().split()
+        ):
+            return match[2].decode("ascii").strip('"')
+    return config["sent_mailbox"]
+
+
+def _open_mailbox(client, box):
+    """Select a mailbox to read. Returns its UIDVALIDITY."""
+    name = '"' + box.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    _imap_ok(client.select(name, readonly=True), "open mailbox")
+    validity = client.response("UIDVALIDITY")[1][0]
+    if not validity:
+        raise RuntimeError("IMAP omitted mailbox UIDVALIDITY.")
+    return validity.decode()
+
+
+def _mailbox_messages(client, start, end):
+    """(uid, arrival time, message) for each message of the open mailbox that arrived in the window."""
+    # IMAP SINCE/BEFORE compare local calendar dates including server offset.
+    ids = _imap_ok(
+        client.uid("SEARCH", None, "SINCE", _imap_date(start - 86400), "BEFORE", _imap_date(end + 172800)),
+        "search mailbox",
+    )
+    for uid in b" ".join(ids).split():
+        metadata = _imap_ok(client.uid("FETCH", uid, "(INTERNALDATE)"), "read message date")
+        timestamp = _imap_time(next((row for row in metadata if isinstance(row, bytes)), b""))
+        if not start <= timestamp <= end:
+            continue
+        rows = _imap_ok(client.uid("FETCH", uid, "(BODY.PEEK[])"), "read message")
+        fetched = next((row for row in rows if isinstance(row, tuple)), None)
+        if not fetched:
+            raise RuntimeError("IMAP could not retrieve a message. Retry the scan.")
+        yield uid.decode(), timestamp, BytesParser(policy=policy.default).parsebytes(fetched[1])
+
+
+def _header_address(value):
+    return parseaddr(str(value or ""))[1]
+
+
+def _mail_thread(msg):
+    """(message ID or "", IDs of the thread's messages, oldest first)."""
+    message_id = str(msg.get("Message-ID") or "").strip()
+    ref = message_id if re.fullmatch(r"<[^\s<>]+>", message_id) else ""
+    history = re.findall(r"<[^\s<>]+>", str(msg.get("References") or msg.get("In-Reply-To") or ""))
+    return ref, list(dict.fromkeys(history + ([ref] if ref else [])))
+
+
+def _mail_event(msg, key, timestamp, address, in_sent):
+    author = _header_address(msg.get("From", ""))
+    authored = in_sent and author.casefold() == address.casefold()
+    destination = _header_address(msg.get("To") if authored else msg.get("Reply-To") or msg.get("From"))
+    part = msg.get_body(preferencelist=("plain", "html"))
+    body = part.get_content() if part is not None else ""
+    subject = " ".join(str(msg.get("Subject") or "(no subject)").splitlines())
+    ref, references = _mail_thread(msg)
+    return dict(
+        key=key,
+        timestamp=timestamp,
+        title=subject,
+        body=str(body),
+        owned=False,
+        authored=authored,
+        account=address,
+        destination=destination,
+        url="mid:" + quote(ref[1:-1], safe="@") if ref else "",
+        context={
+            "recipient": destination,
+            "subject": subject,
+            "message_id": ref,
+            "references": references,
+            "thread": references[0] if references else "",
+            "author": author,
+        },
+    )
+
+
 def _mail_events(config, secret, start, end):
-    address = config["address"]
     tls = ssl.create_default_context()
     with imaplib.IMAP4_SSL(
         config["imap_host"], int(config["imap_port"]), ssl_context=tls, timeout=30
     ) as client:
-        sent_mailbox = config["sent_mailbox"]
-        if config.get("xoauth2"):
-            sasl = f"user={address}\x01auth=Bearer {secret}\x01\x01".encode()
-            _imap_ok(client.authenticate("XOAUTH2", lambda challenge: b"" if challenge else sasl), "sign in")
-        else:
-            _imap_ok(client.login(address, secret), "sign in")
-        if config.get("xoauth2") or config.get("gmail_password"):
-            if not sent_mailbox:
-                folders = _imap_ok(client.list(), "list mailboxes")
-                for folder in folders:
-                    if (
-                        isinstance(folder, bytes)
-                        and (match := re.fullmatch(rb'\(([^)]*)\) "[^"]*" (.+)', folder))
-                        and b"\\sent" in match[1].lower().split()
-                    ):
-                        sent_mailbox = match[2].decode("ascii").strip('"')
-                        break
-        for box in dict.fromkeys(filter(None, [config["mailbox"], sent_mailbox])):
-            # IMAP SINCE/BEFORE compare local calendar dates including server offset.
-            name = '"' + box.replace("\\", "\\\\").replace('"', '\\"') + '"'
-            _imap_ok(client.select(name, readonly=True), "open mailbox")
-            validity = client.response("UIDVALIDITY")[1][0]
-            if not validity:
-                raise RuntimeError("IMAP omitted mailbox UIDVALIDITY.")
-            ids = _imap_ok(
-                client.uid(
-                    "SEARCH", None, "SINCE", _imap_date(start - 86400), "BEFORE", _imap_date(end + 172800)
-                ),
-                "search mailbox",
-            )
-            for uid in b" ".join(ids).split():
-                metadata = _imap_ok(client.uid("FETCH", uid, "(INTERNALDATE)"), "read message date")
-                timestamp = _imap_time(next((row for row in metadata if isinstance(row, bytes)), b""))
-                if not start <= timestamp <= end:
-                    continue
-                rows = _imap_ok(client.uid("FETCH", uid, "(BODY.PEEK[])"), "read message")
-                fetched = next((row for row in rows if isinstance(row, tuple)), None)
-                if not fetched:
-                    raise RuntimeError("IMAP could not retrieve a message. Retry the scan.")
-                msg = BytesParser(policy=policy.default).parsebytes(fetched[1])
-                authored = (
-                    box == sent_mailbox
-                    and parseaddr(str(msg.get("From", "")))[1].casefold() == address.casefold()
-                )
-                target = msg.get("To") if authored else msg.get("Reply-To") or msg.get("From")
-                destination = parseaddr(str(target or ""))[1]
-                part = msg.get_body(preferencelist=("plain", "html"))
-                body = part.get_content() if part is not None else ""
-                subject = " ".join(str(msg.get("Subject") or "(no subject)").splitlines())
-                message_id = str(msg.get("Message-ID") or "").strip()
-                ref = message_id if re.fullmatch(r"<[^\s<>]+>", message_id) else ""
-                history = re.findall(
-                    r"<[^\s<>]+>", str(msg.get("References") or msg.get("In-Reply-To") or "")
-                )
-                references = list(dict.fromkeys(history + ([ref] if ref else [])))
-                key = f"{box}:{validity.decode()}:{uid.decode()}"
-                yield dict(
-                    key=key,
-                    timestamp=timestamp,
-                    title=subject,
-                    body=str(body),
-                    owned=False,
-                    authored=authored,
-                    account=address,
-                    destination=destination,
-                    url="mid:" + quote(ref[1:-1], safe="@") if ref else "",
-                    context={
-                        "recipient": destination,
-                        "subject": subject,
-                        "message_id": ref,
-                        "references": references,
-                        "thread": references[0] if references else "",
-                        "author": parseaddr(str(msg.get("From", "")))[1],
-                        "mailbox": box,
-                        "uid": uid.decode(),
-                    },
-                )
+        _mail_sign_in(client, config, secret)
+        sent = _sent_mailbox(client, config)
+        for box in dict.fromkeys(filter(None, [config["mailbox"], sent])):
+            validity = _open_mailbox(client, box)
+            for uid, timestamp, msg in _mailbox_messages(client, start, end):
+                event = _mail_event(msg, f"{box}:{validity}:{uid}", timestamp, config["address"], box == sent)
+                event["context"].update(mailbox=box, uid=uid)
+                yield event
 
 
 def poll(conn, start, end):
@@ -770,17 +854,9 @@ def authored_receipt(raw):
     return ""
 
 
-def _mail_send(config, secret, event, text):
-    context = event["context"]
-    recipient = context["recipient"]
-    if (
-        config["address"] != event["account"]
-        or recipient != event["destination"]
-        or not _ADDRESS.fullmatch(recipient)
-    ):
-        raise Rejected("Email account or recipient does not match the reviewed action.")
+def _mail_reply(config, context, text):
     msg = EmailMessage()
-    msg["From"], msg["To"] = config["address"], recipient
+    msg["From"], msg["To"] = config["address"], context["recipient"]
     subject = context["subject"]
     msg["Subject"] = subject if subject.casefold().startswith("re:") else "Re: " + subject
     if context["message_id"]:
@@ -789,6 +865,11 @@ def _mail_send(config, secret, event, text):
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=config["address"].rsplit("@", 1)[1])
     msg.set_content(text)
+    return msg
+
+
+def _smtp_session(config, secret):
+    """A signed-in SMTP connection. Nothing was submitted when this fails, so it raises Rejected."""
     host, port = config["smtp_host"], int(config["smtp_port"])
     tls = ssl.create_default_context()
     smtp = None
@@ -808,6 +889,20 @@ def _mail_send(config, secret, event, text):
         if smtp is not None:
             smtp.close()
         raise Rejected("Could not establish an authenticated SMTP connection.") from None
+    return smtp
+
+
+def _mail_send(config, secret, event, text):
+    context = event["context"]
+    recipient = context["recipient"]
+    if (
+        config["address"] != event["account"]
+        or recipient != event["destination"]
+        or not _ADDRESS.fullmatch(recipient)
+    ):
+        raise Rejected("Email account or recipient does not match the reviewed action.")
+    msg = _mail_reply(config, context, text)
+    smtp = _smtp_session(config, secret)
     try:
         refused = smtp.send_message(msg, from_addr=config["address"], to_addrs=[recipient])
         if refused:
@@ -846,49 +941,69 @@ def github_request(conn, method, suffix, data=None):
     return result
 
 
+def _slack_reply_target(config, event):
+    ctx = event["context"]
+    channel, thread = ctx["channel"], ctx["thread"]
+    if (
+        channel != config["channel"]
+        or not re.fullmatch(r"\d+\.\d+", thread)
+        or event["destination"] != channel + " / thread " + thread
+    ):
+        raise Rejected("Slack reply target changed.")
+    return channel, thread
+
+
+def _github_reply_target(config, event):
+    ctx = event["context"]
+    repo, number = config["repository"], ctx["number"]
+    if (
+        ctx["repository"] != repo
+        or not isinstance(number, int)
+        or number <= 0
+        or event["destination"] != f"{repo}#{number}"
+    ):
+        raise Rejected("GitHub reply target changed.")
+    return repo, number
+
+
+def _verified_delivery(conn, event, text):
+    """(config, credential, reply target), once the account, target and text match the reviewed action."""
+    kind = conn["kind"]
+    config = validate(kind, conn["config"])
+    secret = _transport_secret(conn, config)
+    if event["context"].get("google_service") or (
+        conn.get("google_services") and "Gmail" not in conn["google_services"]
+    ):
+        raise Rejected("This Google source is not an outgoing mailbox.")
+    target = None
+    if kind == "slack":
+        identity = _slack_identity(secret)
+        target = _slack_reply_target(config, event)
+    elif kind == "github":
+        identity = _gh("/user", secret)[0]["login"]
+        target = _github_reply_target(config, event)
+    else:
+        identity = config["address"]
+    if identity != event["account"]:
+        raise Rejected("The connected account differs from the reviewed sender.")
+    if not isinstance(text, str) or not text.strip():
+        raise Rejected("The reviewed message is empty.")
+    if kind == "slack" and len(text) > 40000:
+        raise Rejected("The message exceeds Slack’s maximum length.")
+    return config, secret, target
+
+
 def send(conn, event, text):
     """Submit once. Rejected means no delivery; any other failure may be ambiguous."""
     kind = conn["kind"]
     try:
-        config = validate(kind, conn["config"])
-        secret = _transport_secret(conn, config)
-        ctx = event["context"]
-        if ctx.get("google_service") or (
-            conn.get("google_services") and "Gmail" not in conn["google_services"]
-        ):
-            raise Rejected("This Google source is not an outgoing mailbox.")
-        if kind == "slack":
-            identity = _slack_identity(secret)
-            channel, thread = ctx["channel"], ctx["thread"]
-            if (
-                channel != config["channel"]
-                or not re.fullmatch(r"\d+\.\d+", thread)
-                or event["destination"] != channel + " / thread " + thread
-            ):
-                raise Rejected("Slack reply target changed.")
-        elif kind == "github":
-            identity = _gh("/user", secret)[0]["login"]
-            repo, number = config["repository"], ctx["number"]
-            if (
-                ctx["repository"] != repo
-                or not isinstance(number, int)
-                or number <= 0
-                or event["destination"] != f"{repo}#{number}"
-            ):
-                raise Rejected("GitHub reply target changed.")
-        else:
-            identity = config["address"]
-        if identity != event["account"]:
-            raise Rejected("The connected account differs from the reviewed sender.")
-        if not isinstance(text, str) or not text.strip():
-            raise Rejected("The reviewed message is empty.")
-        if kind == "slack" and len(text) > 40000:
-            raise Rejected("The message exceeds Slack’s maximum length.")
+        config, secret, target = _verified_delivery(conn, event, text)
     except Rejected:
         raise
     except Exception:
         raise Rejected("Could not verify the sending account and destination.") from None
     if kind == "slack":
+        channel, thread = target
         result = _slack(
             "chat.postMessage",
             secret,
@@ -896,6 +1011,29 @@ def send(conn, event, text):
         )
         return f"Slack {result['channel']} / {result['ts']}"
     if kind == "github":
+        repo, number = target
         result, _ = _gh(f"/repos/{repo}/issues/{number}/comments", secret, body={"body": text})
         return result["html_url"]
     return _mail_send(config, secret, event, text)
+
+
+def close(conn, event, text):
+    """Post the closing comment on a GitHub issue or pull request, then close it. The receipt is the comment."""
+    if conn["kind"] != "github":
+        raise Rejected("Only a GitHub issue or pull request can be closed.")
+    try:
+        repo, number = _github_reply_target(validate("github", conn["config"]), event)
+        item = github_request(conn, "GET", f"issues/{number}")
+    except Rejected:
+        raise
+    except Exception:
+        raise Rejected("Could not verify the issue or pull request before closing it.") from None
+    if item["state"] != "open":
+        raise Rejected(f"{repo}#{number} is already closed.")
+    receipt = send(conn, event, text)
+    try:
+        github_request(conn, "PATCH", f"issues/{number}", {"state": "closed"})
+    except Exception as exc:
+        # The comment is posted, so this is never a rejection, which would permit a second one.
+        raise RuntimeError(f"Posted {receipt}, but closing {repo}#{number} failed: {exc}") from exc
+    return receipt

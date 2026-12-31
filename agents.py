@@ -192,6 +192,32 @@ class Agents:
         command = self.hermes.dashboard_command()
         return {"command": command, "opened": open_in_terminal(command)}
 
+    def _readiness(self, name, subscription, states):
+        """One harness's row. Hermes also depends on the states of the harnesses examined before it."""
+        binary = executable(name, self.root)
+        version = signed_in = None
+        error = ""
+        if binary and name == "claude":
+            version, signed_in, error = claude_status(binary)
+        elif binary and name == "codex":
+            version, signed_in, error = codex_status(binary)
+        elif binary:
+            version, signed_in, error = hermes_status(binary, self.root, subscription, states)
+        state = _state(bool(binary), version, HERMES_MIN_VERSION if name == "hermes" else None,
+                       signed_in, error)
+        command = sign_in_command(name, self.root, subscription)
+        return dict(
+            id=name,
+            label=LABELS[name],
+            role=ROLES[name],
+            installed=bool(binary),
+            version=".".join(map(str, version)) if version else "",
+            state=state,
+            detail=error,
+            sign_in=" ".join(shlex.quote(part) for part in command),
+            uses=subscription if name == "hermes" else name,
+        )
+
     def _inventory(self, refresh=False):
         with self.lock:
             if not refresh and self.cache and time.monotonic() - self.cache[0] < CACHE_SECONDS:
@@ -200,30 +226,9 @@ class Agents:
             rows = []
             states = {}
             for name in HARNESSES:
-                binary = executable(name, self.root)
-                version = signed_in = None
-                error = ""
-                if binary and name == "claude":
-                    version, signed_in, error = claude_status(binary)
-                elif binary and name == "codex":
-                    version, signed_in, error = codex_status(binary)
-                elif binary:
-                    version, signed_in, error = hermes_status(binary, self.root, subscription, states)
-                state = _state(bool(binary), version, HERMES_MIN_VERSION if name == "hermes" else None,
-                               signed_in, error)
-                states[name] = state
-                command = sign_in_command(name, self.root, subscription)
-                rows.append(dict(
-                    id=name,
-                    label=LABELS[name],
-                    role=ROLES[name],
-                    installed=bool(binary),
-                    version=".".join(map(str, version)) if version else "",
-                    state=state,
-                    detail=error,
-                    sign_in=" ".join(shlex.quote(part) for part in command),
-                    uses=subscription if name == "hermes" else name,
-                ))
+                row = self._readiness(name, subscription, states)
+                states[name] = row["state"]
+                rows.append(row)
             data = dict(
                 harnesses=rows,
                 task_agent=self.settings().get("provider", "claude"),

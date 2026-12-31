@@ -54,6 +54,12 @@ def exchange(provider, conversation, message, when, prompt, answer, start, end):
     )
 
 
+def _exchanges(*args):
+    """The exchange in a list, or an empty list when it is incomplete or outside the window."""
+    row = exchange(*args)
+    return [row] if row else []
+
+
 def open_regular(path):
     if path.resolve() != path:
         raise ValueError("A linked chat file was skipped.")
@@ -101,84 +107,132 @@ def tail_records(stream, gaps):
             yield record
 
 
+def _in_desktop_session(record, session):
+    return not (
+        record.get("sessionId") != session
+        or record.get("isSidechain")
+        or record.get("isMeta")
+        or record.get("isCompactSummary")
+        or record.get("entrypoint") not in (None, "claude-desktop")
+    )
+
+
+def _claude_prompt(record, msg):
+    """The (message, time, text) a person typed, or None for tool results and generated turns."""
+    origin = (record.get("origin") or {}).get("kind")
+    if origin not in (None, "human") or record.get("turnOrigin") not in (None, "human"):
+        return None
+    blocks = msg.get("content")
+    if isinstance(blocks, list) and any(
+        b.get("type") == "tool_result" for b in blocks if isinstance(b, dict)
+    ):
+        return None
+    value = text_blocks(blocks)
+    if value and (origin == "human" or not value.startswith("<")):
+        return record.get("uuid"), timestamp(record.get("timestamp")), value
+    return None
+
+
 def claude_turns(records, session, start, end):
     prompt = None
     for r in records:
-        if (
-            r.get("sessionId") != session
-            or r.get("isSidechain")
-            or r.get("isMeta")
-            or r.get("isCompactSummary")
-            or r.get("entrypoint") not in (None, "claude-desktop")
-        ):
+        if not _in_desktop_session(r, session):
             continue
         msg = r.get("message") or {}
         if r.get("type") == "user":
-            origin = (r.get("origin") or {}).get("kind")
-            if origin not in (None, "human") or r.get("turnOrigin") not in (None, "human"):
-                continue
-            blocks = msg.get("content")
-            if isinstance(blocks, list) and any(
-                b.get("type") == "tool_result" for b in blocks if isinstance(b, dict)
-            ):
-                continue
-            value = text_blocks(blocks)
-            if value and (origin == "human" or not value.startswith("<")):
-                prompt = (r.get("uuid"), timestamp(r.get("timestamp")), value)
+            prompt = _claude_prompt(r, msg) or prompt
         elif prompt and r.get("type") == "assistant" and msg.get("stop_reason") == "end_turn":
             answer = text_blocks(msg.get("content"))
             if answer and start <= timestamp(r.get("timestamp")) <= end:
-                row = exchange("claude", session, *prompt, answer, start, end)
-                if row:
-                    yield row
+                yield from _exchanges("claude", session, *prompt, answer, start, end)
                 prompt = None
+
+
+def _user_items(meta, items):
+    """The content items the metadata attributes to the user, or none when the two do not line up."""
+    kinds = meta.get("content_item_kinds") or []
+    if len(kinds) != len(items):
+        return []
+    attributes = meta.get("content_item_metadata")
+    if attributes is not None and len(attributes) != len(items):
+        return []
+    return [
+        item
+        for i, (kind, item) in enumerate(zip(kinds, items))
+        if kind == "user.text"
+        and (
+            attributes is None
+            or ((attributes[i] or {}).get("provenance") or {}).get("type") == "user"
+        )
+    ]
+
+
+def _chatgpt_item_prompt(record, payload):
+    """The (turn, time, text) of a user response item, or None when it holds nothing the user wrote."""
+    meta = payload.get("internal_chat_message_metadata_passthrough") or {}
+    value = text_blocks(_user_items(meta, payload.get("content") or []), "input_text")
+    if not value:
+        return None
+    return (
+        meta.get("turn_id") or record.get("timestamp"),
+        timestamp(meta.get("create_time", record.get("timestamp"))),
+        value,
+    )
+
+
+def _chatgpt_event_prompt(record, payload):
+    return (
+        payload.get("turn_id") or record.get("timestamp"),
+        timestamp(record.get("timestamp")),
+        payload["message"].strip(),
+    )
 
 
 def chatgpt_turns(records, session, start, end):
     prompt = None
     for r in records:
         p = r.get("payload") or {}
-        if r.get("type") == "event_msg":
-            if p.get("type") in ("task_started", "turn_aborted"):
-                prompt = None
-            elif p.get("type") == "user_message" and isinstance(p.get("message"), str):
-                prompt = (
-                    p.get("turn_id") or r.get("timestamp"),
-                    timestamp(r.get("timestamp")),
-                    p["message"].strip(),
-                )
-            elif p.get("type") == "task_complete" and prompt:
-                reply = p.get("last_agent_message")
-                if isinstance(reply, str) and start <= timestamp(r.get("timestamp")) <= end:
-                    row = exchange("chatgpt", session, *prompt, reply, start, end)
-                    if row:
-                        yield row
-                prompt = None
-        elif r.get("type") == "response_item" and p.get("role") == "user":
-            meta = p.get("internal_chat_message_metadata_passthrough") or {}
-            kinds = meta.get("content_item_kinds") or []
-            items = p.get("content") or []
-            if len(kinds) != len(items):
-                continue
-            attributes = meta.get("content_item_metadata")
-            if attributes is not None and len(attributes) != len(items):
-                continue
-            user = [
-                item
-                for i, (kind, item) in enumerate(zip(kinds, items))
-                if kind == "user.text"
-                and (
-                    attributes is None
-                    or ((attributes[i] or {}).get("provenance") or {}).get("type") == "user"
-                )
-            ]
-            value = text_blocks(user, "input_text")
-            if value:
-                prompt = (
-                    meta.get("turn_id") or r.get("timestamp"),
-                    timestamp(meta.get("create_time", r.get("timestamp"))),
-                    value,
-                )
+        if r.get("type") == "response_item" and p.get("role") == "user":
+            prompt = _chatgpt_item_prompt(r, p) or prompt
+        if r.get("type") != "event_msg":
+            continue
+        event = p.get("type")
+        if event in ("task_started", "turn_aborted"):
+            prompt = None
+        elif event == "user_message" and isinstance(p.get("message"), str):
+            prompt = _chatgpt_event_prompt(r, p)
+        elif event == "task_complete" and prompt:
+            reply = p.get("last_agent_message")
+            if isinstance(reply, str) and start <= timestamp(r.get("timestamp")) <= end:
+                yield from _exchanges("chatgpt", session, *prompt, reply, start, end)
+            prompt = None
+
+
+def _claude_session(path, projects, start, end, gaps):
+    """The exchanges of one indexed Claude Desktop session, read from its transcript."""
+    session = load_json(path, 2 * 1024 * 1024).get("cliSessionId")
+    if not isinstance(session, str) or not UUID.fullmatch(session):
+        return
+    files = list(projects.glob("*/" + session + ".jsonl"))
+    if len(files) != 1:
+        gaps.add("Some indexed sessions have no unique local transcript.")
+        return
+    with open_regular(files[0]) as stream:
+        yield from claude_turns(tail_records(stream, gaps), session, start, end)
+
+
+def _chatgpt_session(path, start, end, gaps):
+    with open_regular(path) as stream:
+        # Desktop, terminal and subagent rollouts share a directory.
+        header = json.loads(stream.readline(256 * 1024))
+        meta = header.get("payload") or {}
+        if (
+            header.get("type") != "session_meta"
+            or meta.get("originator") != "Codex Desktop"
+            or meta.get("source") not in ("vscode", "desktop", "appServer", "app_server")
+        ):
+            return
+        yield from chatgpt_turns(tail_records(stream, gaps), meta.get("id"), start, end)
 
 
 def live(provider, home, start, end, gaps):
@@ -198,72 +252,77 @@ def live(provider, home, start, end, gaps):
     for path in paths:
         try:
             if provider == "claude":
-                metadata = load_json(path, 2 * 1024 * 1024)
-                session = metadata.get("cliSessionId")
-                if not isinstance(session, str) or not UUID.fullmatch(session):
-                    continue
-                files = list(projects.glob("*/" + session + ".jsonl"))
-                if len(files) != 1:
-                    gaps.add("Some indexed sessions have no unique local transcript.")
-                    continue
-                with open_regular(files[0]) as stream:
-                    yield from claude_turns(tail_records(stream, gaps), session, start, end)
+                yield from _claude_session(path, projects, start, end, gaps)
             else:
-                with open_regular(path) as stream:
-                    # Desktop, terminal and subagent rollouts share a directory.
-                    header = json.loads(stream.readline(256 * 1024))
-                    meta = header.get("payload") or {}
-                    if (
-                        header.get("type") != "session_meta"
-                        or meta.get("originator") != "Codex Desktop"
-                        or meta.get("source") not in ("vscode", "desktop", "appServer", "app_server")
-                    ):
-                        continue
-                    yield from chatgpt_turns(tail_records(stream, gaps), meta.get("id"), start, end)
+                yield from _chatgpt_session(path, start, end, gaps)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             gaps.add("Some local session files could not be read.")
 
 
-def exported_messages(provider, conv):
-    if provider == "claude":
-        for m in conv["chat_messages"]:
-            yield (
-                m.get("sender"),
-                m.get("uuid"),
-                timestamp(m.get("created_at")),
-                text_blocks(m.get("content") or m.get("text")),
-            )
-    else:
-        mapping = conv["mapping"]
-        key = conv.get("current_node")
-        seen = set()
-        branch = []
-        while key:
-            if key in seen or key not in mapping:
-                raise ValueError("Incomplete conversation branch.")
-            seen.add(key)
-            node = mapping[key]
-            m = node.get("message") or {}
-            if m and not (m.get("metadata") or {}).get("is_visually_hidden_from_conversation"):
-                content = m.get("content") or {}
-                if (
-                    content.get("content_type") == "text"
-                    and m.get("recipient", "all") == "all"
-                    and m.get("channel") not in ("analysis", "commentary")
-                ):
-                    body = "\n".join(
-                        p[:1200] for p in content.get("parts", []) if isinstance(p, str)
-                    ).strip()[:1200]
-                    branch.append(
-                        (
-                            (m.get("author") or {}).get("role"),
-                            m.get("id") or key,
-                            timestamp(m.get("create_time")),
-                            body,
-                        )
-                    )
-            key = node.get("parent")
-        yield from reversed(branch)
+def _claude_messages(conv):
+    for m in conv["chat_messages"]:
+        yield (
+            m.get("sender"),
+            m.get("uuid"),
+            timestamp(m.get("created_at")),
+            text_blocks(m.get("content") or m.get("text")),
+        )
+
+
+def _is_shown(message):
+    """A text message the user saw, not hidden context, a tool call or a thinking step."""
+    if not message or (message.get("metadata") or {}).get("is_visually_hidden_from_conversation"):
+        return False
+    return (
+        (message.get("content") or {}).get("content_type") == "text"
+        and message.get("recipient", "all") == "all"
+        and message.get("channel") not in ("analysis", "commentary")
+    )
+
+
+def _chatgpt_messages(conv):
+    """The branch the user last had open, walked from its newest message and returned oldest first."""
+    mapping = conv["mapping"]
+    key = conv.get("current_node")
+    seen = set()
+    branch = []
+    while key:
+        if key in seen or key not in mapping:
+            raise ValueError("Incomplete conversation branch.")
+        seen.add(key)
+        node = mapping[key]
+        m = node.get("message") or {}
+        if _is_shown(m):
+            parts = m["content"].get("parts", [])
+            body = "\n".join(p[:1200] for p in parts if isinstance(p, str)).strip()[:1200]
+            role = (m.get("author") or {}).get("role")
+            branch.append((role, m.get("id") or key, timestamp(m.get("create_time")), body))
+        key = node.get("parent")
+    return reversed(branch)
+
+
+def _exported_turns(provider, conv, start, end):
+    session = conv.get("uuid") or conv.get("conversation_id") or conv.get("id")
+    messages = _claude_messages if provider == "claude" else _chatgpt_messages
+    prompt = None
+    for role, ident, when, body in messages(conv):
+        if role in ("human", "user"):
+            prompt = (ident, when, body)
+        elif role == "assistant" and prompt and body and start <= when <= end:
+            yield from _exchanges(provider, session, *prompt, body, start, end)
+            prompt = None
+
+
+def _exported_file(provider, path, start, end, gaps):
+    records = load_json(path, EXPORT_LIMIT)
+    if not isinstance(records, list):
+        raise ValueError()
+    messages_key = "chat_messages" if provider == "claude" else "mapping"
+    for conv in records:
+        if not isinstance(conv, dict) or messages_key not in conv:
+            gaps.add("The export contains an unrecognized conversation format.")
+            continue
+        yield from _exported_turns(provider, conv, start, end)
 
 
 def exports(provider, folder, start, end, gaps):
@@ -276,26 +335,7 @@ def exports(provider, folder, start, end, gaps):
         gaps.add("Choose the extracted folder containing conversations.json or its numbered parts.")
     for path in files:
         try:
-            records = load_json(path, EXPORT_LIMIT)
-            if not isinstance(records, list):
-                raise ValueError()
-            for conv in records:
-                if (
-                    not isinstance(conv, dict)
-                    or ("chat_messages" if provider == "claude" else "mapping") not in conv
-                ):
-                    gaps.add("The export contains an unrecognized conversation format.")
-                    continue
-                session = conv.get("uuid") or conv.get("conversation_id") or conv.get("id")
-                prompt = None
-                for role, ident, when, body in exported_messages(provider, conv):
-                    if role in ("human", "user"):
-                        prompt = (ident, when, body)
-                    elif role == "assistant" and prompt and body and start <= when <= end:
-                        row = exchange(provider, session, *prompt, body, start, end)
-                        if row:
-                            yield row
-                        prompt = None
+            yield from _exported_file(provider, path, start, end, gaps)
         except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
             gaps.add("Some exported conversations could not be read.")
 
