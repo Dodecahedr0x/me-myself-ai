@@ -16,11 +16,8 @@ from .errors import WorkerError
 from .git import _git, _location, _network_env, checkout_remote
 
 
-def _check_worktree(path, *, expected_branch=None, legacy=False):
-    path = Path(path)
-    if path.is_symlink() or not path.is_dir():
-        raise WorkerError("The task worktree is unavailable.")
-    path = path.resolve(strict=True)
+def _check_metadata(path, legacy):
+    """The Git metadata is this folder's own: a private clone, or for legacy a linked worktree."""
     metadata = path / ".git"
     common = _location(path, "--git-common-dir")
     if metadata.is_symlink() or _location(path, "--show-toplevel") != path:
@@ -30,6 +27,14 @@ def _check_worktree(path, *, expected_branch=None, legacy=False):
             raise WorkerError("Expected a linked legacy task worktree.")
     elif common != metadata or _location(path, "--git-dir") != metadata or not metadata.is_dir():
         raise WorkerError("Task Git metadata must reside inside its private clone.")
+
+
+def _check_worktree(path, *, expected_branch=None, legacy=False):
+    path = Path(path)
+    if path.is_symlink() or not path.is_dir():
+        raise WorkerError("The task worktree is unavailable.")
+    path = path.resolve(strict=True)
+    _check_metadata(path, legacy)
     branch = os.fsdecode(_git(path, "branch", "--show-current")).strip()
     if not branch.startswith("memyselfai/task-") or (expected_branch and branch != expected_branch):
         raise WorkerError("The checkout belongs to a different task branch.")
@@ -96,6 +101,82 @@ def _start_point(checkout, source, pull, token=None):
     return "HEAD", "the local folder's current commit"
 
 
+def _legacy_source(legacy, branch, registration):
+    """The linked worktree to migrate, and the repository it belongs to."""
+    source = _check_worktree(legacy, expected_branch=branch, legacy=True)
+    common = _location(source, "--git-common-dir")
+    if registration and _location(Path(registration), "--git-common-dir") != common:
+        raise WorkerError("The previous worktree belongs to a different repository.")
+    return source, registration or str(common.parent)
+
+
+def _bare_checkout(source, target, recorded_source):
+    """Clone the source without files. Its origin becomes the public repository, never the source folder."""
+    _git(target.parent.parent, "clone", "--no-local", "--single-branch", "--no-tags",
+         "--no-checkout", "--", str(source), str(target))
+    # Keep only the public repository identity for publication checks.
+    slug = bugflow.checkout_repository(source)
+    _git(target, "remote", "remove", "origin")
+    if slug:
+        _git(target, "remote", "add", "origin", "https://github.com/" + slug + ".git")
+    _git(target, "config", "memyselfai.source", recorded_source)
+
+
+def _migrate_files(source, checkout, branch):
+    """Reproduce a legacy worktree's branch, index and working files in its new clone."""
+    # Populate only the index. The legacy working files may contain
+    # deletions, untracked files and different staged/unstaged edits.
+    head = _git(checkout, "rev-parse", "HEAD").decode().strip()
+    _git(checkout, "update-ref", "refs/heads/" + branch, head)
+    _git(checkout, "symbolic-ref", "HEAD", "refs/heads/" + branch)
+    _git(checkout, "read-tree", "HEAD")
+    shutil.copytree(source, checkout, dirs_exist_ok=True, symlinks=True,
+                    ignore=lambda folder, names: {".git"} if Path(folder) == source else set())
+    staged = _git(source, "diff", "--cached", "--binary", "--no-ext-diff", "HEAD")
+    if staged:
+        patch = checkout.parent / "index.patch"
+        patch.write_bytes(staged)
+        _git(checkout, "apply", "--cached", "--binary", str(patch))
+
+
+def _start_branch(source, checkout, branch, base, pull, token):
+    start, described = _start_point(checkout, source, pull, token) if base == "remote" else ("HEAD", "")
+    _git(checkout, "checkout", "-q", "-B", branch, start)
+    if start != "HEAD":
+        _git(checkout, "update-ref", "-d", start)
+    if described:
+        _git(checkout, "config", "memyselfai.start", described)
+    if pull:
+        _git(checkout, "config", "memyselfai.pull", str(int(pull)))
+
+
+def _create_clone(legacy, owned, branch, registration, base, pull, token):
+    """Build the task's clone in a staging folder and rename it into place when complete."""
+    migrating = legacy.exists() or legacy.is_symlink()
+    if migrating:
+        source, recorded_source = _legacy_source(legacy, branch, registration)
+    elif registration:
+        source, recorded_source = check_checkout_root(registration), registration
+    else:
+        raise WorkerError("The previous task worktree is unavailable.")
+    if source == owned or source in owned.parents:
+        raise WorkerError("Task worktrees require storage outside the source repository.")
+    owned.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(dir=owned.parent, prefix=".prepare-") as stage:
+        checkout = Path(stage) / "checkout"
+        _bare_checkout(source, checkout, recorded_source)
+        if migrating:
+            _migrate_files(source, checkout, branch)
+        else:
+            _start_branch(source, checkout, branch, base, pull, token)
+        checkout.chmod(0o700)
+        try:
+            checkout.rename(owned)
+        except OSError as exc:
+            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+
+
 def prepare_worktree(repo, root, task_id, *, base=None, pull=None, token=None) -> Path:
     """Publish a complete private clone atomically. Concurrent callers reuse the winner.
 
@@ -105,58 +186,7 @@ def prepare_worktree(repo, root, task_id, *, base=None, pull=None, token=None) -
     branch = "memyselfai/task-" + str(task_id)
     registration = str(Path(repo).expanduser().resolve()) if repo else None
     if not owned.exists() and not owned.is_symlink():
-        migrating = legacy.exists() or legacy.is_symlink()
-        if migrating:
-            source = _check_worktree(legacy, expected_branch=branch, legacy=True)
-            common = _location(source, "--git-common-dir")
-            if registration and _location(Path(registration), "--git-common-dir") != common:
-                raise WorkerError("The previous worktree belongs to a different repository.")
-        elif registration:
-            source = check_checkout_root(registration)
-        else:
-            raise WorkerError("The previous task worktree is unavailable.")
-        if source == owned or source in owned.parents:
-            raise WorkerError("Task worktrees require storage outside the source repository.")
-        owned.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tempfile.TemporaryDirectory(dir=owned.parent, prefix=".prepare-") as stage:
-            checkout = Path(stage) / "checkout"
-            _git(owned.parent, "clone", "--no-local", "--single-branch", "--no-tags",
-                 "--no-checkout", "--", str(source), str(checkout))
-            # Keep only the public repository identity for publication checks.
-            slug = bugflow.checkout_repository(source)
-            _git(checkout, "remote", "remove", "origin")
-            if slug:
-                _git(checkout, "remote", "add", "origin", "https://github.com/" + slug + ".git")
-            _git(checkout, "config", "memyselfai.source", registration or str(common.parent))
-            if migrating:
-                # Populate only the index. The legacy working files may contain
-                # deletions, untracked files and different staged/unstaged edits.
-                head = _git(checkout, "rev-parse", "HEAD").decode().strip()
-                _git(checkout, "update-ref", "refs/heads/" + branch, head)
-                _git(checkout, "symbolic-ref", "HEAD", "refs/heads/" + branch)
-                _git(checkout, "read-tree", "HEAD")
-                shutil.copytree(source, checkout, dirs_exist_ok=True, symlinks=True,
-                                ignore=lambda folder, names: {".git"} if Path(folder) == source else set())
-                staged = _git(source, "diff", "--cached", "--binary", "--no-ext-diff", "HEAD")
-                if staged:
-                    patch = Path(stage) / "index.patch"
-                    patch.write_bytes(staged)
-                    _git(checkout, "apply", "--cached", "--binary", str(patch))
-            else:
-                start, described = _start_point(checkout, source, pull, token) if base == "remote" else ("HEAD", "")
-                _git(checkout, "checkout", "-q", "-B", branch, start)
-                if start != "HEAD":
-                    _git(checkout, "update-ref", "-d", start)
-                if described:
-                    _git(checkout, "config", "memyselfai.start", described)
-                if pull:
-                    _git(checkout, "config", "memyselfai.pull", str(int(pull)))
-            checkout.chmod(0o700)
-            try:
-                checkout.rename(owned)
-            except OSError as exc:
-                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                    raise
+        _create_clone(legacy, owned, branch, registration, base, pull, token)
     path = _check_worktree(owned, expected_branch=branch)
     if registration and os.fsdecode(_git(path, "config", "--get", "memyselfai.source")).rstrip("\n") != registration:
         raise WorkerError("The task clone belongs to a different repository.")

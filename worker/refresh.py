@@ -71,6 +71,43 @@ def _snapshot(path, base, changes):
     _git(path, "update-ref", "refs/memyselfai/before-refresh/" + base, commit)
 
 
+def _fetched_start(path, source, head, token):
+    """The default branch's current commit and its description, or the clone's head when nothing newer exists."""
+    target, described = _start_point(path, check_checkout_root(source), None, token)
+    if target == "HEAD":
+        return head, ""
+    try:
+        fetched = os.fsdecode(_git(path, "rev-parse", target + "^{commit}")).strip()
+    finally:
+        _git(path, "update-ref", "-d", target)
+    # An older copy, as a folder that has not fetched yet, never moves the clone back.
+    if _succeeds(path, "merge-base", "--is-ancestor", fetched, head):
+        return head, ""
+    return fetched, described
+
+
+def _merge_changes(path, base, new, changes):
+    """Every saved change merged onto the new start, and the paths that conflict."""
+    merged, conflicts = [], []
+    for edit in changes:
+        text, conflicted = _merge_text(edit["content"], _blob(path, base, edit["path"]),
+                                       _blob(path, new, edit["path"]))
+        merged.append(dict(path=edit["path"], content=text))
+        if conflicted:
+            conflicts.append(edit["path"])
+    return merged, conflicts
+
+
+def _write_changes(path, changes):
+    for edit in changes:
+        parts = _parts(edit["path"])
+        try:
+            with _parent_fd(path, parts, create=True) as parent:
+                worker._replace_file(parent, parts[-1], edit["content"], _regular_mode(parent, parts[-1], MAX_EDIT_FILE))
+        except OSError as exc:
+            raise WorkerError(f"Could not write {edit['path']} on the new default branch.") from exc
+
+
 def refresh_worktree(path, source, changes, base=None, token=None, fetch=True):
     """Move a task clone's saved edits onto the default branch's current head. See "Resuming after the default
     branch advances" in task-execution.md.
@@ -82,43 +119,17 @@ def refresh_worktree(path, source, changes, base=None, token=None, fetch=True):
     path = _check_worktree(path)
     head = os.fsdecode(_git(path, "rev-parse", "HEAD")).strip()
     base = base or head
-    new, described = head, ""
-    if fetch:
-        target, described = _start_point(path, check_checkout_root(source), None, token)
-        if target != "HEAD":
-            try:
-                fetched = os.fsdecode(_git(path, "rev-parse", target + "^{commit}")).strip()
-            finally:
-                _git(path, "update-ref", "-d", target)
-            # An older copy, as a folder that has not fetched yet, never moves the clone back.
-            if not _succeeds(path, "merge-base", "--is-ancestor", fetched, head):
-                new = fetched
-            else:
-                described = ""
-        else:
-            described = ""
+    new, described = _fetched_start(path, source, head, token) if fetch else (head, "")
     if new != base and _succeeds(path, "merge-base", "--is-ancestor", new, base):
         new = base
     if new == base == head:
         return None
     _snapshot(path, base, changes)
-    merged, conflicts = [], []
-    for edit in changes:
-        text, conflicted = _merge_text(edit["content"], _blob(path, base, edit["path"]),
-                                       _blob(path, new, edit["path"]))
-        merged.append(dict(path=edit["path"], content=text))
-        if conflicted:
-            conflicts.append(edit["path"])
+    merged, conflicts = _merge_changes(path, base, new, changes)
     branch = os.fsdecode(_git(path, "branch", "--show-current")).strip()
     # Only the saved changes are carried over; untracked scratch files stay where they are.
     _git(path, "checkout", "-q", "-f", "-B", branch, new)
-    for edit in merged:
-        parts = _parts(edit["path"])
-        try:
-            with _parent_fd(path, parts, create=True) as parent:
-                worker._replace_file(parent, parts[-1], edit["content"], _regular_mode(parent, parts[-1], MAX_EDIT_FILE))
-        except OSError as exc:
-            raise WorkerError(f"Could not write {edit['path']} on the new default branch.") from exc
+    _write_changes(path, merged)
     if described:
         _git(path, "config", "memyselfai.start", described)
     return dict(start=new, previous=base, changes=merged, conflicts=conflicts)

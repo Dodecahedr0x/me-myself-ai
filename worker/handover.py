@@ -17,6 +17,36 @@ from .worktrees import _check_worktree, check_checkout_root, prepare_worktree
 MAX_BUNDLE = 4 * 1024 * 1024
 
 
+def _published_base(root, branch):
+    """Where the branch left the first remote branch it shares history with, or an empty string."""
+    for ref in os.fsdecode(_git(root, "for-each-ref", "--format=%(objectname)", "refs/remotes")).split():
+        try:
+            return os.fsdecode(_git(root, "merge-base", branch, ref)).strip()
+        except WorkerError:
+            continue
+    return ""
+
+
+def _created_from(root, branch):
+    # A private clone has no remote branches. The commit it was created from is in the
+    # source checkout, so the receiving checkout usually has it too.
+    first = os.fsdecode(_git(root, "rev-list", "--max-parents=0", "--first-parent", branch)).split()
+    log = os.fsdecode(_git(root, "reflog", "show", "--format=%H", branch)).split()
+    return log[-1] if log and log[-1] not in first else ""
+
+
+def _bundle_base(root, branch):
+    """The commit the receiving checkout should already have, or an empty string to bundle the full history."""
+    base = _published_base(root, branch) or _created_from(root, branch)
+    if base and base == os.fsdecode(_git(root, "rev-parse", branch)).strip():
+        # Git leaves a ref out of a bundle when its tip is excluded, so step back one commit.
+        try:
+            base = os.fsdecode(_git(root, "rev-parse", "--verify", "--quiet", base + "^")).strip()
+        except WorkerError:
+            base = ""
+    return base
+
+
 def export_worktree(worktree, task_id):
     """Snapshot a task worktree, untracked files included, as a bundle. The user's index is untouched."""
     root = _check_worktree(worktree, expected_branch="memyselfai/task-" + task_id)
@@ -28,26 +58,7 @@ def export_worktree(worktree, task_id):
         tree = os.fsdecode(_git(root, "write-tree", env=index)).strip()
         snapshot = os.fsdecode(_git(root, "commit-tree", tree, "-p", "HEAD", "-m", "Worktree snapshot")).strip()
         _git(root, "update-ref", "refs/memyselfai/snapshot-" + task_id, snapshot)
-        base = ""
-        remotes = os.fsdecode(_git(root, "for-each-ref", "--format=%(objectname)", "refs/remotes")).split()
-        for ref in remotes:
-            try:
-                base = os.fsdecode(_git(root, "merge-base", branch, ref)).strip()
-                break
-            except WorkerError:
-                continue
-        if not base:
-            # A private clone has no remote branches. The commit it was created from is in the
-            # source checkout, so the receiving checkout usually has it too.
-            first = os.fsdecode(_git(root, "rev-list", "--max-parents=0", "--first-parent", branch)).split()
-            log = os.fsdecode(_git(root, "reflog", "show", "--format=%H", branch)).split()
-            base = log[-1] if log and log[-1] not in first else ""
-        if base and base == os.fsdecode(_git(root, "rev-parse", branch)).strip():
-            # Git leaves a ref out of a bundle when its tip is excluded, so step back one commit.
-            try:
-                base = os.fsdecode(_git(root, "rev-parse", "--verify", "--quiet", base + "^")).strip()
-            except WorkerError:
-                base = ""
+        base = _bundle_base(root, branch)
         bundle = Path(tmp) / "task.bundle"
         _git(root, "bundle", "create", str(bundle), branch, "refs/memyselfai/snapshot-" + task_id,
              *(["--not", base] if base else []))

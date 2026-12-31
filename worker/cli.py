@@ -79,6 +79,7 @@ def _toml(value):
 
 
 def _cli_request(provider, binary, role, directory, mcp=None):
+    """The arguments and the clean environment of one inference."""
     env = {
         "HOME": str(Path.home()),
         "PATH": os.pathsep.join(
@@ -86,45 +87,56 @@ def _cli_request(provider, binary, role, directory, mcp=None):
         ),
         "NO_COLOR": "1",
     }
-    if provider == "claude":
-        # Claude Code finds its macOS Keychain login by the user's account name.
-        for key in ("USER", "LOGNAME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
-            if os.environ.get(key):
-                env[key] = os.environ[key]
-        args = [
-            binary,
-            "--print",
-            "--output-format",
-            "json",
-            "--json-schema",
-            json.dumps(_SCHEMAS[role]),
-            "--system-prompt",
-            INSTRUCTIONS[role],
-            "--safe-mode",
-            "--restricted",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "",
-            "--disable-slash-commands",
-            "--no-chrome",
-            "--permission-mode",
-            "dontAsk",
-            "--permission-prompts",
-            "none",
-            "--no-session-persistence",
-        ]
-        if mcp:
-            entry = _mcp_files(mcp, directory)
-            config = directory / "mcp.json"
-            config.write_text(json.dumps({"mcpServers": {MCP_NAME: entry}}), encoding="utf-8")
-            # Safe mode skips every MCP server, including explicit ones; restricted mode and
-            # --strict-mcp-config still keep the run to built-in-free, app-only tools.
-            args.remove("--safe-mode")
-            args.extend(["--mcp-config", str(config), "--allowedTools", "mcp__" + MCP_NAME])
-        return args, env
+    request = _claude_request if provider == "claude" else _codex_request
+    return request(binary, role, directory, mcp, env)
 
+
+def _pass_through(env, *names):
+    for name in names:
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+
+
+def _claude_request(binary, role, directory, mcp, env):
+    # Claude Code finds its macOS Keychain login by the user's account name.
+    _pass_through(env, "USER", "LOGNAME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+    args = [
+        binary,
+        "--print",
+        "--output-format",
+        "json",
+        "--json-schema",
+        json.dumps(_SCHEMAS[role]),
+        "--system-prompt",
+        INSTRUCTIONS[role],
+        "--safe-mode",
+        "--restricted",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--no-session-persistence",
+    ]
+    if mcp:
+        entry = _mcp_files(mcp, directory)
+        config = directory / "mcp.json"
+        config.write_text(json.dumps({"mcpServers": {MCP_NAME: entry}}), encoding="utf-8")
+        # Safe mode skips every MCP server, including explicit ones; restricted mode and
+        # --strict-mcp-config still keep the run to built-in-free, app-only tools.
+        args.remove("--safe-mode")
+        args.extend(["--mcp-config", str(config), "--allowedTools", "mcp__" + MCP_NAME])
+    return args, env
+
+
+def _codex_home(directory, env):
+    """An isolated Codex home that shares only the user's file-backed login."""
     # Codex follows these links when refreshing file-backed login credentials.
     # Share its refresh lock with other CLI sessions while isolating everything else.
     source = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
@@ -132,9 +144,7 @@ def _cli_request(provider, binary, role, directory, mcp=None):
     isolated.mkdir(mode=0o700)
     env["CODEX_HOME"] = str(isolated)
     env["HOME"] = str(directory)
-    for key in ("CODEX_API_KEY", "OPENAI_API_KEY"):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    _pass_through(env, "CODEX_API_KEY", "OPENAI_API_KEY")
     if (source / "auth.json").is_file():
         for name in ("auth.json", "auth.lock"):
             (isolated / name).symlink_to(source / name)
@@ -142,6 +152,10 @@ def _cli_request(provider, binary, role, directory, mcp=None):
         raise WorkerError(
             "Sign into Codex using its file-backed credential store or configure a Codex API key, then retry."
         )
+
+
+def _codex_request(binary, role, directory, mcp, env):
+    _codex_home(directory, env)
     schema_file = directory / "schema.json"
     schema_file.write_text(json.dumps(_codex_schema(role)), encoding="utf-8")
     args = [
@@ -247,6 +261,38 @@ def build_prompt(role, payload, workdir=None, mcp=None) -> bytes:
     return prompt
 
 
+def _claude_result(output):
+    envelope = _read_json(output)
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("type") != "result"
+        or envelope.get("subtype") != "success"
+        or envelope.get("is_error") is not False
+    ):
+        raise WorkerError("Claude Code failed to complete this request. Check sign-in and retry.")
+    return envelope.get("structured_output")
+
+
+def _codex_result(role, directory):
+    with (directory / "result.json").open("rb") as final:
+        result = _read_json(final)
+    if isinstance(result, dict):
+        optional = _SCHEMAS[role]["properties"].keys() - _SCHEMAS[role]["required"]
+        result = {k: v for k, v in result.items() if k not in optional or v is not None}
+    return result
+
+
+def _communicate(process, prompt, timeout):
+    try:
+        process.communicate(prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # The npm Codex launcher starts a child process for inference.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise
+
+
 def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=None, mcp=None) -> dict:
     if role not in INSTRUCTIONS or not isinstance(payload, dict):
         raise WorkerError("Unknown agent role or invalid task context.")
@@ -278,13 +324,7 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
                     start_new_session=True,
                 ) as process, _tracked(process):
                     try:
-                        process.communicate(prompt, timeout=AGENT_TIMEOUT if timeout is None else timeout)
-                    except subprocess.TimeoutExpired:
-                        # The npm Codex launcher starts a child process for inference.
-                        with contextlib.suppress(ProcessLookupError):
-                            os.killpg(process.pid, signal.SIGKILL)
-                        process.wait()
-                        raise
+                        _communicate(process, prompt, AGENT_TIMEOUT if timeout is None else timeout)
                     finally:
                         printed[:] = [_output_tail(output, env), _output_tail(errors, env)]
                     if process.returncode:
@@ -292,24 +332,7 @@ def run_agent(role: str, payload: dict, provider: str, workdir=None, *, timeout=
                             f"The {provider} CLI exited with status {process.returncode}. "
                             "Check the CLI sign-in and version, then retry."
                         )
-                if provider == "claude":
-                    envelope = _read_json(output)
-                    if (
-                        not isinstance(envelope, dict)
-                        or envelope.get("type") != "result"
-                        or envelope.get("subtype") != "success"
-                        or envelope.get("is_error") is not False
-                    ):
-                        raise WorkerError(
-                            "Claude Code failed to complete this request. Check sign-in and retry."
-                        )
-                    result = envelope.get("structured_output")
-                else:
-                    with (directory / "result.json").open("rb") as final:
-                        result = _read_json(final)
-                    if isinstance(result, dict):
-                        optional = _SCHEMAS[role]["properties"].keys() - _SCHEMAS[role]["required"]
-                        result = {k: v for k, v in result.items() if k not in optional or v is not None}
+                result = _claude_result(output) if provider == "claude" else _codex_result(role, directory)
             return _validate(role, result)
     except WorkerStopped:
         raise

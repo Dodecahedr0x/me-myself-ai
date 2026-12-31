@@ -19,6 +19,8 @@ from .limits import AGENT_TIMEOUT
 from .processes import _tracked
 from .validation import _string
 
+MAX_COMMAND_OUTPUT = 12 * 1024
+
 
 # The inference process holds provider credentials. Commands run separately with
 # a fresh environment and a kernel-enforced filesystem and network boundary.
@@ -69,12 +71,20 @@ def _sandbox_args(workdir, temp, command, *, tools=None, cache=None, network=Fal
     cache = Path(cache) if cache else temp / "no-cache"
     cwd = Path(cwd) if cwd else workdir
     if sys.platform == "darwin":
-        return ["/usr/bin/sandbox-exec", "-D", "WORK=" + str(workdir),
-                "-D", "TEMP=" + str(temp), "-D", "METADATA=" + str(workdir / ".git"),
-                "-D", "XCRUN_CACHE=" + str(temp.parent / "xcrun_db"),
-                "-D", "TOOLS=" + str(tools), "-D", "CACHE=" + str(cache),
-                "-p", _COMMAND_PROFILE + (_NETWORK_PROFILE if network else ""),
-                "/bin/sh", "-c", ("cd " + shlex.quote(str(cwd)) + " && " if cwd != workdir else "") + command]
+        return _seatbelt_args(workdir, temp, command, tools, cache, network, cwd)
+    return _bubblewrap_args(workdir, temp, command, tools, cache, network, cwd)
+
+
+def _seatbelt_args(workdir, temp, command, tools, cache, network, cwd):
+    return ["/usr/bin/sandbox-exec", "-D", "WORK=" + str(workdir),
+            "-D", "TEMP=" + str(temp), "-D", "METADATA=" + str(workdir / ".git"),
+            "-D", "XCRUN_CACHE=" + str(temp.parent / "xcrun_db"),
+            "-D", "TOOLS=" + str(tools), "-D", "CACHE=" + str(cache),
+            "-p", _COMMAND_PROFILE + (_NETWORK_PROFILE if network else ""),
+            "/bin/sh", "-c", ("cd " + shlex.quote(str(cwd)) + " && " if cwd != workdir else "") + command]
+
+
+def _bubblewrap_args(workdir, temp, command, tools, cache, network, cwd):
     bwrap = shutil.which("bwrap", path="/usr/bin:/bin:/usr/local/bin")
     if not bwrap:
         raise WorkerError("Task commands on Linux need bubblewrap. Install it with apt-get install bubblewrap, "
@@ -105,6 +115,45 @@ def _sandbox_args(workdir, temp, command, *, tools=None, cache=None, network=Fal
     return args + ["--chdir", str(cwd), "/bin/sh", "-c", command]
 
 
+def _command_env(temp, tools, cache, network):
+    installed = toolchains.bin_paths(tools) if tools else []
+    fallback = toolchains.fallback_paths(tools) if tools else []
+    env = {"HOME": str(temp), "TMPDIR": str(temp),
+           "PATH": ":".join([*installed, "/opt/homebrew/bin:/usr/local/bin", os.defpath, *fallback]),
+           "LANG": "en_US.UTF-8", "OPENSSL_CONF": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_TERMINAL_PROMPT": "0", **(toolchains.cache_env(tools, cache) if tools and cache else {})}
+    if network:
+        env.pop("OPENSSL_CONF")
+    return env
+
+
+def _output_until(process, selector, deadline):
+    """The tail of the output until the process ends or the deadline passes, then stop its whole group.
+    Returns the output, whether it was cut and whether the process ran out of time."""
+    output = bytearray()
+    truncated = False
+    selector.register(process.stdout, selectors.EVENT_READ)
+    try:
+        while time.monotonic() < deadline:
+            if not selector.select(max(0, deadline - time.monotonic())):
+                break
+            chunk = os.read(process.stdout.fileno(), 32768)
+            if not chunk:
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+                break
+            output.extend(chunk)
+            if len(output) > MAX_COMMAND_OUTPUT:
+                truncated = True
+                del output[:-MAX_COMMAND_OUTPUT]
+        timed_out = process.poll() is None or time.monotonic() >= deadline
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    return output, truncated, timed_out
+
+
 def run_command(workdir, command, *, tools=None, cache=None, network=False, cwd=None, timeout=None):
     """Run a local preparation command, retaining the tail of its combined output. Installed toolchains in tools
     come first on PATH, read-only, and the task's dependency cache is writable. Only fixed dependency fetches
@@ -113,47 +162,18 @@ def run_command(workdir, command, *, tools=None, cache=None, network=False, cwd=
     workdir = Path(workdir).resolve(strict=True)
     if cache:
         Path(cache).mkdir(mode=0o700, parents=True, exist_ok=True)
-    output = bytearray()
-    limit = 12 * 1024
-    truncated = False
     with tempfile.TemporaryDirectory(prefix="memyselfai-command-") as scratch:
         temp = Path(scratch).resolve()
         args = _sandbox_args(workdir, temp, command, tools=tools, cache=cache, network=network, cwd=cwd)
-        installed = toolchains.bin_paths(tools) if tools else []
-        fallback = toolchains.fallback_paths(tools) if tools else []
-        env = {"HOME": str(temp), "TMPDIR": str(temp),
-               "PATH": ":".join([*installed, "/opt/homebrew/bin:/usr/local/bin", os.defpath, *fallback]),
-               "LANG": "en_US.UTF-8", "OPENSSL_CONF": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-               "GIT_TERMINAL_PROMPT": "0", **(toolchains.cache_env(tools, cache) if tools and cache else {})}
-        if network:
-            env.pop("OPENSSL_CONF")
+        env = _command_env(temp, tools, cache, network)
         try:
             process = subprocess.Popen(args, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as exc:
             raise WorkerError("Could not launch the sandbox for this task command.") from exc
         deadline = time.monotonic() + (timeout or AGENT_TIMEOUT)
-        timed_out = False
         with process, _tracked(process), selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            try:
-                while time.monotonic() < deadline:
-                    if not selector.select(max(0, deadline - time.monotonic())):
-                        break
-                    chunk = os.read(process.stdout.fileno(), 32768)
-                    if not chunk:
-                        process.wait(timeout=max(0, deadline - time.monotonic()))
-                        break
-                    output.extend(chunk)
-                    if len(output) > limit:
-                        truncated = True
-                        del output[:-limit]
-                timed_out = process.poll() is None or time.monotonic() >= deadline
-            except subprocess.TimeoutExpired:
-                timed_out = True
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+            output, truncated, timed_out = _output_until(process, selector, deadline)
         text = output.decode("utf-8", errors="replace")
         if args[0].endswith("bwrap") and process.returncode == 1 and text.startswith("bwrap: "):
             # bubblewrap itself failed before the command ran, for example under a container's seccomp policy.
