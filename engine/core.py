@@ -25,6 +25,7 @@ from .capacity import Capacity
 from .dashboard import Dashboard
 from .delivery import Delivery
 from .discovery import Discovery
+from .evidence import Evidence
 from .inference import Inference
 from .preparation import Preparation
 from .projects import Projects
@@ -37,7 +38,7 @@ from .tasks import Tasks
 from .trust import Trust
 
 
-class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sources, Discovery, Preparation, Review, Delivery, Actions, Setup, PullRequests):
+class Engine(Projects, Skills, Dashboard, Tasks, Trust, Inference, Capacity, Sources, Discovery, Evidence, Preparation, Review, Delivery, Actions, Setup, PullRequests):
     def __init__(self, root, clock=time.time):
         self.db = Store(root)
         # Pairing, the synced log and item ownership. See docs/specs/instances-and-sync.md.
