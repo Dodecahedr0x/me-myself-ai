@@ -50,25 +50,30 @@ class Cancelled(Exception):
     pass
 
 
-def _config_files(path, home, seen):
-    path = Path(path)
-    if path in seen or not path.is_file():
-        return
-    seen.add(path)
-    yield path
+def _directives(path, keyword):
+    """The arguments of each line of an SSH configuration file that starts with this keyword."""
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return
     for line in lines:
         parts = line.strip().split(None, 1)
-        if len(parts) == 2 and parts[0].lower() == "include":
-            for pattern in shlex.split(parts[1]):
-                pattern = os.path.expanduser(pattern)
-                if not os.path.isabs(pattern):
-                    pattern = str(Path(home) / ".ssh" / pattern)
-                for match in sorted(glob.glob(pattern)):
-                    yield from _config_files(match, home, seen)
+        if len(parts) == 2 and parts[0].lower() == keyword:
+            yield from shlex.split(parts[1])
+
+
+def _config_files(path, home, seen):
+    path = Path(path)
+    if path in seen or not path.is_file():
+        return
+    seen.add(path)
+    yield path
+    for pattern in _directives(path, "include"):
+        pattern = os.path.expanduser(pattern)
+        if not os.path.isabs(pattern):
+            pattern = str(Path(home) / ".ssh" / pattern)
+        for match in sorted(glob.glob(pattern)):
+            yield from _config_files(match, home, seen)
 
 
 def ssh_hosts(home=None):
@@ -76,17 +81,9 @@ def ssh_hosts(home=None):
     home = Path(home or Path.home())
     hosts = []
     for path in _config_files(home / ".ssh" / "config", home, set()):
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            parts = line.strip().split(None, 1)
-            if len(parts) != 2 or parts[0].lower() != "host":
-                continue
-            for name in shlex.split(parts[1]):
-                if not any(ch in name for ch in "*?!") and HOST_RE.fullmatch(name) and name not in hosts:
-                    hosts.append(name)
+        for name in _directives(path, "host"):
+            if not any(ch in name for ch in "*?!") and HOST_RE.fullmatch(name) and name not in hosts:
+                hosts.append(name)
     return hosts
 
 
@@ -119,25 +116,30 @@ def _tail(data, lines=6):
     return "\n".join(line for line in text.strip().splitlines()[-lines:])
 
 
+# Parts of an OpenSSH error, and what the user can do about it. The first match applies.
+SSH_HINTS = (
+    (("host key verification failed", "no matching host key"),
+     "This host's key isn't known yet. Connect once from Terminal to confirm it, then retry."),
+    (("permission denied", "passphrase"),
+     "SSH needs a password or key passphrase the app can't type. Add your key to the SSH "
+     "agent (ssh-add --apple-use-keychain <key>), then retry."),
+    (("could not resolve", "name or service not known"),
+     "This host name doesn't resolve. Check the HostName in your SSH config."),
+    (("kex_exchange_identification", "banner exchange", "connection reset"),
+     "The server dropped the SSH connection before it started. Its SSH service may be overloaded "
+     "or stuck, or a firewall such as fail2ban may be blocking this Mac. Check it from your "
+     "provider's web console, then retry."),
+    (("timed out", "connection refused", "no route"),
+     "The server didn't answer on its SSH port. Check that it is running, then retry."),
+)
+
+
 def ssh_failure(stderr):
     """Turn an OpenSSH connection failure into the one thing the user can do about it."""
     text = _tail(stderr)
     low = text.lower()
-    if "host key verification failed" in low or "no matching host key" in low:
-        hint = "This host's key isn't known yet. Connect once from Terminal to confirm it, then retry."
-    elif "permission denied" in low or "passphrase" in low:
-        hint = ("SSH needs a password or key passphrase the app can't type. Add your key to the SSH "
-                "agent (ssh-add --apple-use-keychain <key>), then retry.")
-    elif "could not resolve" in low or "name or service not known" in low:
-        hint = "This host name doesn't resolve. Check the HostName in your SSH config."
-    elif "kex_exchange_identification" in low or "banner exchange" in low or "connection reset" in low:
-        hint = ("The server dropped the SSH connection before it started. Its SSH service may be overloaded "
-                "or stuck, or a firewall such as fail2ban may be blocking this Mac. Check it from your "
-                "provider's web console, then retry.")
-    elif "timed out" in low or "connection refused" in low or "no route" in low:
-        hint = "The server didn't answer on its SSH port. Check that it is running, then retry."
-    else:
-        hint = "SSH could not connect. Try ssh from Terminal to see what it needs, then retry."
+    hint = next((hint for parts, hint in SSH_HINTS if any(part in low for part in parts)),
+                "SSH could not connect. Try ssh from Terminal to see what it needs, then retry.")
     return hint + (" (" + text.splitlines()[-1] + ")" if text else "")
 
 
@@ -243,8 +245,8 @@ class Remote:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def pairing_code(remote):
-    """Ask the server's own dashboard for a pairing code, the way a browser would, through SSH."""
+def _launch_link(remote):
+    """Have the service replace its one-time dashboard link, and read the new one."""
     script = (f"f={LAUNCH_FILE}; old=$(cat \"$f\" 2>/dev/null); systemctl kill --kill-whom=main -s USR1 {SERVICE_USER} || exit 1; "
               "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sleep 0.5; "
               "new=$(cat \"$f\" 2>/dev/null); if [ -n \"$new\" ] && [ \"$new\" != \"$old\" ]; then "
@@ -253,20 +255,31 @@ def pairing_code(remote):
     url = urlsplit(out.strip().splitlines()[-1] if out.strip() else "")
     if status or url.hostname != "127.0.0.1" or not url.port or not url.path.startswith("/launch/"):
         raise SetupError("The server's service didn't hand out a dashboard link. Check journalctl -u memyselfai.")
-    port = url.port
-    status, headers, _ = remote.http(port, "GET", url.path)
+    return url
+
+
+def _dashboard_session(remote, url):
+    """Open the one-time link. Returns the session cookie and the page token that actions need."""
+    status, headers, _ = remote.http(url.port, "GET", url.path)
     cookie = next((v.split(";", 1)[0] for k, v in headers if k.lower() == "set-cookie"
                    and v.startswith("memyself_session=")), "")
     if status != 303 or not cookie:
         raise SetupError("The server's dashboard refused the one-time link. Retry.")
-    status, _, page = remote.http(port, "GET", "/", {"Cookie": cookie})
+    status, _, page = remote.http(url.port, "GET", "/", {"Cookie": cookie})
     token = re.search(rb'name="app-token" content="([^"]+)"', page or b"")
     if status != 200 or not token:
         raise SetupError("The server's dashboard didn't open a session. Retry.")
+    return cookie, token.group(1).decode()
+
+
+def pairing_code(remote):
+    """Ask the server's own dashboard for a pairing code, the way a browser would, through SSH."""
+    url = _launch_link(remote)
+    cookie, token = _dashboard_session(remote, url)
     body = json.dumps({"op": "instance_code"}).encode()
-    status, _, data = remote.http(port, "POST", "/api/action", {
-        "Cookie": cookie, "X-App-Token": token.group(1).decode(), "Content-Type": "application/json",
-        "Origin": f"http://127.0.0.1:{port}"}, body)
+    status, _, data = remote.http(url.port, "POST", "/api/action", {
+        "Cookie": cookie, "X-App-Token": token, "Content-Type": "application/json",
+        "Origin": f"http://127.0.0.1:{url.port}"}, body)
     try:
         result = json.loads(data)
     except ValueError:
@@ -435,18 +448,23 @@ class VpsSetup:
         if facts["os"] != "Linux" or not facts.get("systemd"):
             raise SetupError("This server can't run the automatic setup: it needs Linux with systemd. "
                              "Use the Docker steps in the VPS guide instead.")
+        login = self._become_root(remote, facts)
+        return f"{target['hostname']} · {login}" + (" · updating the existing install" if facts.get("installed") else "")
+
+    def _become_root(self, remote, facts):
+        """Choose how scripts run as root on this server. Returns its name for the user."""
         if facts.get("uid") == "0":
             remote.sudo = ""
-        elif facts.get("nopasswd"):
+            return "root"
+        if facts.get("nopasswd"):
             remote.sudo = "-n"
-        elif facts.get("sudo"):
+            return "password-free sudo"
+        if facts.get("sudo"):
             remote.sudo = "-S"
             self._ask_password(remote)
-        else:
-            raise SetupError("The SSH user is not root and has no sudo. Use a host entry that logs in "
-                             "as root or as an administrator.")
-        login = "root" if remote.sudo == "" else ("password-free sudo" if remote.sudo == "-n" else "sudo")
-        return f"{target['hostname']} · {login}" + (" · updating the existing install" if facts.get("installed") else "")
+            return "sudo"
+        raise SetupError("The SSH user is not root and has no sudo. Use a host entry that logs in "
+                         "as root or as an administrator.")
 
     def _ask_password(self, remote):
         error = ""

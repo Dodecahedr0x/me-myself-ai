@@ -81,14 +81,16 @@ class Sources:
                      **({"thread_ts": self.stamps[m["thread"]]} if m.get("thread") else {}))
                 for m in self.slack["messages"]]
         if name == "conversations.history":
-            replies = {m["thread"] for m in self.slack["messages"] if m.get("thread")}
-            parents = {self.stamps[name] for name in replies}
-            return dict(ok=True, messages=[dict(r, **({"reply_count": 1, "latest_reply": str(self.now)}
-                                                      if r["ts"] in parents else {}))
-                                           for r in rows if "thread_ts" not in r])
+            return dict(ok=True, messages=self.slack_history(rows))
         if name == "conversations.replies":
             return dict(ok=True, messages=[r for r in rows if params["ts"] in (r["ts"], r.get("thread_ts"))])
         raise KeyError(name)
+
+    def slack_history(self, rows):
+        """The messages that are not replies. A message with replies says so."""
+        parents = {r["thread_ts"] for r in rows if "thread_ts" in r}
+        return [dict(r, **({"reply_count": 1, "latest_reply": str(self.now)} if r["ts"] in parents else {}))
+                for r in rows if "thread_ts" not in r]
 
     def issue(self, i):
         when = iso(self.now - i["minutes_ago"] * 60)
