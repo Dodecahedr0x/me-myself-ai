@@ -147,7 +147,7 @@ A step, a promise, a merge proposal, a ticket in the backlog and a paused task d
 
 - **One agent at a time.** While an agent or a send works on one task of the thread, the other tasks wait.
 - **Replies replace each other.** The reply task with the newest message stays. The app closes each older reply task that is not in progress. It gives the reason “Replaced by a newer task” and removes the draft, thus an old approval cannot send it.
-- **No work is lost.** The newer agent gets `replaced_tasks`. This contains the text, the last draft, the result, the answers of the user and the delivered texts of each replaced task. The agent does what they still owe.
+- **No work is lost.** The newer agent gets `replaced_tasks`. This contains the text, the last draft, the result, the answers of the user and the delivered texts of each replaced task. The agent does what they still owe. The reviewer gets the same facts, thus it does not remove an answer to the older request.
 - **Some tasks are never replaced.** These are code work, the task of a GitHub item itself, and a task with published milestones. While a fix waits for its approval or its pull request, the other tasks of the thread wait.
 - **Unread messages.** A task waits for a maximum of 10 minutes while the app has not yet read a newer message of its thread.
 
@@ -288,7 +288,7 @@ Your own pull requests. The tests are `OwnOpenPullRequestTests` in `tests/test_e
 
 Overlapping and dependent tasks. The tests are in `tests/test_overlaps.py`, and `tests/test_app_mcp.py` for the links:
 
-24. **Two reply tasks are on one thread, and the older one waits for approval.** The older one closes as replaced, and its approval cannot send. The newer agent gets its draft and the answers of the user.
+24. **Two reply tasks are on one thread, and the older one waits for approval.** The older one closes as replaced, and its approval cannot send. The newer agent and its reviewer get its draft and the answers of the user.
 25. **An agent prepares the older task.** The newer task stays in the queue with the reason. It starts after the older one finishes.
 26. **An issue of the user, a bug fix and a comment task are on the same issue.** The app replaces none of them, and one agent works at a time.
 27. Tasks on different threads, steps of one task, promises and backlog tickets replace nothing.

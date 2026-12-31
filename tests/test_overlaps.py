@@ -70,6 +70,8 @@ class OverlapTests(unittest.TestCase):
         replaced, = self.context(new)["replaced_tasks"]
         self.assertEqual((replaced["title"], replaced["draft"], replaced["answers"]),
                          ("Reply to the first question", "Friday.", [dict(question="Tone?", answer="Short")]))
+        reviewed = self.engine.review_context(dict(self.row(new), review_outcome="review"))
+        self.assertEqual(reviewed["replaced_tasks"], [replaced])  # or the reviewer calls the first answer unrequested
 
     def test_a_chain_of_replacements_reaches_the_newest_task(self):
         first = self.task(self.event("e1", 60), "First", status="review", draft="One")

@@ -1,5 +1,5 @@
 {
-  "title": "Answer two questions in one thread with one reply",
+  "title": "Answer two requests in one thread with one reply",
   "stories": [
     "US-56",
     "US-05"
@@ -22,14 +22,14 @@
           "user": "U1",
           "minutes_ago": 20,
           "thread": "facts",
-          "text": "<@U2> a customer asks me when Atlas 4.2 ships. Can you reply with the date?"
+          "text": "<@U2> can you write one sentence with the ship date of Atlas 4.2 that I can forward to a customer? Reply here."
         },
         {
           "id": "second",
           "user": "U3",
           "minutes_ago": 15,
           "thread": "facts",
-          "text": "<@U2> which Python versions does Atlas 4.2 support? Please reply here."
+          "text": "<@U2> can you also write one sentence for the docs that says which Python versions Atlas 4.2 supports? Reply here."
         }
       ]
     }
@@ -82,7 +82,7 @@
       },
       "when": [
         "replaced_tasks",
-        "a customer asks me when Atlas 4.2 ships"
+        "that I can forward to a customer"
       ]
     },
     {
@@ -91,7 +91,10 @@
         "verdict": "pass",
         "summary": "The work does what the task asks.",
         "changes": []
-      }
+      },
+      "when": [
+        "replaced_tasks"
+      ]
     }
   ],
   "checks": [

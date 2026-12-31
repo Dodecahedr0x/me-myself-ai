@@ -26,6 +26,7 @@ class Review:
         if t.get("operation") not in BRANCH_OPERATIONS or not proposal:
             # A branch proposal already carries the full files.
             context["changes"] = t.get("changes", [])
+        self.add_related_tasks(t, context)
         self.fit_review_budget(context)
         return context
 
