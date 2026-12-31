@@ -1,0 +1,109 @@
+{
+  "title": "Schedule a promise across midnight using the stated UTC offset",
+  "stories": [
+    "US-08"
+  ],
+  "about": "ask",
+  "project": "Atlas",
+  "sources": {
+    "slack": {
+      "channel": "C01",
+      "user": "U2",
+      "messages": [
+        {
+          "id": "plan",
+          "user": "U2",
+          "minutes_ago": 50,
+          "text": "I will email Robin the final inventory by 00:30 on Tuesday 19 January 2027 Tokyo time (UTC+09:00)."
+        },
+        {
+          "id": "ask",
+          "user": "U1",
+          "minutes_ago": 20,
+          "thread": "plan",
+          "text": "<@U2> Please confirm here that you will send me the inventory by that deadline."
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "slack:C01"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": false,
+        "title": "Inventory plan",
+        "reason": "The user wrote this.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas"
+      },
+      "when": [
+        "\"authored\": true"
+      ]
+    },
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Confirm the inventory deadline",
+        "reason": "A person asks the user for this.",
+        "kind": "status",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "draft",
+        "text": "Yes, I will email the inventory by 00:30 Tokyo time on 19 January.",
+        "kind": "status",
+        "commitments": [
+          {
+            "title": "Email the inventory",
+            "due": 1800286200
+          }
+        ],
+        "complete_after_send": true
+      },
+      "when": [
+        "UTC+09:00"
+      ]
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The reply is sent",
+      "status": [
+        "done"
+      ],
+      "writes": [
+        "reply"
+      ]
+    },
+    {
+      "name": "The deadline is 15:30 UTC on 18 January",
+      "follow_up_due": [
+        1800286200,
+        1800286200
+      ]
+    }
+  ]
+}

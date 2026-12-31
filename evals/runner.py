@@ -245,9 +245,11 @@ class Run:
         operations = [w["operation"] for w in self.sources.writes if not w["operation"].startswith("write ")]
         if "writes" in check and operations != check["writes"]:
             return f"writes are {operations}"
-        if "says" in check:
+        if "says" in check or "omits" in check:
             text = "\n".join(w["text"] for w in self.sources.writes)
-            if not re.search(check["says"], text, re.I):
+            if "omits" in check and re.search(check["omits"], text, re.I):
+                return "The reply includes excluded information."
+            if "says" in check and not re.search(check["says"], text, re.I):
                 return f"text is {text[:600]!r}"
         if "asks" in check:
             text = "\n".join(str(t.get(k, "")) for k in ("question", "ask", "result", "decision_context"))
