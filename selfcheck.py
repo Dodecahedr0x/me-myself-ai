@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import bugflow
+from prompts import guidance
 import connectors
 
 
@@ -66,7 +67,7 @@ def prepare_finding(engine, task):
         body = task["body"]
         if task["feedback"]:
             response = engine.infer("task", {
-                "instruction": "Revise the proposed issue body using the maintainer's feedback. Return the exact body as a draft.",
+                "instruction": guidance.REVISE_ISSUE,
                 "task": {"title": task["title"], "body": body, "feedback": task["feedback"]},
             }, task["project"], task["id"])
             if response["outcome"] == "question":
@@ -89,7 +90,7 @@ def prepare_finding(engine, task):
         return change
     patch, base = bugflow.review_patch(task, github, connectors.github_request)
     response = engine.infer("task", {
-        "instruction": "Review the pull request patch against the reported behavior. Return a draft comment with concrete findings and testing gaps, or state that you found none. Cite files. Never claim tests ran without evidence.",
+        "instruction": guidance.REVIEW_PATCH,
         "task": {"title": task["title"], "body": task["body"], "feedback": task["feedback"]},
         "files_changed": patch,
     }, task["project"], task["id"])

@@ -159,7 +159,7 @@ def check_coverage(root):
             yield index, 1, f"The table does not name {spec.name}."
     sources = [*root.glob("*.py"), *root.glob("desktop/*.swift"), *root.glob("desktop/*.py"), *root.glob("ui/*.js"),
                *root.glob("ui/*.html"), *root.glob("ui/*.css"), *root.glob("scripts/*"), *root.glob("deploy/*.sh"),
-               *root.glob("evals/*.py"), *root.glob("skills/*/SKILL.md"), *root.glob("tests/test_*"),
+               *root.glob("evals/*.py"), *root.glob("prompts/*"), *root.glob("tests/test_*"),
                *root.glob(".github/workflows/*.yml")]
     for source in sorted(sources):
         name = source.relative_to(root).as_posix()

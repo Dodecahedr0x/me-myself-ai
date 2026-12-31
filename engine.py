@@ -16,6 +16,7 @@ from pathlib import Path
 import agents
 import app_mcp
 import bugflow
+from prompts import guidance
 import inbox
 import notifications
 import mergeflow
@@ -82,7 +83,6 @@ def required(data, key, limit=100000):
     return value.strip()
 
 
-BASE_SKILL = "Discover explicit requests, assigned reviews, open promises and unanswered questions. Skip work someone else has claimed. Explain the evidence."
 TERMINAL = {"closed", "dismissed", "skipped", "done"}
 # An owner silent this long is taken over automatically. See "Automatic takeover" in instances-and-sync.md.
 TAKEOVER_SECONDS = 900
@@ -176,7 +176,7 @@ class Engine:
             settings = self.db.get("config", "settings")
             if not settings:
                 self.db.put("config", {"id": "settings", "dry": True, "provider": worker.default_provider()})
-                self.skill("workflow", BASE_SKILL, True, record=False)
+                self.skill("workflow", guidance.BASE_SKILL, True, record=False)
             elif "provider" not in settings:
                 settings.pop("model", None)
                 settings["provider"] = worker.default_provider()
@@ -2841,12 +2841,7 @@ class Engine:
             moved = t["base_moved"]
             context["base_moved"] = dict(
                 moved,
-                instruction="The default branch moved on after this fix was prepared, so the app moved the task's "
-                "edits onto its new head. " + (
-                    "These files hold Git conflict markers where your earlier edit overlaps newer commits: "
-                    + ", ".join(moved["conflicts"]) + ". Return each one's full resolved content without markers. "
-                    if moved["conflicts"] else "")
-                + "Re-run the relevant checks on the new base before finishing.")
+                instruction=guidance.moved_base(moved["conflicts"]))
         if (bug and t.get("changes") and t.get("milestones") and not t.get("partial_changes")
                 and not t.get("base_moved")):
             out = dict(outcome="done", text=t["result"], kind="bug")
@@ -2878,8 +2873,7 @@ class Engine:
                     self.save_prepared_files(t, out["files"], files, partial=True)
                 out = self.infer("task", dict(asked, state_question=dict(
                     asked=out["text"][:1000],
-                    note="The user is not asked this. Decide from issue_fixes and the other evidence. "
-                         "No fix in the evidence means there is none yet.")), t["project"], t["id"])
+                    note=guidance.STATE_QUESTION)), t["project"], t["id"])
         result = out["text"]
         update = dict(
             result=result,
@@ -3006,7 +3000,7 @@ class Engine:
             notice = self.infer(
                 "task",
                 {
-                    "instruction": "Prepare a short reporter notification in approved style using the verified PR URL. Preserve any reporter mention. Make every change in task.required_changes. Return a draft or a clarification question.",
+                    "instruction": guidance.REPORTER,
                     "verified_message": canonical,
                     "task": t,
                     "event": e["raw"],
@@ -3214,7 +3208,7 @@ class Engine:
                 event=candidate["raw"],
                 miss_report=t["body"],
                 proposed_workflow=response["body"],
-                instruction="Classify this example using the proposed workflow.",
+                instruction=guidance.CLASSIFY,
             ),
             candidate["project"],
             t["id"],
@@ -3248,7 +3242,7 @@ class Engine:
                 dict(
                     event=example["raw"],
                     proposed_workflow=response["body"],
-                    instruction="Classify this previously accepted example using the proposed workflow.",
+                    instruction=guidance.RECHECK,
                 ),
                 example["project"],
                 t["id"],
