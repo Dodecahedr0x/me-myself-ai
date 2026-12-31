@@ -26,7 +26,7 @@ class LocalAgentTests(unittest.TestCase):
         for context in (
             patch.dict(os.environ, {"PATH": os.defpath, "HOME": str(self.root),
                                     "GITHUB_TOKEN": "fixture", "CUSTOM_SECRET": "fixture"}, clear=True),
-            patch("worker.DESKTOP_CLI_DIRS", ()),
+            patch("worker.cli.DESKTOP_CLI_DIRS", ()),
         ):
             context.start()
             self.addCleanup(context.stop)
@@ -134,7 +134,7 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
                 with self.subTest(provider=provider, script=script), self.assertRaises(worker.WorkerError):
                     worker.run_agent("discovery", {}, provider, self.workdir)
             self.cli_code(provider, "import time; time.sleep(10)")
-            with patch("worker.AGENT_TIMEOUT", 0.05), self.assertRaisesRegex(worker.WorkerError, "timed out"):
+            with patch("worker.cli.AGENT_TIMEOUT", 0.05), self.assertRaisesRegex(worker.WorkerError, "timed out"):
                 worker.run_agent("task", {}, provider, self.workdir)
 
     def test_error_envelopes_missing_fields_and_invalid_proposals(self):
@@ -565,7 +565,7 @@ class TaskStartPointTests(unittest.TestCase):
         self.assertEqual(self.head(tree), self.pr_head)
 
     def test_offline_falls_back_to_the_folders_copy_of_the_default_branch(self):
-        with patch.object(worker, "checkout_remote", return_value=str(Path(self.tmp.name) / "missing.git")):
+        with patch.object(worker.worktrees, "checkout_remote", return_value=str(Path(self.tmp.name) / "missing.git")):
             tree = worker.prepare_worktree(self.checkout, self.storage, "c", base="remote", pull=7)
         self.assertEqual(self.head(tree), self.stale_main)
 
@@ -668,7 +668,7 @@ class BaseRefreshTests(unittest.TestCase):
 
     def test_a_merge_failure_raises_before_the_clone_moves(self):
         self.advance("one\ntwo\nthree\nfour\nfive!\n")
-        with patch.object(worker, "_merge_text", side_effect=worker.WorkerError("merge failed")), \
+        with patch.object(worker.refresh, "_merge_text", side_effect=worker.WorkerError("merge failed")), \
                 self.assertRaises(worker.WorkerError):
             worker.refresh_worktree(self.tree, self.checkout, self.changes, base=self.old)
         self.assertEqual(self.head(self.tree), self.old)
