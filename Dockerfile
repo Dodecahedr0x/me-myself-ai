@@ -19,6 +19,8 @@ ENV HOME=/data/home \
 
 WORKDIR /app
 COPY --chown=root:root *.py /app/
+COPY --chown=root:root engine /app/engine
+COPY --chown=root:root worker /app/worker
 COPY --chown=root:root ui /app/ui
 COPY --chown=root:root vendor /app/vendor
 COPY --chown=root:root skills /app/skills

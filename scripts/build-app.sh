@@ -13,7 +13,12 @@ if [ -n "${MEMYSELFAI_VERSION:-}" ]; then
     plutil -replace CFBundleVersion -string "$MEMYSELFAI_VERSION" "$contents/Info.plist"
 fi
 cp desktop/MeMyselfAI.icns "$resources/"
+rm -rf "$resources"/*.py "$resources/engine" "$resources/worker"
 cp desktop/launch_service.py ./*.py "$resources/"
+for package in engine worker; do
+    mkdir -p "$resources/$package"
+    cp "$package"/*.py "$resources/$package/"
+done
 # The server setup over SSH streams these to the VPS and runs its installer. See docs/specs/guided-setup.md.
 mkdir -p "$resources/deploy"
 cp deploy/install-vps.sh deploy/container-start.sh "$resources/deploy/"

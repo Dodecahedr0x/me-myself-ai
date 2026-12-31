@@ -42,7 +42,7 @@ rm -rf "$APP.new"
 install -d -m 755 "$APP.new"
 cp "$SRC"/*.py "$APP.new/"
 # Task and decision agents read skills/task-interaction/SKILL.md next to the code.
-cp -R "$SRC/ui" "$SRC/vendor" "$SRC/skills" "$APP.new/"
+cp -R "$SRC/engine" "$SRC/worker" "$SRC/ui" "$SRC/vendor" "$SRC/skills" "$APP.new/"
 rm -rf "$APP.old"
 [ -d "$APP" ] && mv "$APP" "$APP.old"
 mv "$APP.new" "$APP"
