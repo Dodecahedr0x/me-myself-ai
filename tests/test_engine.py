@@ -456,6 +456,32 @@ class EngineTests(unittest.TestCase):
         row = self.db.get("tasks", task["id"])
         self.assertEqual((row["status"], row["question"]), ("done", ""))
 
+    def test_a_check_the_agent_asks_the_user_to_run_goes_back_to_it_once(self):
+        ask = dict(outcome="question", kind="task", commitments=[],
+                   text="Pick an older issue in a browser and report whether the pages work.")
+        done = dict(outcome="done", kind="task", commitments=[], text="Browse work is in place.",
+                    unverified=["Browse work paging seen in a real browser"])
+        task = self.engine.new_task("Browse older issues", "A", "Let repository-only rows pick older issues.")
+        with patch("worker.run_agent", side_effect=[ask, done]) as agent:
+            self.engine.process(task["id"])
+        self.assertNotIn("check_request", agent.call_args_list[0].args[1])
+        self.assertEqual(agent.call_args_list[1].args[1]["check_request"]["asked"], ask["text"])
+        row = self.db.get("tasks", task["id"])
+        self.assertEqual((row["status"], row["question"]), ("done", ""))
+        self.assertTrue(row["result"].endswith("Still to verify:\n- Browse work paging seen in a real browser"))
+        again = self.engine.new_task("Browse newer issues", "A", "B")
+        decision = dict(question="Did it work?", context="", choices=[])
+        with patch("worker.run_agent", side_effect=[ask, ask, decision]):
+            self.engine.process(again["id"])
+        self.assertEqual(self.db.get("tasks", again["id"])["status"], "question")
+
+    def test_only_questions_that_hand_over_a_check_go_back(self):
+        for text in ("Did the build pass on your Mac?", "Please try it by hand in the app.",
+                     "Click through the Connections page and check and report."):
+            self.assertTrue(Engine.CHECK_REQUEST.search(text), text)
+        for text in ("Which repository should Browse work list?", "Should the label say Pick or Choose?"):
+            self.assertFalse(Engine.CHECK_REQUEST.search(text), text)
+
     def test_feedback_retires_preview(self):
         t = self.draft()
         self.engine.action(dict(op="feedback", id=t["id"], text="Use the short version"))

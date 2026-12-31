@@ -81,6 +81,7 @@ Each scenario is one JSON file in `evals/scenarios/`. The file contains the sour
 | `urgent-outage` | Give an outage a high or urgent priority. |
 | `review-returns-work` | Send work back when the review agent finds an error. Mock agent only. |
 | `agent-failure-retry` | Try again after the agent process fails. Mock agent only. |
+| `check-goes-back` | Return a question to the agent when it asks the user to do a check. Mock agent only. |
 | `uncertain-delivery` | Not send again when the result of a delivery is unknown. Mock agent only. |
 
 A scenario that is only for the mock agent needs a preset failure. A real agent run does not include it, and the report shows it as skipped.

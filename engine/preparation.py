@@ -264,6 +264,24 @@ class Preparation:
             return dict(outcome="done", text=t["result"], kind="bug")
         return None
 
+    # Questions about state the app records or can look up. See "State the app can look up" in task-execution.md.
+    STATE_QUESTION = re.compile(
+        r"\b(?:which|what)\s+(?:pr|pull request|branch|instance|machine|commit)\b"
+        r"|\b(?:is|was|has|have)\s+(?:it|they|this|that|the\s+(?:pr|pull request|branch|fix))\s+(?:been\s+)?merged\b"
+        r"|\bonly\s+on\s+\S+\?"
+        r"|\b(?:pr|pull request)\s+(?:is\s+)?(?:open|linked|merged)\b.*\?", re.I)
+
+    # Questions that hand the user a check. See "Checks this machine cannot run" in task-execution.md.
+    CHECK_REQUEST = re.compile(
+        r"\b(?:in (?:a|the|your) browser|browser check|by hand|manually (?:check|test|verify|try|confirm)"
+        r"|click(?:ing)? through|check and report|(?:run|try) (?:it|this|that|the (?:build|tests?)) yourself"
+        r"|(?:did|does|has|have) (?:it|the (?:app )?(?:build|tests?|check)) (?:work|pass(?:ed)?|succeed(?:ed)?))\b",
+        re.I)
+
+    # Questions the agent must settle itself: the context field that returns one, its pattern and the note.
+    SEND_BACKS = (("state_question", STATE_QUESTION, guidance.STATE_QUESTION),
+                  ("check_request", CHECK_REQUEST, guidance.CHECK_REQUEST))
+
     def ask_task_agent(self, run, context):
         t = run.t
         asked = context
@@ -276,14 +294,16 @@ class Preparation:
                 out = self.infer("task", asked, t["project"], t["id"])
                 if out["outcome"] == "question":
                     self.save_partial_files(run, out)
-        if out["outcome"] == "question" and self.STATE_QUESTION.search(out["text"]):
-            # The user does not track pull requests, branches or instances for the app. Answer from
-            # the evidence instead. See "State the app can look up" in task-execution.md.
-            self.db.log("State question sent back to the agent", out["text"], t["project"], t["id"])
-            self.save_partial_files(run, out)
-            out = self.infer("task", dict(asked, state_question=dict(
-                asked=out["text"][:1000],
-                note=guidance.STATE_QUESTION)), t["project"], t["id"])
+        for field, pattern, note in self.SEND_BACKS:
+            # The user does not track pull requests, branches or instances for the app, and does not run its
+            # checks. Each kind of question goes back once. See "State the app can look up" and "Checks this
+            # machine cannot run" in task-execution.md. An answer that needs another machine moves there instead.
+            if (out["outcome"] == "question" and pattern.search(out["text"])
+                    and not self.needed_platform(t, out)):
+                self.db.log("Question sent back to the agent", out["text"], t["project"], t["id"])
+                self.save_partial_files(run, out)
+                asked = dict(asked, **{field: dict(asked=out["text"][:1000], note=note)})
+                out = self.infer("task", asked, t["project"], t["id"])
         return out
 
     def save_partial_files(self, run, out):
@@ -354,11 +374,16 @@ class Preparation:
             update["verification"] = run.out["verification"]
         return update
 
+    def needed_platform(self, t, out):
+        """The other kind of machine an answer asks for, or "" when it asks for none or none was reachable before."""
+        need = self.PLATFORMS.get(out.get("needs_platform", ""), "")
+        return "" if need == self.instances.me()["platform"] or t.get("verification_unavailable") else need
+
     def other_platform(self, run):
         """The update that moves the task to the kind of machine a check needs, or None to continue here."""
         t, out, update = run.t, run.out, run.update
-        need = self.PLATFORMS.get(out.get("needs_platform", ""))
-        if not need or need == self.instances.me()["platform"] or t.get("verification_unavailable"):
+        need = self.needed_platform(t, out)
+        if not need:
             return None
         # A check needs another kind of machine. Move there rather than ask the user to run it.
         # See "Checks this machine cannot run" in task-execution.md.

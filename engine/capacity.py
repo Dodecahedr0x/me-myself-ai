@@ -1,7 +1,6 @@
 """Which instance does the work: ownership, slots, balancing and takeover."""
 
 import os
-import re
 import shutil
 import subprocess
 import time
@@ -117,13 +116,6 @@ class Capacity:
         if t.get("repository_origin"):
             return t["repository_origin"]
         return self.origin_of(t["repository"]) if self.owns("task:" + t["id"]) else ""
-
-    # Questions about state the app records or can look up. See "State the app can look up" in task-execution.md.
-    STATE_QUESTION = re.compile(
-        r"\b(?:which|what)\s+(?:pr|pull request|branch|instance|machine|commit)\b"
-        r"|\b(?:is|was|has|have)\s+(?:it|they|this|that|the\s+(?:pr|pull request|branch|fix))\s+(?:been\s+)?merged\b"
-        r"|\bonly\s+on\s+\S+\?"
-        r"|\b(?:pr|pull request)\s+(?:is\s+)?(?:open|linked|merged)\b.*\?", re.I)
 
     # Agent names for the machine kinds a check can need, and how instances report them.
     PLATFORMS = {"macos": "darwin", "linux": "linux"}

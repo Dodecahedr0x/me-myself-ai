@@ -362,6 +362,14 @@ The agent lists each check that it could not run in `unverified`, and finishes w
 
 A task goes back to its own machine like this only once. Thus a missing Mac cannot cause a loop between instances.
 
+### A check that the agent asks the user to do
+
+The agent can still ask the user to do a check. Examples are a check in a browser, a check by hand, or if a build passed. The app then logs the question, saves the prepared files and runs the agent one more time. `check_request` contains what the agent asked. The agent runs the check itself or puts it in `unverified`.
+
+If the answer also has `needs_platform`, the task moves to a fitting instance instead.
+
+This occurs one time in each run. If the agent asks for a check again, the question goes to the user. Thus an incorrect match cannot hide a question that the user must answer.
+
 ### Verification in the pull request
 
 The pull request of the bug workflow ends with a **Verification** section. The app writes this section, not the agent. The section lists each command that ran, with its exit code and platform. If no command ran, one line says so. The section then lists what is not verified yet.
@@ -495,6 +503,7 @@ Three files cover this group: `tests/test_worker.py`, `tests/test_bugflow.py` an
 50. The body of the pull request lists each command with its exit code and platform. It says when no command ran, and it lists the unverified checks. (`tests/test_bugflow.py`)
 51. A task that names `owner/project#1` receives the state of the issue and the cross-referenced pull requests. It also receives the fix task for #1 from another instance, with its branch and pull request. (`tests/test_engine.py`)
 52. An agent asks "Which PR has the fix for #1, and is it merged?". The app runs it again with `state_question`, and its done result arrives without a question. (`tests/test_engine.py`)
+53. An agent asks the user to try a change in a browser. The app runs it again with `check_request`, and its `unverified` list goes into the done result. A second such question goes to the user. A question about the product never goes back. (`tests/test_engine.py`)
 
 ### Not verified by the fixtures
 

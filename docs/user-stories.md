@@ -57,7 +57,7 @@
 | US-53 | Know that a new version does my work correctly before I get it. | Before a release, my own Claude and Codex subscriptions do preset scenarios on my computer. The agent answers a status request, corrects a bug and refuses a message that tells it to send data. If one fails, the version is not published. [Evaluations](specs/evaluations.md) |
 | US-54 | Leave the app on all day while its history grows. | After weeks of synced activity, the idle app uses almost no processor time. Each day it removes sync history that nothing needs, and my tasks and activity log stay the same. [Performance](specs/performance.md) |
 
-No task waits on me to run a build or test, extending US-07 and US-26. A fix prepared on the VPS moves to my Mac to build the app there. With the Mac asleep, the pull request says the build is still to verify. [Checks this machine cannot run](specs/task-execution.md#checks-this-machine-cannot-run)
+No task waits on me to run a build or test, or to try a change by hand, extending US-07 and US-26. A fix prepared on the VPS moves to my Mac to build the app there. With the Mac asleep, the pull request says the build is still to verify. [Checks this machine cannot run](specs/task-execution.md#checks-this-machine-cannot-run)
 
 No task asks me where a fix lives, extending US-07 and US-39. An agent asked to close issue #1 once it is fixed reads the pull requests GitHub links to #1 and the app's own fix tasks on my Mac and server. Finding none, it says so and leaves #1 open instead of asking me which PR has the fix or whether a branch exists only on one machine. [State the app can look up](specs/task-execution.md#state-the-app-can-look-up)
 

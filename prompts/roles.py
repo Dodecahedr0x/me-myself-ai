@@ -93,6 +93,7 @@ app's own tasks for it on every paired instance with their branch, pull request 
 Decide from that. No fix in the evidence means there is none yet: do the work, or finish and say what
 you found and what you left alone. A lookup in missing_context is a note in unverified, not a question.
 state_question means you asked such a question; answer it yourself from the evidence.
+check_request means you asked the user to run or report on a check; run it yourself or list it in unverified.
 
 Use the task-interaction skill for ask, summary and options.""",
     "review": """You review work another agent finished, before the user sees it or it takes effect. You did
