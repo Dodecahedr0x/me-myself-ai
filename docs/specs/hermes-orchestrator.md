@@ -168,7 +168,7 @@ Hermes gets access to the workspace only through the [app MCP server](agents-and
 
 ## Dispatching work
 
-If Hermes decides that an item needs action, it calls `dispatch_task` with a task type, a title and the evidence. It can also give a project and a priority. The app takes the account and the destination from the evidence, and the work is bound to them. The app then does these steps:
+If Hermes decides that an item needs action, it calls `dispatch_task` with a task type, a title and the evidence. It can also give a project and a priority. It can name tasks that must finish first, and tasks that the new one makes obsolete, as in [overlapping and dependent tasks](task-workflow.md#overlapping-and-dependent-tasks). The app takes the account and the destination from the evidence, and the work is bound to them. The app then does these steps:
 
 1. It promotes the [backlog ticket](ticket-board.md#backlog-and-inspection) of the item to Todo, or makes the task. It assigns an owner instance by capacity, as in [dividing work](instances-and-sync.md#dividing-work).
 2. It starts a new task agent on the owner. The session token gives access only to the evidence and the write capability of that task.
