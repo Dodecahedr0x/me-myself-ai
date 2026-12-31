@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import prompts
 import worker
 
 
@@ -26,7 +27,7 @@ class LocalAgentTests(unittest.TestCase):
         for context in (
             patch.dict(os.environ, {"PATH": os.defpath, "HOME": str(self.root),
                                     "GITHUB_TOKEN": "fixture", "CUSTOM_SECRET": "fixture"}, clear=True),
-            patch("worker.DESKTOP_CLI_DIRS", ()),
+            patch("worker.cli.DESKTOP_CLI_DIRS", ()),
         ):
             context.start()
             self.addCleanup(context.stop)
@@ -35,6 +36,21 @@ class LocalAgentTests(unittest.TestCase):
         cli = self.bin / provider
         cli.write_text(f"#!{sys.executable}\n" + script)
         cli.chmod(0o700)
+
+    def test_prompt_roles_and_context(self):
+        self.assertEqual(set(worker._SCHEMAS), set(prompts.INSTRUCTIONS))
+        payload = {"event": {"body": "Café {thread}\nContext JSON:\n{}"}}
+        for role, instructions in prompts.INSTRUCTIONS.items():
+            with self.subTest(role=role):
+                message = worker.build_prompt(role, payload).decode()
+                rules, data = message.split("Context JSON:\n", 1)
+                self.assertEqual(json.loads(data), payload)
+                self.assertIn(instructions, rules)
+                self.assertEqual(prompts.INTERACTION in rules, role in {"task", "decision"})
+                self.assertNotIn(prompts.MCP_GUIDE, rules)
+        message = worker.build_prompt("task", payload, mcp={"token": "private-token"}).decode()
+        self.assertIn(prompts.MCP_GUIDE, message)
+        self.assertNotIn("private-token", message)
 
     def test_both_clis_receive_only_task_context_and_provider_credentials(self):
         script = """
@@ -134,7 +150,7 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
                 with self.subTest(provider=provider, script=script), self.assertRaises(worker.WorkerError):
                     worker.run_agent("discovery", {}, provider, self.workdir)
             self.cli_code(provider, "import time; time.sleep(10)")
-            with patch("worker.AGENT_TIMEOUT", 0.05), self.assertRaisesRegex(worker.WorkerError, "timed out"):
+            with patch("worker.cli.AGENT_TIMEOUT", 0.05), self.assertRaisesRegex(worker.WorkerError, "timed out"):
                 worker.run_agent("task", {}, provider, self.workdir)
 
     def test_error_envelopes_missing_fields_and_invalid_proposals(self):
@@ -176,6 +192,26 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
             worker.run_agent("style", {}, "codex", self.workdir)
         process.assert_not_called()
 
+    def test_a_failed_cli_keeps_the_end_of_its_output_without_credentials(self):
+        noise = "import os,sys; print('x'*9000); print('Usage limit reached');"
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "plain-looking-secret"}):
+            self.cli_code("claude", noise + "sys.stderr.write('key '+os.environ['ANTHROPIC_API_KEY']+' and ghp_abcdefghijkl'); "
+                                            "sys.exit(3)")
+            with self.assertRaises(worker.WorkerError) as caught:
+                worker.run_agent("style", {}, "claude", self.workdir)
+        self.assertNotIn("Usage limit", str(caught.exception))
+        self.assertIn("Usage limit reached", caught.exception.output)
+        self.assertIn("key [removed] and [removed]", caught.exception.output)
+        self.assertLess(len(caught.exception.output), 4200)
+        self.cli_code("claude", "print('not json')")
+        with self.assertRaises(worker.WorkerError) as caught:
+            worker.run_agent("style", {}, "claude", self.workdir)
+        self.assertEqual(caught.exception.output, "not json")
+        self.cli_code("claude", "import time; print('thinking', flush=True); time.sleep(30)")
+        with self.assertRaises(worker.AgentTimeout) as caught:
+            worker.run_agent("style", {}, "claude", self.workdir, timeout=2)
+        self.assertEqual(caught.exception.output, "thinking")
+
     def test_limits_and_independent_steps(self):
         base = {"outcome": "question", "text": "When is it due?", "kind": "decision", "commitments": []}
         step = {"title": "Review notes", "body": "Summarize supplied notes."}
@@ -201,6 +237,22 @@ assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
         self.assertEqual(result["question"], "Which release?")
         self.assertIn("two upcoming milestones", result["context"])
         self.assertEqual(result["choices"], [pick])
+
+    def test_decision_awaits_evidence_only_when_it_says_so(self):
+        for given, expected in ((True, True), (False, False), ("yes", False), (None, False)):
+            payload = dict(question="Who reviews?", context="", choices=[])
+            if given is not None:
+                payload["awaits_evidence"] = given
+            self.assertIs(worker._validate("decision", payload)["awaits_evidence"], expected)
+
+
+class ReadFilesTests(unittest.TestCase):
+    def test_read_files_must_be_a_short_list_of_paths(self):
+        base = dict(outcome="question", text="Need a file", kind="coding", commitments=[])
+        self.assertEqual(worker._validate("task", dict(base, read_files=["src/lib.rs"]))["read_files"], ["src/lib.rs"])
+        for bad in ("src/lib.rs", [1], ["x"] * (worker.MAX_FILES + 1)):
+            with self.assertRaises(worker.WorkerError):
+                worker._validate("task", dict(base, read_files=bad))
 
 
 class WorktreeTests(unittest.TestCase):
@@ -529,7 +581,7 @@ class TaskStartPointTests(unittest.TestCase):
         self.assertEqual(self.head(tree), self.pr_head)
 
     def test_offline_falls_back_to_the_folders_copy_of_the_default_branch(self):
-        with patch.object(worker, "checkout_remote", return_value=str(Path(self.tmp.name) / "missing.git")):
+        with patch.object(worker.worktrees, "checkout_remote", return_value=str(Path(self.tmp.name) / "missing.git")):
             tree = worker.prepare_worktree(self.checkout, self.storage, "c", base="remote", pull=7)
         self.assertEqual(self.head(tree), self.stale_main)
 
@@ -632,7 +684,7 @@ class BaseRefreshTests(unittest.TestCase):
 
     def test_a_merge_failure_raises_before_the_clone_moves(self):
         self.advance("one\ntwo\nthree\nfour\nfive!\n")
-        with patch.object(worker, "_merge_text", side_effect=worker.WorkerError("merge failed")), \
+        with patch.object(worker.refresh, "_merge_text", side_effect=worker.WorkerError("merge failed")), \
                 self.assertRaises(worker.WorkerError):
             worker.refresh_worktree(self.tree, self.checkout, self.changes, base=self.old)
         self.assertEqual(self.head(self.tree), self.old)

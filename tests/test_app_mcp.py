@@ -27,6 +27,8 @@ class Fixture(unittest.TestCase):
         self.now = 1_800_000_000
         self.engine = Engine(self.directory.name, lambda: self.now)
         self.addCleanup(self.engine.close)
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.db = self.engine.db
         self.engine.add_project("A", "")
         self.mail = dict(id="mail", kind="email", label="work mail", config={}, status="Connected")
@@ -44,7 +46,7 @@ class Fixture(unittest.TestCase):
     def event(self, conn, key, title, body, destination, context=None):
         raw = dict(key=key, timestamp=self.now, title=title, body=body, destination=destination,
                    account="me@example.com", authored=False, owned=False, context=context or {})
-        with patch("engine.worker.run_agent", return_value={"relevant": False}):
+        with patch("worker.run_agent", return_value={"relevant": False}):
             self.engine.ingest(conn, raw)
         e = self.db.get("events", digest(conn["id"], key))
         e["project"] = "A"
@@ -129,7 +131,34 @@ class OrchestratorTests(Fixture):
         out, error = self.call(self.orchestrator(), "dispatch_task", type="wire_money", title="x",
                                evidence=self.email)
         self.assertTrue(error)
-        self.assertEqual(self.db.rows("tasks"), [])
+        self.assertEqual({t["status"] for t in self.db.rows("tasks")}, {"backlog"})
+
+    def test_an_item_the_app_posted_is_marked_and_never_becomes_a_task(self):
+        # The app's own delivered reply comes back as activity. It is not new work from the user, even when it
+        # reads like a request (a drafted PR description, for example). See hermes-orchestrator.md.
+        sender = self.engine.new_task("Answer the release question", "A", "", id="sender")
+        sender["receipts"] = [dict(connection="chat", operation="reply", receipt="Slack C1 / 2.0", text="Draft PR")]
+        self.db.put("tasks", sender)
+        raw = dict(key="C1/2.0", timestamp=self.now, title="Draft PR", body="PR title: open this PR",
+                   destination="C1/1.0", account="me@example.com", authored=True, owned=False,
+                   context={"channel": "C1", "author": "U1"})
+        with patch("worker.run_agent", return_value={"relevant": False}):
+            self.engine.ingest(self.slack, raw)
+        posted = digest("chat", "C1/2.0")
+        item, _ = self.call(self.orchestrator(), "read_item", id=posted)
+        self.assertTrue(item["sent_by_app"])
+        own, _ = self.call(self.orchestrator(), "read_item", id=self.email)
+        self.assertFalse(own["sent_by_app"])
+        out, error = self.call(self.orchestrator(), "dispatch_task", type="follow_up", title="Open the PR",
+                               evidence=posted)
+        self.assertTrue(error, out)
+        self.assertIsNone(self.db.get("tasks", posted))
+        # A request forwarded by another instance before it knew is dropped on the owner too.
+        self.db.put("dispatch_requests", dict(id=posted, connection="chat", type="follow_up", title="Open the PR",
+                                              body="", project="A", role=app_mcp.ORCHESTRATOR, done=False))
+        self.tools.fulfil(posted)
+        self.assertIsNone(self.db.get("tasks", posted))
+        self.assertTrue(self.db.get("dispatch_requests", posted)["done"])
 
     def test_orchestrator_cannot_ask_the_user_to_decide(self):
         names = {t["name"] for t in app_mcp.handle(self.tools, self.orchestrator(),
@@ -322,7 +351,7 @@ class EngineWiringTests(Fixture):
                                  (app_mcp.TASK, task, {"send_email", "create_issue"}))
             return {"outcome": "done", "text": "ok", "kind": "summary", "commitments": []}
 
-        with patch("engine.worker.run_agent", side_effect=agent):
+        with patch("worker.run_agent", side_effect=agent):
             self.engine.infer("task", {}, "A", task)
             self.engine.mcp_url = "http://127.0.0.1:1/mcp"
             self.engine.infer("task", {}, "A", task)

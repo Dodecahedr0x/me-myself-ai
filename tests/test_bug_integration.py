@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from engine import Engine, digest
 import selfcheck
+import worker
 
 
 class BugIntegrationTests(unittest.TestCase):
@@ -57,6 +58,8 @@ class BugIntegrationTests(unittest.TestCase):
         self.state_dir = root / "state"
         self.engine = Engine(self.state_dir, lambda: self.now)
         self.addCleanup(lambda: self.engine.close())
+        # These cover the steps around agent review, which tests/test_board.py covers.
+        self.engine.action(dict(op="settings", agent_review=False))
         self.engine.add_project("Reporting", str(self.repo))
         self.slack = dict(
             id="slack-id",
@@ -81,7 +84,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.issue = {"state": "open", "assignees": []}
         self.writes = []
         for name, kwargs in [
-            ("engine.worker.run_agent", {"side_effect": self.model}),
+            ("worker.run_agent", {"side_effect": self.model}),
             ("connectors._http", {"side_effect": self.transport}),
             ("connectors._secret", {"return_value": "test-only"}),
             ("connectors.build_opener", {"side_effect": AssertionError("Unexpected network")}),
@@ -306,7 +309,7 @@ class BugIntegrationTests(unittest.TestCase):
     def test_repeated_failed_checks_link_one_finding(self):
         failure = {"test": "test_http.DesktopHTTPTests.test_valid_mutation_is_handled_once",
                    "diagnostic": "unexpected response"}
-        with patch.object(selfcheck, "run", return_value={"count": 2, "failures": [failure]}):
+        with patch.object(selfcheck, "run", return_value={"count": 2, "passed": 1, "failures": [failure], "skipped": []}):
             for _ in range(2):
                 self.engine.action({"op": "self_check"})
                 self.engine.action({"op": "self_check"})
@@ -351,7 +354,7 @@ class BugIntegrationTests(unittest.TestCase):
         )
         self.engine.ingest(self.github, raw)
         key = digest(self.github["id"], raw["key"])
-        with patch("engine.worker.run_agent", return_value={"relevant": True, "project": "Personal"}):
+        with patch("worker.run_agent", return_value={"relevant": True, "project": "Personal"}):
             self.engine.discover(key)
         task = self.engine.db.get("tasks", key)
         self.assertEqual(task["project"], "Reporting")
@@ -379,7 +382,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.key = task["id"]
         coded = dict(outcome="done", kind="coding", text="Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
-        with patch("engine.worker.run_agent", return_value=coded):
+        with patch("worker.run_agent", return_value=coded):
             branch = self.prepare("publish branch")
         self.assertEqual(self.row()["kind"], "bug")
         self.approve(branch)
@@ -389,6 +392,39 @@ class BugIntegrationTests(unittest.TestCase):
         # The user wrote the issue, so the verified PR finishes it without a notice to themselves.
         self.assertEqual(done["status"], "done", done["result"])
         self.assertIn(self.pr_url, done["result"])
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
+
+    def test_issue_edits_drafted_as_a_reply_still_become_a_fix_branch(self):
+        # An agent that writes up its finished edits as a draft (say, a PR description) must not post that
+        # write-up as an issue comment and leave the edits unpublished. See task-execution.md.
+        task = self.own_issue()
+        self.key = task["id"]
+        coded = dict(outcome="draft", kind="coding", text="**PR title:** Sum the values.",
+                     files=[dict(path="report.py", content=self.fixed)])
+        with patch("worker.run_agent", return_value=coded):
+            branch = self.prepare("publish branch")
+        self.assertEqual(self.row()["kind"], "bug")
+        self.approve(branch)
+        self.approve(self.prepare("create pull request"))
+        self.engine.process(self.key)
+        self.assertEqual(self.row()["status"], "done", self.row()["result"])
+        self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
+
+    def test_issue_edits_still_become_a_fix_branch_after_the_task_was_relabeled(self):
+        # An earlier pass labeled the task with the agent's own kind ("pull_request"). Saved edits on an open
+        # issue still ship as a fix branch: the label must not send the write-up to the issue as a comment again.
+        task = self.own_issue()
+        self.key = task["id"]
+        self.engine.db.put("tasks", {**self.row(), "kind": "pull_request"})
+        coded = dict(outcome="draft", kind="pull_request", text="**PR title:** Sum the values.",
+                     files=[dict(path="report.py", content=self.fixed)])
+        with patch("worker.run_agent", return_value=coded):
+            branch = self.prepare("publish branch")
+        self.assertEqual(self.row()["kind"], "bug")
+        self.approve(branch)
+        self.approve(self.prepare("create pull request"))
+        self.engine.process(self.key)
+        self.assertEqual(self.row()["status"], "done", self.row()["result"])
         self.assertEqual([p.rsplit("/", 1)[-1] for p, _ in self.writes], ["trees", "commits", "refs", "pulls"])
 
     def advance(self, files):
@@ -413,7 +449,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.key = task["id"]
         coded = dict(outcome="done", kind="coding", text="Sum the values.",
                      files=[dict(path="report.py", content=self.fixed)])
-        with patch("engine.worker.run_agent", return_value=coded):
+        with patch("worker.run_agent", return_value=coded):
             stale = self.prepare("publish branch")
         old = self.base
         self.assertEqual(stale["payload"]["sha"], old)
@@ -427,7 +463,7 @@ class BugIntegrationTests(unittest.TestCase):
         return stale, old
 
     def finish_replacement(self, stale, old, agent):
-        with patch("engine.worker.run_agent", side_effect=agent):
+        with patch("worker.run_agent", side_effect=agent):
             fresh = self.prepare("publish branch")
         self.assertEqual(fresh["payload"]["sha"], self.base)
         self.assertNotEqual(fresh["payload"]["sha"], old)
@@ -502,7 +538,7 @@ class BugIntegrationTests(unittest.TestCase):
         stale, old = self.stale_fix_after_main_moves(
             {"report.py": "def total(values):\n    return values[0] if values else 0\n"})
         omit = dict(outcome="done", kind="bug", text="Done.")
-        with patch("engine.worker.run_agent", return_value=omit):
+        with patch("worker.run_agent", return_value=omit):
             self.engine.process(self.key)
         blocked = self.row()
         self.assertEqual(blocked["status"], "failed")
@@ -516,7 +552,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.advance({"NOTES.md": "Release notes\n"})
         self.compare_files = ["NOTES.md"]
         self.engine.action(dict(op="retry", id=self.key))
-        with patch("engine.worker.run_agent", return_value=omit):
+        with patch("worker.run_agent", return_value=omit):
             self.engine.process(self.key)
         again = self.row()
         self.assertEqual((again["status"], again["base_moved"]["conflicts"]), ("failed", ["report.py"]))
@@ -536,7 +572,7 @@ class BugIntegrationTests(unittest.TestCase):
 
     def test_restart_reopens_issue_work_closed_without_a_branch(self):
         task = self.own_issue()
-        with patch("engine.worker.run_agent", return_value=dict(outcome="question", text="Which output?")):
+        with patch("worker.run_agent", return_value=dict(outcome="question", text="Which output?")):
             self.engine.process(task["id"])
         stale = self.engine.db.get("tasks", task["id"])
         old = Path(stale["worktree"])
@@ -560,7 +596,7 @@ class BugIntegrationTests(unittest.TestCase):
         self.engine.ingest(self.github, raw)
         event = digest(self.github["id"], raw["key"])
         task = self.engine.new_task("Verify and merge PR #26", "Reporting", event=event, kind="pull_request")
-        with patch("engine.worker.run_agent", side_effect=[
+        with patch("worker.run_agent", side_effect=[
             dict(outcome="question", text="Merge now?"), dict(question="Merge now?"),
         ]) as agent:
             self.engine.process(task["id"])
@@ -580,7 +616,7 @@ class BugIntegrationTests(unittest.TestCase):
         event = digest(self.github["id"], raw["key"])
         for kind in ("issue", "coding"):
             task = self.engine.new_task("Inspect report", "Reporting", event=event, kind=kind)
-            with patch("engine.worker.run_agent", side_effect=[
+            with patch("worker.run_agent", side_effect=[
                 dict(outcome="question", text="Which output do you want?"),
                 dict(question="Which output do you want?"),
             ]) as agent:
@@ -601,7 +637,7 @@ class BugIntegrationTests(unittest.TestCase):
         with patch("worker.run_agent", side_effect=[
             dict(outcome="question", text="What output?", independent_steps=[
                 dict(title="Inspect report.py", body="Explain the current calculation.")]),
-            dict(question="What output?"),
+            dict(question="What output?", awaits_evidence=True),
         ]):
             self.engine.process(parent["id"])
         child = digest(parent["id"], "Inspect report.py")
@@ -624,6 +660,29 @@ class BugIntegrationTests(unittest.TestCase):
             self.assertEqual(agent.call_args_list[0].args[1]["children"][0]["result"], "Uses the first value.")
             self.engine.tick()
             self.assertNotIn("task:" + parent["id"], self.engine.jobs)
+
+    def test_question_for_the_user_is_not_rerun_when_a_step_finishes(self):
+        """task-execution.md: only a question related results could settle is prepared again for them."""
+        parent = self.engine.new_task("Fix the report", "Reporting", "Check negative totals.", kind="coding")
+        with patch("worker.run_agent", side_effect=[
+            dict(outcome="question", text="Who should review the fix?", independent_steps=[
+                dict(title="Inspect report.py", body="Explain the current calculation.")]),
+            dict(question="Who should review the fix?", awaits_evidence=False),
+        ]):
+            self.engine.process(parent["id"])
+        child = digest(parent["id"], "Inspect report.py")
+        with patch("worker.run_agent", return_value=dict(outcome="done", text="Uses the first value.")):
+            self.engine.process(child)
+        self.engine.suggestions.next_scan = self.now + 3600
+        for conn in self.engine.db.rows("connections"):
+            self.engine.db.put("connections", dict(conn, next=self.now + 3600))
+        with patch("worker.run_agent", side_effect=AssertionError("No agent should run")) as agent:
+            self.engine.tick()
+            for job in list(self.engine.jobs.values()):
+                job.result(timeout=5)
+            agent.assert_not_called()
+        waiting = self.engine.db.get("tasks", parent["id"])
+        self.assertEqual((waiting["status"], waiting["question"]), ("question", "Who should review the fix?"))
 
     def test_legacy_git_permission_failure_retries_only_once(self):
         error = f"Git cannot access {self.repo}. Check MeMyselfAI's folder permissions, then retry."
@@ -802,7 +861,7 @@ class BugIntegrationTests(unittest.TestCase):
         (tree / "z_target.py").write_text("target")
         (tree / "z_other.py").write_text("other")
         with patch("worker.run_agent", side_effect=[
-            dict(outcome="question", text="Please provide z_other.py"),
+            dict(outcome="question", text="Please provide z_other.py", read_files=["./z_other.py"]),
             dict(outcome="done", text="Both files inspected."),
         ]) as agent:
             self.engine.process(task["id"])
@@ -813,6 +872,23 @@ class BugIntegrationTests(unittest.TestCase):
         self.assertEqual(second["files"]["z_other.py"], "other")
         self.assertLessEqual(len(second["files"]), 24)
         self.assertEqual(self.engine.db.get("tasks", task["id"])["status"], "done")
+
+    def test_file_named_in_a_question_for_the_user_is_not_a_file_request(self):
+        """task-execution.md: only read_files asks for another selection; a file named in text does not."""
+        task = self.engine.new_task("Inspect z_target.py", "Reporting", kind="coding")
+        from worker import prepare_worktree
+        tree = prepare_worktree(self.repo, self.state_dir / "worktrees", task["id"])
+        for n in range(25):
+            (tree / f"a{n:02}.py").write_text("fixture")
+        (tree / "z_other.py").write_text("other")
+        question = "Should `z_other.py` keep its old behaviour once the fix lands?"
+        with patch("worker.run_agent", side_effect=[
+            dict(outcome="question", text=question),
+            dict(question=question, context="", choices=[]),
+        ]) as agent:
+            self.engine.process(task["id"])
+        self.assertEqual([c.args[0] for c in agent.call_args_list], ["task", "decision"])
+        self.assertEqual(self.engine.db.get("tasks", task["id"])["status"], "question")
 
     def unregistered_source(self):
         self.engine.add_project("Reporting", [])
@@ -864,6 +940,63 @@ class BugIntegrationTests(unittest.TestCase):
                          ("queued", "fixture/report", str(self.repo)))
         self.assertEqual(self.engine.db.get("events", event)["project"], queued["project"])
 
+    def repository_not_on_this_machine(self, clone_error=None):
+        """The issue's repository exists only on GitHub: no registered or discoverable copy here."""
+        event = self.unregistered_source()
+        self.repo = self.repo.rename(self.repo.parents[3] / "elsewhere")
+        clones = []
+
+        def clone(remote, target, token=None):
+            clones.append(remote)
+            if clone_error:
+                raise worker.WorkerError(clone_error)
+            subprocess.run(["git", "clone", "-q", str(self.repo), str(target)], check=True)
+            subprocess.run(["git", "-C", str(target), "remote", "set-url", "origin", remote], check=True)
+            return Path(target).resolve()
+
+        mock = patch("worker.clone_checkout", side_effect=clone)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return event, clones
+
+    def waiting_for_checkout(self, event, title="Inspect calculation"):
+        return self.engine.new_task(title, "Global", kind="coding", event=event, status="question",
+                                    repository_question=True, question="Where is this task’s local checkout?")
+
+    def test_missing_repository_is_cloned_instead_of_asked(self):
+        """task-execution.md: a GitHub task with no local copy of its repository uses a clone."""
+        event, clones = self.repository_not_on_this_machine()
+        first = self.waiting_for_checkout(event)
+        second = self.waiting_for_checkout(event, "Inspect totals")
+        self.engine.resume_repository_questions()
+        self.assertEqual(clones, ["https://github.com/fixture/report"])
+        cloned = str(self.state_dir.resolve() / "checkouts" / "github.com_fixture_report")
+        for task in (first, second):
+            resumed = self.engine.db.get("tasks", task["id"])
+            self.assertEqual((resumed["status"], resumed["repository"], resumed["question"]),
+                             ("queued", cloned, ""))
+        self.assertTrue((Path(cloned) / "report.py").is_file())
+        later = self.waiting_for_checkout(event, "Inspect averages")
+        self.engine.resume_repository_questions()
+        self.assertEqual(self.engine.db.get("tasks", later["id"])["repository"], cloned)
+        self.assertEqual(len(clones), 1)  # Later tasks reuse the clone.
+
+    def test_failed_clone_keeps_the_question_and_waits_an_hour(self):
+        event, clones = self.repository_not_on_this_machine("could not read Username for 'https://github.com'")
+        task = self.waiting_for_checkout(event)
+        for _ in range(3):
+            self.engine.resume_repository_questions()
+        waiting = self.engine.db.get("tasks", task["id"])
+        self.assertEqual((waiting["status"], waiting["question"]),
+                         ("question", "Where is this task’s local checkout?"))
+        self.assertEqual(len(clones), 1)
+        logged = [a for a in self.engine.db.history() if a["kind"] == "Repository not cloned"]
+        self.assertEqual(len(logged), 1)
+        self.assertIn("could not read Username", logged[0]["detail"])
+        self.now += 3601
+        self.engine.resume_repository_questions()
+        self.assertEqual(len(clones), 2)
+
     def test_missing_checkout_can_be_selected_in_task(self):
         event = self.unregistered_source()
         self.repo = self.repo.rename(self.repo.parent / "custom-folder")
@@ -881,7 +1014,7 @@ class BugIntegrationTests(unittest.TestCase):
     def test_registered_checkout_resumes_repository_selection_questions(self):
         self.engine.add_project("Reporting", [])
         task = self.engine.new_task("Fix report", "Reporting", kind="coding")
-        with patch("engine.worker.run_agent", return_value=dict(question="Which checkout?")):
+        with patch("worker.run_agent", return_value=dict(question="Which checkout?")):
             self.engine.process(task["id"])
         waiting = self.engine.db.get("tasks", task["id"])
         self.assertTrue(waiting["repository_question"])
@@ -908,7 +1041,7 @@ class BugIntegrationTests(unittest.TestCase):
         task = self.engine.new_task("Update the report", "Reporting", status="question",
                                     question="Can you link a checkout?")
         self.engine.action(dict(op="retry", id=task["id"]))
-        with patch("engine.worker.run_agent", side_effect=[
+        with patch("worker.run_agent", side_effect=[
             dict(outcome="question", kind="code", text="Prepare the worktree."),
             dict(outcome="done", text="Read the calculation."),
         ]) as agent:
@@ -953,7 +1086,7 @@ class BugIntegrationTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(other)], check=True)
         self.engine.add_project("Reporting", [str(other), str(self.repo)])
         task = self.engine.new_task("Fix the calculation", "Global", kind="coding")
-        with patch("engine.worker.run_agent", return_value={"question": "Which checkout should I use?"}):
+        with patch("worker.run_agent", return_value={"question": "Which checkout should I use?"}):
             self.engine.process(task["id"])
         pending = self.engine.db.get("tasks", task["id"])
         self.assertTrue(pending["repository_question"])
@@ -962,7 +1095,7 @@ class BugIntegrationTests(unittest.TestCase):
             self.engine.action(dict(op="answer", id=task["id"], text="/unregistered"))
         self.engine.action(dict(op="answer", id=task["id"], text=str(self.repo)))
         with patch(
-            "engine.worker.run_agent",
+            "worker.run_agent",
             return_value=dict(outcome="done", kind="coding", text="Reviewed the code."),
         ):
             self.engine.process(task["id"])

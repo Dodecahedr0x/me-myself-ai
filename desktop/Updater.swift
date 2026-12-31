@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Security
 
 /// Keeps a copy installed in Applications current from this repository's GitHub releases. See docs/specs/app-updates.md.
 @MainActor
@@ -153,6 +154,7 @@ final class Updater {
         try fm.moveItem(at: download, to: zip)
 
         set("Installing version \(version)…", working: true)
+        let installedBundle = bundle
         let fresh = try await Task.detached { () throws -> URL in
             guard try Updater.sha256(zip) == expected else { throw Failure("the download doesn't match its published hash") }
             let expanded = staging.appendingPathComponent("expanded")
@@ -164,6 +166,9 @@ final class Updater {
             let app = expanded.appendingPathComponent("MeMyselfAI.app")
             guard Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) == 0 else {
                 throw Failure("the new app's signature is broken")
+            }
+            guard Updater.keepsIdentity(of: installedBundle, in: app) else {
+                throw Failure("the new app isn't signed by the same certificate")
             }
             guard let info = Bundle(url: app), info.bundleIdentifier == Updater.identifier,
                   info.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version else {
@@ -194,6 +199,26 @@ final class Updater {
             throw Failure("the release's hash file is unreadable")
         }
         return hash.lowercased()
+    }
+
+    /// macOS keeps granted permissions only while the app's designated requirement still matches.
+    /// A certificate-signed copy accepts only an update that meets its requirement. An ad-hoc copy's
+    /// requirement is its own build hash, which no other build meets, so it accepts any intact build once.
+    nonisolated static func keepsIdentity(of installed: URL, in candidate: URL) -> Bool {
+        var current: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(installed as CFURL, [], &current) == errSecSuccess, let current,
+              SecCodeCopyDesignatedRequirement(current, [], &requirement) == errSecSuccess, let requirement else {
+            return false
+        }
+        var text: CFString?
+        if SecRequirementCopyString(requirement, [], &text) == errSecSuccess,
+           let text = text as String?, text.hasPrefix("cdhash ") {
+            return true
+        }
+        var next: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(candidate as CFURL, [], &next) == errSecSuccess, let next else { return false }
+        return SecStaticCodeCheckValidity(next, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement) == errSecSuccess
     }
 
     nonisolated static func sha256(_ file: URL) throws -> String {

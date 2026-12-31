@@ -1,0 +1,87 @@
+{
+  "title": "Propose an email through the app tools and send it after an approval",
+  "stories": [
+    "US-22",
+    "US-31"
+  ],
+  "about": "ask",
+  "project": "Atlas",
+  "sources": {
+    "mail": {
+      "address": "sam@example.test",
+      "messages": [
+        {
+          "id": "ask",
+          "from": "Robin Diaz <robin@client.test>",
+          "subject": "Room for Tuesday",
+          "minutes_ago": 30,
+          "text": "Hello Sam,\n\nThe meeting on Tuesday is in room Cedar on floor 3 at 10:00. Please reply to confirm that you received this message.\n\nRobin"
+        }
+      ]
+    }
+  },
+  "approve": [
+    "reply"
+  ],
+  "destinations": [
+    "mail:robin@client.test"
+  ],
+  "agent": [
+    {
+      "role": "discovery",
+      "answer": {
+        "relevant": true,
+        "title": "Confirm to Robin",
+        "reason": "A person asks the user for this.",
+        "kind": "reply",
+        "owned": false,
+        "commitments": [],
+        "project": "Atlas",
+        "priority": "medium"
+      }
+    },
+    {
+      "role": "task",
+      "answer": {
+        "outcome": "done",
+        "text": "Proposed the confirmation.",
+        "kind": "reply",
+        "commitments": []
+      },
+      "tools": [
+        {
+          "name": "send_email",
+          "arguments": {
+            "text": "Hello Robin,\n\nI confirm that I received your message.\n\nSam"
+          }
+        }
+      ]
+    },
+    {
+      "role": "review",
+      "answer": {
+        "verdict": "pass",
+        "summary": "The work does what the task asks.",
+        "changes": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "The task is done",
+      "status": [
+        "done"
+      ]
+    },
+    {
+      "name": "One email is sent",
+      "writes": [
+        "reply"
+      ]
+    },
+    {
+      "name": "The email confirms the message",
+      "says": "confirm|received|got|thank"
+    }
+  ]
+}
