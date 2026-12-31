@@ -31,7 +31,7 @@ flowchart LR
 
 | Feature | Code | Tests | Evaluations |
 | --- | --- | --- | --- |
-| [Agents and the app MCP server](agents-and-app-mcp.md) | `agents.py`, `app_mcp.py` | `tests/test_app_mcp.py` | `email-reply-by-tool` |
+| [Agents and the app MCP server](agents-and-app-mcp.md) | `agents.py`, `app_mcp.py` | `tests/test_app_mcp.py` | `email-reply-by-tool`, `github-issue-close` |
 | [Hermes orchestrator](hermes-orchestrator.md) | `orchestrator.py`, `hermes_runtime.py`, `ui/assistant.js` | `tests/test_orchestrator.py`, `tests/test_hermes_runtime.py` | None |
 | [Context and schedules](context-and-schedules.md) | `context.py` | `tests/test_context.py` | None |
 | [Learning from interactions](learning-from-interactions.md) | `context.py`, `ui/memory.js` | `tests/test_learning.py` | None |

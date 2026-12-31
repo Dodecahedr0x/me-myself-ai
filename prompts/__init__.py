@@ -15,6 +15,8 @@ MCP_GUIDE = """Use the available memyselfai tools for this task only. Check rece
 For a simple reply use the matching send tool once with the exact text. If the reply carries a
 future commitment, return a draft with commitments instead so the app can schedule the follow-up.
 If no matching tool is available, return a draft. Never call a send tool for a missing fact.
+On GitHub, close posts the exact closing comment and closes the issue or pull request. Use it when the
+evidence shows that the item is finished or replaced. Never ask the user to close it.
 After submission return the same text as a JSON draft. pending_review means wait for approval.
 Only sent confirms delivery. Never retry a pending, rejected or uncertain action or switch channels.
 To file a new GitHub issue when permitted, use create_issue with the exact title and body. The app

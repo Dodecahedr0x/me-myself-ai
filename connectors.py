@@ -1015,3 +1015,25 @@ def send(conn, event, text):
         result, _ = _gh(f"/repos/{repo}/issues/{number}/comments", secret, body={"body": text})
         return result["html_url"]
     return _mail_send(config, secret, event, text)
+
+
+def close(conn, event, text):
+    """Post the closing comment on a GitHub issue or pull request, then close it. The receipt is the comment."""
+    if conn["kind"] != "github":
+        raise Rejected("Only a GitHub issue or pull request can be closed.")
+    try:
+        repo, number = _github_reply_target(validate("github", conn["config"]), event)
+        item = github_request(conn, "GET", f"issues/{number}")
+    except Rejected:
+        raise
+    except Exception:
+        raise Rejected("Could not verify the issue or pull request before closing it.") from None
+    if item["state"] != "open":
+        raise Rejected(f"{repo}#{number} is already closed.")
+    receipt = send(conn, event, text)
+    try:
+        github_request(conn, "PATCH", f"issues/{number}", {"state": "closed"})
+    except Exception as exc:
+        # The comment is posted, so this is never a rejection, which would permit a second one.
+        raise RuntimeError(f"Posted {receipt}, but closing {repo}#{number} failed: {exc}") from exc
+    return receipt

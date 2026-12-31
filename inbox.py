@@ -35,6 +35,7 @@ def first_sentence(text):
 
 REPLY_ASK = "Approve this reply to {}?"
 OPERATION_ASKS = {
+    "close": "Close {} with this comment?",
     "create issue": "Open this issue in {}?",
     "open pull request": "Push this fix and open its pull request in {}?",
     "publish branch": "Publish the fix branch {}?",
@@ -69,7 +70,8 @@ def _approvable(t):
     return all(str(t.get(k) or "").strip() for k in ("draft", "account", "destination")) and t.get("version") is not None
 
 
-TRUST_VERBS = {"reply": "send replies", "create issue": "file issues", "publish branch": "publish branches",
+TRUST_VERBS = {"reply": "send replies", "close": "close issues and pull requests",
+               "create issue": "file issues", "publish branch": "publish branches",
                "open pull request": "push fixes and open their pull requests",
                "create pull request": "open pull requests", "submit PR review": "post reviews",
                "merge pull request": "merge pull requests", "calendar_event": "add calendar events"}

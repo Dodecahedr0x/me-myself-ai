@@ -31,13 +31,14 @@ TASK = "task"
 TASK_TYPES = {
     "email_reply": {"kind": "reply", "actions": ("send_email",)},
     "chat_reply": {"kind": "reply", "actions": ("send_message",)},
-    "github_comment": {"kind": "reply", "actions": ("comment",)},
+    "github_comment": {"kind": "reply", "actions": ("comment", "close")},
     "github_bug": {"kind": "bug", "actions": ()},
-    "follow_up": {"kind": "commitment", "actions": ("send_email", "send_message", "comment")},
+    "follow_up": {"kind": "commitment", "actions": ("send_email", "send_message", "comment", "close")},
     "general": {"kind": "task", "actions": ()},
 }
 # Which connection kinds each action tool can deliver to.
-ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "comment": {"github"}}
+ACTION_SOURCES = {"send_email": {"email", "gmail"}, "send_message": {"slack"}, "comment": {"github"},
+                  "close": {"github"}}
 REPLY_ACTIONS = tuple(ACTION_SOURCES)
 # Filing a new GitHub issue in one of the task's project repositories. Every task but a bug task gets it.
 ISSUE_ACTION = "create_issue"
@@ -143,6 +144,8 @@ TOOLS = {
                      "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
     "comment": ({TASK}, "Post the exact comment text on this task's GitHub issue or pull request. "
                 "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
+    "close": ({TASK}, "Post the exact closing comment on this task's GitHub issue or pull request, then close it. "
+              "The app decides whether it needs the user's review first.", _schema(["text"], text=_S)),
     ISSUE_ACTION: ({TASK}, "File a new GitHub issue with this exact title and body in one of this task's project "
                    "repositories (owner/name; required when there are several). Outside dry mode it is filed at "
                    "once; in dry mode the user reviews it first. Filing it completes the task.",
@@ -186,7 +189,16 @@ def _item(e, connection, sent_by_app=False):
         at=raw.get("timestamp"),
         url=raw.get("url", ""),
         project=e.get("project", ""),
+        **_github_state(raw.get("context", {})),
     )
+
+
+def _github_state(source):
+    """Whether a GitHub item is a pull request, and if it is open, closed or merged."""
+    if "is_pull_request" not in source:
+        return {}
+    return dict(is_pull_request=source["is_pull_request"],
+                state="merged" if source.get("merged") else source.get("state", ""))
 
 
 class Tools:
@@ -449,10 +461,11 @@ class Tools:
             subject = e["raw"].get("context", {}).get("subject", "") if c["kind"] == "email" else ""
             if subject and not subject.casefold().startswith("re:"):
                 subject = "Re: " + subject
+            operation = "close" if action == "close" else "reply"
             return dict(
                 status="review", draft=text, subject=subject, account=e["raw"]["account"],
-                destination=e["raw"]["destination"], operation="reply",
-                categories=sorted({"reply", t["kind"]}), question="",
+                destination=e["raw"]["destination"], operation=operation,
+                categories=sorted({operation, t["kind"]}), question="",
             )
 
         return self._act(session, action, change)
@@ -492,6 +505,9 @@ class Tools:
 
     def comment(self, session, args):
         return self._reply(session, args, "comment")
+
+    def close(self, session, args):
+        return self._reply(session, args, "close")
 
     def issue_repositories(self, t):
         """Connected GitHub repositories a task may file a new issue in, keyed by lowercase owner/name."""

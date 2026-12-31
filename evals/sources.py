@@ -128,6 +128,10 @@ class Sources:
         raise KeyError(path)
 
     def github_write(self, path, body):
+        if (match := re.fullmatch(r"/issues/(\d+)", path)) and body == {"state": "closed"}:
+            self.record("github", "close", f"{self.repo}#{match[1]}", "")
+            self.issues[int(match[1])]["state"] = "closed"
+            return self.issues[int(match[1])]
         if path == "/issues":
             number = max(self.issues, default=0) + 1
             self.record("github", "create issue", self.repo, body["title"] + "\n\n" + body["body"])

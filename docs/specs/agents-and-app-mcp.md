@@ -1,6 +1,6 @@
 # Agents, capabilities and the app MCP server
 
-**Status** — Partly implemented. See [implementation status](#implementation-status) and [not implemented](#not-implemented). Covers [US-30, US-31 and US-41](../user-stories.md). Extends the [local agent contract](local-agent.md). The [Hermes orchestrator](hermes-orchestrator.md) and [instances and sync](instances-and-sync.md) use it.
+**Status** — Partly implemented. See [implementation status](#implementation-status) and [not implemented](#not-implemented). Covers [US-30, US-31, US-41 and US-55](../user-stories.md). Extends the [local agent contract](local-agent.md). The [Hermes orchestrator](hermes-orchestrator.md) and [instances and sync](instances-and-sync.md) use it.
 
 ## Purpose
 
@@ -117,9 +117,9 @@ A **task type** gives the details:
 | --- | --- | --- | --- | --- |
 | `email_reply` | Mail that needs an answer | Its thread | `send_email`, `create_issue` | A delivered reply that covers each requested element |
 | `chat_reply` | A Slack mention or direct message | Its conversation | `send_message`, `create_issue` | A delivered message in the original thread |
-| `github_comment` | A GitHub question or mention | Its thread | `comment`, `create_issue` | A delivered comment on the issue or pull request |
+| `github_comment` | A GitHub question or mention, or an item that is finished | Its thread | `comment`, `close`, `create_issue` | A delivered comment on the issue or pull request, or its close |
 | `github_bug` | A bug report | Issue, repository, worktree | None through MCP. The app publishes through the bug milestones. | As in [task execution](task-execution.md) |
-| `follow_up` | A promise or a deadline | Its source thread | `send_email`, `send_message`, `comment` and `create_issue`. The source must match the tool. | The promised outcome |
+| `follow_up` | A promise or a deadline | Its source thread | `send_email`, `send_message`, `comment`, `close` and `create_issue`. The source must match the tool. | The promised outcome |
 | `general` | A request of the user, or any other work | Its own task and source | `create_issue` | The user closes the task, or the agent reports that it is done |
 
 The app declares each task type as data. A declaration contains the task kind and the permitted action tools. If a task has no declared type, it gets the send tool that matches its source. Project rules apply for each task type and decision kind.
@@ -143,7 +143,7 @@ This table shows the tools in groups. The [implementation status](#implementatio
 | Updates | `post_update` | Orchestrator. The update goes to the activity log. |
 | Questions | `ask_user` | Task agents, for their own task |
 | Task progress | `record_progress`, `add_option`, `complete_task`, `skip_task` | Task agent, for its own task |
-| Actions | `send_email`, `send_message`, `respond_event`, `create_event`, `comment`, `create_issue`, `publish_branch`, `open_pr` | Task agent, within its write capability |
+| Actions | `send_email`, `send_message`, `respond_event`, `create_event`, `comment`, `close`, `create_issue`, `publish_branch`, `open_pr` | Task agent, within its write capability |
 | Context and schedules | The tools in [context and schedules](context-and-schedules.md#mcp-tools) and [learning from interactions](learning-from-interactions.md#how-hermes-learns) | Orchestrator |
 | Scheduling | `schedule_check` | Orchestrator, and task agents for their own task |
 | Learning | `propose_skill_change`, `propose_style` | All. Changes go through the existing review. |
@@ -162,6 +162,26 @@ The agent cannot approve, change rules, connect accounts, read credentials or ca
 - `prioritize_task` ranks tickets in Backlog and Todo. It never overrides a priority that the user set.
 - `dispatch_task` promotes the [backlog ticket](ticket-board.md#backlog-and-inspection) of the item, or creates a task. The task gets a type, a project, evidence, and a bound account and destination. The app takes the account and the destination from the evidence.
 - The app assigns the owner of the task by capacity, as in [instances and sync](instances-and-sync.md#dividing-work), and starts the agent there.
+
+### Closing a GitHub issue or pull request
+
+With `close(text)`, a task agent closes the GitHub issue or pull request that is the source of its task. `text` is the exact closing comment. It is necessary, because the people on the thread must see the reason. The agent never asks the user to close the item.
+
+```mermaid
+flowchart TD
+    Call["The agent calls close with a comment"] --> Review["Agent review and the approval, as for a reply"]
+    Review --> Open{"Is the item still open?"}
+    Open -->|No| Failed["The task fails and the app writes nothing"]
+    Open -->|Yes| Comment["Post the comment"]
+    Comment --> Close["Close the item"]
+    Close -->|Closed| Done["The task is done"]
+    Close -->|Error or no answer| Uncertain["The outcome is uncertain"]
+```
+
+- **Card.** The approval card shows the account, the item and the comment. Its first line asks “Close owner/repo#14 with this comment?”.
+- **Own decision kind.** A close has the kind `close`. A rule or a grant for replies does not permit it.
+- **Partial failure.** The comment can be on GitHub while the close fails. The outcome is then uncertain, and the app blocks a second call. Thus a retry cannot post the comment again.
+- **Discovery.** `search_activity` and `read_item` show if a GitHub item is a pull request, and if it is open, closed or merged. The orchestrator dispatches an open issue that a merged pull request already solved. The task agent examines both and closes the issue, or skips the task.
 
 ### Filing a GitHub issue
 
@@ -227,8 +247,8 @@ The [local agent contract](local-agent.md) starts a run with no tools and no MCP
 - **Settings → Agents** shows Claude Code, Codex CLI and Hermes with “Ready”, “Sign in needed”, “Not installed” or “Unsupported version”. **Sign in** opens the interactive sign-in in Terminal on macOS, or shows the command on other platforms. The settings store the subscription that Hermes uses.
 - **Session tokens** have a role and a task, with capabilities, an expiry and a revocation. A task run gets a session only while the service runs. The app revokes it when the run ends.
 - **Orchestrator tools:** `list_tasks`, `read_task`, `search_activity`, `read_item`, `list_projects`, `read_rules`, `dispatch_task`, `prioritize_task`, `post_update` and the context and schedule tools.
-- **Task tools:** `list_tasks`, `read_task`, `read_item`, `read_thread`, `list_projects`, `record_progress`, `ask_user`, `complete_task`, `skip_task`, `send_email`, `send_message`, `comment`, `create_issue`.
-- **Task types:** `email_reply`, `chat_reply`, `github_comment`, `github_bug`, `follow_up`, `general`. Without a declared type, a task gets the send tool that matches its source. All tasks except a bug task also get `create_issue`.
+- **Task tools:** `list_tasks`, `read_task`, `read_item`, `read_thread`, `list_projects`, `record_progress`, `ask_user`, `complete_task`, `skip_task`, `send_email`, `send_message`, `comment`, `close`, `create_issue`.
+- **Task types:** `email_reply`, `chat_reply`, `github_comment`, `github_bug`, `follow_up`, `general`. Without a declared type, a task gets the tools that match its source. For GitHub, these are `comment` and `close`. All tasks except a bug task also get `create_issue`.
 - **Action tools** give the exact text to the existing executor. In dry mode, they return `pending_review` with the version that the user approves. While agent review is on, they return `pending_review` until the reviewer passes the text. Under a rule that authorizes the action, the executor then delivers one time. With agent review off, it delivers immediately, and the tool returns `sent`. An unknown outcome blocks a second send.
 
 ### Live tests
@@ -246,7 +266,7 @@ Live tests on macOS used Claude Code 2.1.330, Codex CLI 0.166.0 and Hermes 0.13.
 
 ## Acceptance criteria
 
-`tests/test_app_mcp.py` covers items 1 to 13, except the parts that the list below names. `tests/test_worker.py` covers item 7 for the two CLIs.
+`tests/test_app_mcp.py` covers items 1 to 16, except the parts that the list below names. `tests/test_worker.py` covers item 7 for the two CLIs.
 
 1. On a clean instance, Settings → Agents shows Claude Code, Codex and Hermes with their states. A sign-in to Claude Code makes the task agents and Hermes ready, without a second sign-in. An expired sign-in shows “Sign in needed”.
 2. With a fixture Google connection, a fixture email that needs a reply makes Hermes call `dispatch_task(email_reply)`. A new agent drafts the reply and calls `send_email`. In dry mode, the result is a review card.
@@ -261,6 +281,9 @@ Live tests on macOS used Claude Code 2.1.330, Codex CLI 0.166.0 and Hermes 0.13.
 11. With dry mode off, the app files the issue immediately, and the task is done with the issue URL.
 12. The app refuses `create_issue` for a repository outside the project and for a bug task.
 13. After an uncertain filing, the app blocks a second call.
+14. A `github_comment` task calls `close`. In dry mode, the app writes nothing until the approval. It then posts the comment one time and closes the item. An email task cannot call `close`. The scenario `github-issue-close` covers the full flow.
+15. If the close fails after the comment, the outcome is uncertain and the app blocks a second call. If the item is already closed, the app writes nothing.
+16. A rule that permits replies does not permit a close.
 
 `tests/test_app_mcp.py` does not cover these parts:
 

@@ -12,6 +12,8 @@ from prompts import guidance
 
 from .common import unpromoted
 
+# Operations that write to the source item of the task. The others name their own connection.
+SOURCE_OPERATIONS = {"reply", "close"}
 # Logins that hold several sources. Reading one refreshes the list of its sources.
 ACCOUNT_METHODS = {"gh_account", "slack_workspace"}
 
@@ -274,7 +276,7 @@ class Delivery:
     def delivery_connection_id(t, event):
         """The connection an operation writes through: the source of a reply, else the one the task names."""
         operation = t.get("operation", "reply")
-        if operation == "reply":
+        if operation in SOURCE_OPERATIONS:
             return event["connection"] if event else ""
         if operation == "calendar_event":
             return t.get("google")
@@ -310,13 +312,13 @@ class Delivery:
             if conn.get("workspace_profile"):
                 return workspace_bridge.create_event(self.db.root, conn, t), {}
             return google_workspace.create_event(conn, t), {}
-        if operation == "reply":
-            return self.send_reply(t, e, conn), {}
+        if operation in SOURCE_OPERATIONS:
+            return self.write_to_source(t, e, conn), {}
         if operation == mergeflow.OPERATION:
             return mergeflow.merge(t, conn, connectors.github_request, connectors.github_identity)
         return bugflow.send(t, conn, connectors.github_request, connectors.github_identity)
 
-    def send_reply(self, t, e, conn):
+    def write_to_source(self, t, e, conn):
         if e["raw"]["account"] != t["account"] or e["raw"]["destination"] != t["destination"]:
             raise connectors.Rejected(
                 "Source no longer matches the account and destination preview."
@@ -325,7 +327,8 @@ class Delivery:
             self.verify_reporter_notice(t, e, conn)
         if conn.get("workspace_profile"):
             return workspace_bridge.reply(self.db.root, conn, e["raw"], t["draft"])
-        return connectors.send(conn, e["raw"], t["draft"])
+        write = connectors.close if t.get("operation") == "close" else connectors.send
+        return write(conn, e["raw"], t["draft"])
 
     def verify_reporter_notice(self, t, e, conn):
         """Reject a fix notification unless the pull request still holds and the draft names it."""
